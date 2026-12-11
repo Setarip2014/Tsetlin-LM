@@ -1,0 +1,13 @@
+Running Coalesced Tsetlin LM on cpu...
+Vocab: 24 chars | Window: 8 | Literals: 384 | Clauses: 512
+Epoch 1/6 | Val Acc:  12.6% | Avg Literals/Clause:  1.2 | Elapsed:  6.4s
+Epoch 2/6 | Val Acc:  53.3% | Avg Literals/Clause:  1.1 | Elapsed: 11.6s
+Epoch 3/6 | Val Acc:  45.8% | Avg Literals/Clause:  1.0 | Elapsed: 16.3s
+Epoch 4/6 | Val Acc:  53.6% | Avg Literals/Clause:  1.0 | Elapsed: 21.1s
+Epoch 5/6 | Val Acc:  54.8% | Avg Literals/Clause:  1.1 | Elapsed: 25.6s
+Epoch 6/6 | Val Acc:  49.9% | Avg Literals/Clause:  1.0 | Elapsed: 29.9s
+
+--- Pure Boolean Logic Generation (Zero Floats, Zero Backprop) ---
+Prompt 'the cat ' -> the cat ta t o t t o t o t t o t o t t o t o t t o t o t t o t o t t
+Prompt 'pip runs' -> pip runs fa t o th  a t o th  a t o th  a t o th  a t o th  a t o th
+Prompt 'if x is ' -> if x is t o th  a t o th  a t o th  a t o th  a t o th  a t o th  a 

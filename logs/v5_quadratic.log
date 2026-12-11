@@ -1,0 +1,21 @@
+Running Multi-Class Tsetlin LM v5 on cpu...
+Epoch 1/8 | Val Acc:  88.1% | Avg Literals/Clause:  1.5 | Elapsed:  8.5s
+Epoch 2/8 | Val Acc:  90.6% | Avg Literals/Clause:  2.0 | Elapsed: 16.4s
+Epoch 3/8 | Val Acc:  90.4% | Avg Literals/Clause:  2.2 | Elapsed: 24.0s
+Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
+Epoch 5/8 | Val Acc:  93.2% | Avg Literals/Clause:  2.5 | Elapsed: 39.1s
+Epoch 6/8 | Val Acc:  93.1% | Avg Literals/Clause:  2.6 | Elapsed: 46.7s
+Epoch 7/8 | Val Acc:  93.7% | Avg Literals/Clause:  2.6 | Elapsed: 54.1s
+Epoch 8/8 | Val Acc:  92.3% | Avg Literals/Clause:  2.6 | Elapsed: 61.4s
+
+--- Pure Boolean Logic Generation (Zero Floats, Zero Backprop) ---
+Prompt 'the cat ' -> the cat sat on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hmy 
+Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
+Prompt 'if x is ' -> if x is two then yeis fourm  m  tca xnpi dv nm pm pm pm pm pm pm pm pm pm pm pm pm pm pm
+
+Sample learned rules voting FOR 't':
+  [weight=64] IF pos[-8]=='n' AND pos[-7]==' ' AND pos[-6]=='t' AND pos[-5]=='h' AND pos[-4]=='e' AND pos[-3]==' ' AND pos[-2]=='m' AND pos[-1]=='a'
+  [weight=16] IF pos[-8]==' ' AND pos[-7]=='o' AND pos[-2]=='d' AND pos[-1]==' '
+  [weight=36] IF pos[-7]==' ' AND pos[-6]=='t' AND pos[-5]=='h' AND pos[-4]=='e' AND pos[-3]==' ' AND pos[-1]=='a'
+  [weight=25] IF pos[-5]=='t' AND pos[-4]==' ' AND pos[-3]=='o' AND pos[-2]=='n' AND pos[-1]==' '
+  [weight= 9] IF pos[-6]==' ' AND pos[-5]=='x' AND pos[-1]==' '

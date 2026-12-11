@@ -1,0 +1,18 @@
+Running Multi-Class Tsetlin LM v2 on cpu...
+Epoch 1/6 | Val Acc:  71.3% | Avg Literals/Clause:  3.7 | Elapsed:  5.6s
+Epoch 2/6 | Val Acc:  72.1% | Avg Literals/Clause:  3.9 | Elapsed: 11.3s
+Epoch 3/6 | Val Acc:  75.3% | Avg Literals/Clause:  4.0 | Elapsed: 16.9s
+Epoch 4/6 | Val Acc:  74.9% | Avg Literals/Clause:  4.0 | Elapsed: 22.3s
+Epoch 5/6 | Val Acc:  76.7% | Avg Literals/Clause:  4.1 | Elapsed: 27.8s
+Epoch 6/6 | Val Acc:  76.5% | Avg Literals/Clause:  4.1 | Elapsed: 33.4s
+
+--- Pure Boolean Logic Generation (Zero Floats, Zero Backprop) ---
+Prompt 'the cat ' -> the cat  ktc n tdh ticc  bic nutc fis nusc fus nusc  tic pusc fus nusc  tic pu
+Prompt 'pip runs' -> pip runs fas nus nusc  tic pusc fus nusc  tic pusc fus nusc  tic pusc fus nusc
+Prompt 'if x is ' -> if x is  tic nusc fus nusc  tic pusc fus nusc  tic pusc fus nusc  tic pusc fus
+
+Sample learned rules voting FOR 't':
+  IF pos[-2]=='.' AND pos[-1]==' '
+  IF pos[-8]=='.' AND pos[-7]==' ' AND pos[-6]=='t' AND pos[-5]=='h' AND pos[-4]=='e' AND pos[-3]==' ' AND pos[-2]=='c' AND pos[-1]=='a'
+  IF pos[-7]==' ' AND pos[-6]=='t' AND pos[-5]=='h' AND pos[-4]=='e' AND pos[-3]==' ' AND pos[-1]=='a'
+  IF pos[-8]=='.' AND pos[-7]==' ' AND pos[-6]=='t' AND pos[-5]=='h' AND pos[-4]=='e' AND pos[-3]==' ' AND pos[-2]=='c' AND pos[-1]=='a'
