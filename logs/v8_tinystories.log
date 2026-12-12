@@ -1,0 +1,49 @@
+Loaded 120,000 chars from HuggingFace roneneldan/TinyStories
+Device: cpu | Vocab: 40 chars | Window: 8 | Local Clauses: 5120 | Recurrent Clauses: 640 (16-bit state) | Story Echo: True
+Phase1 Ep 1/4 | Top-1:  56.3% | Top-3:  73.9% | Calib BPB: 2.438 (tau=40) | Avg Lits:  3.9 | w_echo=[11, 36, 72, 72, 120] |  52.4s
+Phase1 Ep 2/4 | Top-1:  57.8% | Top-3:  76.3% | Calib BPB: 2.290 (tau=40) | Avg Lits:  3.9 | w_echo=[15, 39, 72, 74, 115] |  98.5s
+Phase1 Ep 3/4 | Top-1:  59.1% | Top-3:  77.6% | Calib BPB: 2.193 (tau=40) | Avg Lits:  3.9 | w_echo=[15, 24, 56, 55, 123] | 142.6s
+Phase1 Ep 4/4 | Top-1:  59.1% | Top-3:  78.1% | Calib BPB: 2.178 (tau=50) | Avg Lits:  3.9 | w_echo=[6, 32, 54, 60, 101] | 185.8s
+Phase2 FRZ 1/4 | Top-1:  59.4% | Top-3:  79.6% | Calib BPB: 2.099 (tau=60) | w_echo=[23, 62, 103, 102, 124] | 238.2s
+Phase2 FRZ 2/4 | Top-1:  59.5% | Top-3:  79.7% | Calib BPB: 2.087 (tau=60) | w_echo=[28, 50, 90, 113, 126] | 290.0s
+Phase2 FRZ 3/4 | Top-1:  60.3% | Top-3:  80.0% | Calib BPB: 2.051 (tau=60) | w_echo=[23, 52, 101, 104, 125] | 341.2s
+Phase2 FRZ 4/4 | Top-1:  60.0% | Top-3:  80.5% | Calib BPB: 2.028 (tau=60) | w_echo=[24, 42, 92, 89, 125] | 391.6s
+
+ESP32-S3 Footprint (5,743 active clauses, avg 3.9 lits, 16-byte state, 5-byte echo):
+  Rules (sparse uint16):   54.5 KB
+  Full int8 W (sparse):   249.1 KB  (Total: 303.6 KB)
+  Pruned |W|>=3 (sparse): 101.5 KB  (Total: 156.0 KB) -> Top-1:  60.1% | Top-3:  80.3% | Calib BPB: 2.035 (tau=60)
+
+--- Pure Boolean + Pure-Integer Top-4 Sampling (Zero Floats, Zero Backprop) ---
+
+Prompt 'once upo'
+  [GREEDY] -> once upon a time, there was a little boy named timmy. timmy was so happy to see and they played the boy named to see with his toys and tri
+  [INT-K4] -> once upon a time, there was a little girl when in her mommy was a big she was that she went to help her momming the boy named to her mom s
+
+Prompt 'one day,'
+  [GREEDY] -> one day, timmy's mom said, "i can said, "looked and said, "yes, and saw a picked and for help her mom saw a big to help the boy named timm
+  [INT-K4] -> one day, thing in the party saw a little boy named timmy. tim was so happy the boy forget in the dog tried to closet a little boy named to
+
+Prompt 'the litt'
+  [GREEDY] -> the little boy named timmy. timmy was so happy to see and the boy named make and played that it's in the ball and tried to see to play wit
+  [INT-K4] -> the little girl named lily. she loved to play. the bul and they ple found the lily and her mommy and treen in her mom. they played to her 
+
+Prompt 'once upon a time, there was a little girl named lily. '
+  [GREEDY] -> once upon a time, there was a little girl named lily. she loved to play with her to play. she was very happy to her mommy was very saw a picked to help her mommy, lily was so happy. sh
+  [INT-K4] -> once upon a time, there was a little girl named lily. she loved to play. they pice foother. 
+
+after a little bird wit to the cat the boy named made and feelied the birs the buzz too fe
+
+Prompt 'once upon a time, there was a little boy named max. '
+  [GREEDY] -> once upon a time, there was a little boy named max. max was so happy to see and they played the boy named timmy. timmy was so happy. tim was sad because his back the ball and tried t
+  [INT-K4] -> once upon a time, there was a little boy named max. max was soone. home and played that it was too loved to eat time and started to climber and went of they loved to eat it of that t
+
+--- Sample Learned Recurrent State Boolean Rules ---
+  [hits=1669, w=+47 -> 'g'] IF pos[-3]==' ' AND pos[-2]=='t' AND pos[-1]=='o' AND STATE[plural_subj]
+  [hits= 511, w=+44 -> ' '] IF pos[-2]==' ' AND pos[-1]=='i' AND STATE[comma_win]
+  [hits=2446, w=+44 -> 'g'] IF pos[-2]=='i' AND pos[-1]=='n' AND STATE[long_word]
+  [hits=2117, w=+42 -> '\n'] IF pos[-2]=='.' AND pos[-1]=='\n' AND STATE[past_first_sent]
+  [hits=2772, w=+41 -> '.'] IF pos[-2]=='e' AND pos[-1]=='r' AND STATE[long_word]
+  [hits= 529, w=+40 -> '\n'] IF pos[-2]=='.' AND pos[-1]=='"' AND STATE[past_first_sent]
+  [hits=1194, w=+35 -> 'n'] IF pos[-3]=='t' AND pos[-2]=='h' AND pos[-1]=='e' AND STATE[after_conj]
+  [hits= 756, w=+32 -> 't'] IF pos[-2]=='o' AND pos[-1]=='r' AND STATE[long_word]
