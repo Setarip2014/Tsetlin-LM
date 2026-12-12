@@ -1,0 +1,58 @@
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,122 toks) | Val: 12,000B (4,036 toks) | Clauses: 38,259 | Prep: 34.5s
+Tier counts: {'t1': 510, 't2': 9000, 't3': 10000, 't4': 5000, 't5': 2000, 'sk3': 2000, 'sk4': 1000, 'p21': 557, 'p321': 1800, 'p2t1': 2000, 't2p1': 1800, 'r1': 1200, 'r2': 1200, 'rp': 192}
+Ep 1/5 (step=12, L1=2) | Val-2KB: 1.597 (T1 38.0%, T3 49.1%, tau=128) | Val-12KB: 1.459 (T1 38.1%, T3 53.4%, tau=128) | nz=977,069 | w_echo=[252, 324, 216] |  72.1s
+Ep 2/5 (step= 8, L1=2) | Val-2KB: 1.503 (T1 40.1%, T3 52.7%, tau=128) | Val-12KB: 1.368 (T1 40.4%, T3 56.7%, tau=112) | nz=1,319,413 | w_echo=[308, 276, 192] | 142.0s
+Ep 3/5 (step= 6, L1=1) | Val-2KB: 1.499 (T1 42.8%, T3 52.9%, tau=128) | Val-12KB: 1.339 (T1 42.0%, T3 57.6%, tau=128) | nz=1,585,789 | w_echo=[248, 276, 216] | 210.0s
+Ep 4/5 (step= 4, L1=1) | Val-2KB: 1.462 (T1 41.9%, T3 54.1%, tau=128) | Val-12KB: 1.320 (T1 42.6%, T3 58.7%, tau=128) | nz=1,790,179 | w_echo=[228, 180, 180] | 278.6s
+Ep 5/5 (step= 2, L1=0) | Val-2KB: 1.433 (T1 42.5%, T3 56.0%, tau=128) | Val-12KB: 1.287 (T1 42.7%, T3 60.0%, tau=128) | nz=1,984,931 | w_echo=[232, 202, 130] | 348.1s
+
+Full int8 (bit-exact) @  6115.7 KB (38,259 clauses, 1,982,439 weights) | Val-2KB: 1.430 (T1 42.9%, T3 56.0%) | Val-12KB: 1.286 (T1 42.7%, T3 60.1%)
+CPU Single-Token Pure-Int32 Decode Latency (Full int8, incl. state+echo): 231 us/tok (4,326.0 tok/s)
+
+--- Exact Size-Matched int8 Controls (Pure-Int Magnitude-First Pruning + 1-Ep Masked Recalib) ---
+Mag-Pruned int8 @  251.6 KB (15,142 clauses,  41,661 weights, 241 us/tok) | Val-2KB: 1.603 (T1 37.3%, T3 51.5%) | Val-12KB: 1.477 (T1 38.1%, T3 53.2%)
+  + 1-Ep Masked Int8 Recalib @  251.4 KB (15,142 clauses,  41,659 weights, 235 us/tok) | Val-2KB: 1.567 (T1 40.5%, T3 53.4%) | Val-12KB: 1.416 (T1 40.6%, T3 56.3%)
+Mag-Pruned int8 @  442.7 KB (23,830 clauses,  84,961 weights, 216 us/tok) | Val-2KB: 1.520 (T1 41.6%, T3 53.6%) | Val-12KB: 1.376 (T1 41.2%, T3 56.8%)
+  + 1-Ep Masked Int8 Recalib @  442.4 KB (23,830 clauses,  84,956 weights, 259 us/tok) | Val-2KB: 1.504 (T1 42.8%, T3 54.4%) | Val-12KB: 1.347 (T1 42.6%, T3 58.1%)
+Mag-Pruned int8 @ 1024.0 KB (32,978 clauses, 258,878 weights, 239 us/tok) | Val-2KB: 1.452 (T1 41.9%, T3 56.3%) | Val-12KB: 1.305 (T1 42.5%, T3 59.6%)
+
+--- Pure Boolean + Integer Boltzmann Story Generation (Zero Floats, Zero Backprop) ---
+
+Prompt 'once upon a time,'
+  [GREEDY-FULL ] -> once upon a time, there was a little girl named lily. she loved to play outside in the park with her friends. one day, lily's mom asked her to help with the painting. they say they could go on an adventure. they put the rainbow. the end.
+  [GREEDY-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, a little girl. she was very happy and couldn't wait to her mom. she was so happy and couldn't.
+  [INT-K4-FULL ] -> once upon a time, there was a little girl named lily. she loved to play outside in the sunshine. one day, she saw a butterfly and pretty. she wanted to find a warm and cookies with her mommy. they saw a big, cle
+  [INT-K4-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, a little girl. she was so happy and couldn't wait to her mom. she was very sad and couldn't wait for her.
+
+Prompt 'one day,'
+  [GREEDY-FULL ] -> one day, lily went to the park with her friends. one day, lily's mommy asked her to come true. they say they could go home and make pretty pictures and make picked it up and put them in the park. they had a big box of ca
+  [GREEDY-251KB] -> one day, a little girl named lily. she loved to play outside in the park. one day, she saw a big, a little bit her mom. she was very happy and couldn't wait to her mom.
+  [INT-K4-FULL ] -> one day, lily and her mom went for a walk in the park. one day, lily wanted to show her mommy and daddy. they are not happy. they had so much fun. they laughed and had fun together.
+  [INT-K4-251KB] -> one day, lily were twoe. she wanted to go to the park and said, "yes, i will help you." 
+
+lily and tommy. she didn't like. she was very sad and couldn't wait to play with her dolls and holded her.
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [GREEDY-FULL ] -> once upon a time, there was a little girl named lily. she loved to play outside in the park with her friends. one day, lily's mom asked her to help with the painting. they say they could go on an adventure. they put the rainbow. the end.
+  [GREEDY-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, a little girl. she was very happy and couldn't wait to her mom. she was so happy and couldn't. she wanted to go to the park.
+  [INT-K4-FULL ] -> once upon a time, there was a little girl named lily. she loved to play outside in the sunshine. one day, she saw a butterfly. she was so happy and proud of herself and they all had a great time playing together.
+  [INT-K4-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she would always best friend. she was very happy and couldn't wait to play with her dolls. she was so happy and couldn't. she didn't like the big and she was very sad and the fence.
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY-FULL ] -> once upon a time, there was a little boy named max. max loved to play outside in the park. he was so happy and he was always happy and started to sing. he picked it up and put it on his trip. he felt so happy and proud of himself for being so helpful.
+  [GREEDY-251KB] -> once upon a time, there was a little boy named max. max loved to play in the forest. he wanted to go on his trip. he liked to pull. he wanted to help him. she wanted to go to the park and said, "i'molly."
+  [INT-K4-FULL ] -> once upon a time, there was a little boy named max. he was very happy and started to pull the children to share his toys and box. they are not move. they laughed and clapped their hands and they all lived happily ever after.
+  [INT-K4-251KB] -> once upon a time, there was a little boy named max. max loved to play with his toys and he knew that he had a new toy car. he liked to flying. he liked the puppy. the perfecting. the ducky.
+
+Prompt 'lily and max went to the park.'
+  [GREEDY-FULL ] -> lily and max went to the park. he was so happy and he was always happy and started to sing. he picked it up and put it on his trip. he felt so happy and proud of himself for being so helpful. he was so happy to be patient and wat
+  [GREEDY-251KB] -> lily and max went to the park. he wanted to go on his trip. he liked to pull. he wanted to help him. she wanted to go to the park and said, "i'molly."
+  [INT-K4-FULL ] -> lily and max went to the park. he saw a big tree with lots of colorful and he was always happy and started to sing. he picked it up and put it on his body. he was so happy and grateful to the park. he saw a big tree with
+  [INT-K4-251KB] -> lily and max went to the park. he liked to the party. they played together. they had a new toy. they had lots of fun. they were very happy and content. they played. they both. they were happy to see the birds and the family. they wanted to
+
+--- Direct Discourse State Votes (Learned by Pure-Integer Boltzmann Tsetlin) ---
+  STATE[in_quote    ] -> BOOST: ' my'(+253), ' your'(+251), ' will'(+251), '?'(+249), '"'(+243), ' you'(+239) | SUPPRESS: '\n\n'(-254), ' her'(-252), ' his'(-216), ' said'(-210)
+  STATE[female_subj ] -> BOOST: ' her'(+236), ' she'(+195), " lily's"(+152), ' what'(+144), '.'(+142), ' with'(+142) | SUPPRESS: ' upon'(-250), 'ith'(-242), '5'(-216), 'once'(-200)
+  STATE[male_subj   ] -> BOOST: ' his'(+197), ' him'(+158), ' he'(+125), ' max'(+125), ' timmy'(+114), ' toy'(+114) | SUPPRESS: 'irl'(-219), ' upon'(-210), 'once'(-202), '2'(-182)
+  STATE[plural_subj ] -> BOOST: ' their'(+249), ' together'(+229), ' they'(+164), ' them'(+145), ' fun'(+119), ' home'(+110) | SUPPRESS: ' named'(-129), 'hen'(-129), 'ause'(-120), ' fri'(-112)
