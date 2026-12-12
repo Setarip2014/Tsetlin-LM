@@ -24,20 +24,24 @@ Pure boolean/integer **Tsetlin Machine** character-level language modeling exper
 
 *(Reference exact n-gram ceilings on this exact `2,048`-byte val slice: byte unigram `4.237` BPB, byte 3-gram `2.180` BPB, byte 5-gram `2.463` BPB across 20,431 contexts.)*
 
-## Matched Neural Control: v10 Tsetlin-LM vs. ~266k Gated-DeltaNet (`benchmark_v10_vs_deltanet.py`)
+## 3-Way Matched Control: Modified Kneser-Ney vs. ~266k Gated-DeltaNet vs. v10 Tsetlin-LM
 
-Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStories train split, **exact same** lossless `WordBoundaryBPE-512` tokenizer (`2.97 B/tok`), and **exact same** held-out 12,000-byte validation slice (`Val-2KB` = 711 toks / 2,048 B; `Val-12KB` = 4,036 toks / 11,985 B), measured on the same CPU (`logs/v10_vs_deltanet_control.log`):
+Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStories train split, **exact same** lossless `WordBoundaryBPE-512` tokenizer (`2.97 B/tok`), and **exact same** held-out 12,000-byte validation slice (`Val-2KB` = 711 toks / 2,048 B; `Val-12KB` = 4,036 toks / 11,985 B), measured on the same CPU (`benchmark_v10_vs_deltanet.py`, `benchmark_kneser_ney_control.py`, logs in `logs/v10_vs_deltanet_control.log` and `logs/v10_kneser_ney_control.log`):
 
-| Model | Training / Inference | Footprint | State RAM | Val-2KB BPB | **Val-12KB BPB** | **Val-12KB Top-1** | **CPU Single-Tok Decode** | `"boy named max."` Pronoun Check |
+| Model | Paradigm / Training | Footprint | State RAM | Val-2KB BPB | **Val-12KB BPB** | **Val-12KB Top-1** | **CPU Single-Tok Decode** | `"boy named max."` Discourse Check |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **FP32 Gated-DeltaNet** (`266,202` params) | AdamW Backprop (`614k` toks) / FP32 | `1,039.9 KB` | `32.0 KB` | `1.603` (`33.3%` T1) | **`1.443`** | `36.5%` | `3,146 µs/tok` (`318 tok/s`) | Failed (`"she loved..."`) |
-| **Ternary-1.58b Gated-DeltaNet** (`266,202` params) | AdamW QAT (`614k` toks) / Ternary+FP | `139.4 KB` | `32.0 KB` | `1.648` (`32.6%` T1) | **`1.494`** | **`34.7%`** | `5,317 µs/tok` (`188 tok/s`) | Failed (`"she loved..."`) |
-| **v10 Tsetlin-LM (Full)** (`12,288` clauses) | **Zero Backprop / Zero Floats** (`408k` toks) | `2,866.9 KB` | **`16 B`** | `1.756` (`33.1%` T1) | **`1.585`** | **`34.7%`** (`50.0%` T3) | **`627 µs/tok` (`1,595 tok/s`)** | **Passed (`"max loved... his... he"`)** |
-| **v10 Tsetlin-LM (`\|W\|>=4`)** | **Zero Backprop / Zero Floats** | `442.7 KB` | **`16 B`** | `1.802` | **`1.626`** | — | **`627 µs/tok`** | **Passed** |
-| **v10 Tsetlin-LM (`\|W\|>=6`)** | **Zero Backprop / Zero Floats** | **`251.6 KB`** | **`16 B`** | `1.846` | **`1.677`** | — | **`627 µs/tok`** | **Passed** |
+| **Unpruned MKN-4 / MKN-5** | Exact Modified Kneser-Ney (float probs, closed-form counts) | `1,054.7 KB` / `1,988.3 KB` | `0 B` | **`1.370`** / `1.374` | **`1.285`** | **`42.4%`** / **`43.4%`** | **`72–213 µs/tok`** | Failed (`"max... one day, she saw... welcome, lily."`) |
+| **Pruned MKN-3 (`251.6 KB`)** | Count-pruned MKN-3 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.460` (`39.5%` T1) | **`1.360`** | `38.6%` | `133 µs/tok` | Failed (2-token horizon) |
+| **Pruned MKN-4 (`251.6 KB`)** | Count-pruned MKN-4 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.593` (`39.5%` T1) | `1.470` | `40.6%` | `70 µs/tok` | Failed (3-token horizon) |
+| **Pruned MKN-5 (`251.6 KB`)** | Count-pruned MKN-5 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.648` (`38.4%` T1) | `1.504` | `40.0%` | `74 µs/tok` | Failed (4-token horizon) |
+| **FP32 Gated-DeltaNet** (`266,202` params) | AdamW Backprop (`614k` toks) / FP32 | `1,039.9 KB` | `32.0 KB` | `1.603` (`33.3%` T1) | `1.443` | `36.5%` | `3,146 µs/tok` (`318 tok/s`) | Failed (`"max. she loved... his... he"`) |
+| **Ternary-1.58b Gated-DeltaNet** (`266,202` params) | AdamW QAT (`614k` toks) / Ternary+FP | `139.4 KB` | `32.0 KB` | `1.648` (`32.6%` T1) | `1.494` | `34.7%` | `5,317 µs/tok` (`188 tok/s`) | Failed (`"max. she loved... her... he"`) |
+| **v10 Tsetlin-LM (Full)** (`12,288` clauses) | **Zero Backprop / Zero Floats** (`408k` toks) | `2,866.9 KB` | **`16 B`** | `1.756` (`33.1%` T1) | `1.585` | `34.7%` (`50.0%` T3) | **`627 µs/tok` (`1,595 tok/s`)** | **Passed (`"max loved... his... he"`)** |
+| **v10 Tsetlin-LM (`\|W\|>=4`)** | **Zero Backprop / Zero Floats** | `442.7 KB` | **`16 B`** | `1.802` | `1.626` | — | **`627 µs/tok`** | **Passed** |
+| **v10 Tsetlin-LM (`\|W\|>=6`)** | **Zero Backprop / Zero Floats** | **`251.6 KB`** | **`16 B`** | `1.846` | `1.677` | — | **`627 µs/tok`** | **Passed** |
 
-- **Exact Top-1 tie on full 12KB validation (`34.7%` vs `34.7%`)** against 266k Ternary-1.58b Gated-DeltaNet with zero floats and zero backpropagation, within **`0.091` BPB** on raw BPB (`1.585` vs `1.494`; `1.677` at `251.6 KB` pruned).
-- **5.0×–8.5× faster single-token CPU decode** (`627 µs/tok` pure `int32` incl. state + echo vs `3,146 µs/tok` FP32 / `5,317 µs/tok` Ternary DeltaNet) and **2,048× less recurrent state RAM** (`16 B` vs `32.0 KB`), with auditable, human-readable grammar rules.
+- **Honest BPB takeaway**: On this narrow 606k TinyStories template domain, closed-form **Modified Kneser-Ney** wins raw BPB outright (`1.285` unpruned; `1.360` for MKN-3 pruned to `251.6 KB`), beating *both* the 266k Gated-DeltaNets (`1.443` FP32 / `1.494` Ternary) and v10 (`1.585` full / `1.677` at `251.6 KB`). Two concrete reasons account for v10's `0.225–0.317` BPB gap vs MKN: (1) Granmo's linear `(T ± s)/(2T)` threshold equilibrates to bounded `tanh(log-odds)` rather than exact `log P`, compressing high-confidence probabilities, and (2) stochastic `±1` updates add variance vs exact count tables.
+- **Where v10 stands out**: Ties 266k Ternary-1.58b Gated-DeltaNet on full `Val-12KB` Top-1 (`34.7%` vs `34.7%`) with **zero floats and zero backpropagation**, runs **5.0×–8.5× faster** per token on CPU than Gated-DeltaNet (`627 µs/tok` incl. state + echo vs `3,146–5,317 µs/tok`), uses **2,048× less state RAM** (`16 B` vs `32.0 KB`), and is the **only model in the table** to maintain cross-sentence pronoun/entity consistency on `"boy named max."` (where stateless MKN-5 flips to `"one day, she saw... welcome, lily."` and both DeltaNets flip to `"she loved..."`).
 
 ## Highlight Output (v10 — 2-Layer Popcount-POS + BPE-512 Tsetlin LM, 1.756 True BPB)
 
@@ -107,4 +111,5 @@ python3 tsetlin_lm_v8_recurrent.py        # 120k TinyStories (byte-level recurre
 python3 tsetlin_lm_v9_syntactic.py        # 120k TinyStories (BPE-256 + unsupervised boolean POS + recurrent state)
 python3 tsetlin_lm_v10_deep_pos.py        # 620k TinyStories (2-layer Popcount-POS + BPE-512 + direct W_state)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
+python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

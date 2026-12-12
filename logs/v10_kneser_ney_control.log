@@ -1,0 +1,45 @@
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,128 toks) | Val: 12,000B (4,042 toks)
+
+Unpruned MKN-3 | Ctx:  22,820 | Trans: 100,183 | Trie:   385.6 KB | Val-2KB: 1.425 (T1 40.8%, T3 55.1%) | Val-12KB: 1.333 (T1 39.0%, T3 58.1%) |   142 us/tok | 1.7s
+Unpruned MKN-4 | Ctx:  99,839 | Trans: 225,873 | Trie:  1054.7 KB | Val-2KB: 1.370 (T1 41.6%, T3 58.5%) | Val-12KB: 1.285 (T1 42.4%, T3 60.2%) |    72 us/tok | 3.2s
+Unpruned MKN-5 | Ctx: 223,909 | Trans: 379,091 | Trie:  1988.3 KB | Val-2KB: 1.374 (T1 43.2%, T3 58.8%) | Val-12KB: 1.285 (T1 43.4%, T3 60.2%) |   213 us/tok | 5.7s
+Unpruned MKN-6 | Ctx: 374,602 | Trans: 546,505 | Trie:  3067.4 KB | Val-2KB: 1.374 (T1 43.3%, T3 58.8%) | Val-12KB: 1.287 (T1 43.6%, T3 60.1%) |   113 us/tok | 8.3s
+
+--- Size-Matched Pruned Modified Kneser-Ney Controls (Exact Re-Normalized Backoff) ---
+Pruned MKN-3 @ 251.6 KB | Ctx: 15,538 | Trans: 64,138 | Val-2KB: 1.460 (T1 39.5%, T3 54.3%) | Val-12KB: 1.360 (T1 38.6%, T3 57.5%) |   133 us/tok
+Pruned MKN-3 @ 385.6 KB | Ctx: 22,820 | Trans: 100,183 | Val-2KB: 1.425 (T1 40.8%, T3 55.1%) | Val-12KB: 1.333 (T1 39.0%, T3 58.1%) |   137 us/tok
+Pruned MKN-4 @ 251.6 KB | Ctx: 24,110 | Trans: 52,708 | Val-2KB: 1.593 (T1 39.5%, T3 53.9%) | Val-12KB: 1.470 (T1 40.6%, T3 57.1%) |    70 us/tok
+Pruned MKN-4 @ 442.7 KB | Ctx: 36,007 | Trans: 102,074 | Val-2KB: 1.462 (T1 40.6%, T3 56.0%) | Val-12KB: 1.351 (T1 41.7%, T3 58.9%) |    84 us/tok
+Pruned MKN-5 @ 251.6 KB | Ctx: 24,778 | Trans: 51,816 | Val-2KB: 1.648 (T1 38.4%, T3 52.7%) | Val-12KB: 1.504 (T1 40.0%, T3 56.4%) |    74 us/tok
+Pruned MKN-5 @ 442.7 KB | Ctx: 40,431 | Trans: 96,176 | Val-2KB: 1.486 (T1 41.4%, T3 55.4%) | Val-12KB: 1.374 (T1 42.0%, T3 58.5%) |    85 us/tok
+
+--- Greedy Generation Check (Best Unpruned MKN-5) ---
+  [MKN-5] 'once upon a time,' -> once upon a time, there was a little girl named lily. she loved to play outside in the sunshine. one day, she saw a big, scary wolf. he was very happy and thanked the little boy and smiled. "you're
+  [MKN-5] 'one day,' -> one day, the farmer was happy to see the bird.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+
+.
+  [MKN-5] 'once upon a time, there was a little girl named lily.' -> once upon a time, there was a little girl named lily. she loved to play outside in the sunshine. one day, she saw a big, scary wolf. he was very happy and thanked the little boy and smiled. "you're welcome, lily. it's
+  [MKN-5] 'once upon a time, there was a little boy named max.' -> once upon a time, there was a little boy named max. max loved to play with his friends. one day, she saw a big, scary wolf. he was very happy and thanked the little boy and smiled. "you're welcome, lily. it's just a beaut
