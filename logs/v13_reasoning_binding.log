@@ -1,0 +1,61 @@
+==============================================================================================
+PROBE 1 (WALL 2: ALGORITHMIC DEPTH) — DYCK-2 NESTED BRACKETS (TRAIN D<=5 -> TEST D=5..8)
+==============================================================================================
+Auto-discovered push/pop pairs (ZERO hardcoded ASCII): [('(', ')'), ('[', ']')]
+  Vanilla v12 (Parity, NO Stack)        | Closer Type:  83.6% | Deep Ambig (D>=3):  86.8% | Raw Argmax:  46.0% | 29.4s
+  FP32 Gated-DeltaNet (221k, Backprop)  | Closer Type:  88.7% | Deep Ambig (D>=3):  90.9% | Raw Argmax:  74.8% | 54.6s
+  FP32 Causal Transformer (234k, 450st) | Closer Type:  81.6% | Deep Ambig (D>=3):  80.5% | Raw Argmax:  65.2% | 13.7s
+  v13 Tsetlin + Auto-Stack (32B SRAM)   | Closer Type: 100.0% | Deep Ambig (D>=3): 100.0% | Raw Argmax:  76.6% | 29.2s
+    (Eval points: 4,800 total closers, 2,999 deep ambiguous D>=3 mixed-stack closers)
+
+Total v13 Reasoning & Binding Probe Runtime (1): 127.0s
+
+==============================================================================================
+PROBE 2 (WALL 3: ARBITRARY VARIABLE BINDING) — 1-HOP FACT RECALL (SEEN NOVEL vs 100% OOD)
+==============================================================================================
+  Vanilla v12 (No Working Memory)       | Val-Seen (Novel Pair):   5.5% | Val-OOD (100% Unseen):   0.0% | 32.3s
+  FP32 Gated-DeltaNet (229k, SFT 180st) | Val-Seen (Novel Pair):   2.0% | Val-OOD (100% Unseen):   0.0% | 93.5s
+  FP32 Causal Transformer (241k, 600st) | Val-Seen (Novel Pair):  19.5% | Val-OOD (100% Unseen):   0.0% | 27.4s
+  v13 Tsetlin + 1024b HDC XOR-Binding WM| Val-Seen (Novel Pair):  84.0% | Val-OOD (100% Unseen):  36.5% | 53.3s
+  v13 Tsetlin + Exact CAM Pointer WM    | Val-Seen (Novel Pair): 100.0% | Val-OOD (100% Unseen): 100.0% | 45.6s
+
+  Sample Zero-Shot 100% Unseen-Entity Probes (v13 CAM-WM):
+    Prompt: dax has the ruby ring . zora has the jade coin . keln has the onyx lamp . vey has the opal wand . who has the ruby ring ?
+      -> Pred: 'dax' (True: 'dax')
+    Prompt: mira has the sage wand . zora has the onyx bell . lyra has the cyan ring . nyla has the teal mask . what does nyla have ? the
+      -> Pred: 'teal mask' (True: 'teal mask')
+
+Total v13 Reasoning & Binding Probe Runtime (2): 252.1s
+
+==============================================================================================
+PROBE 3 (WALL 2 + WALL 3) — 2-HOP TRANSITIVE DEDUCTION: DIRECT vs HORIZONTAL <thought>
+==============================================================================================
+  [3A] Direct 2-Hop (No Scratchpad — single forward step after '?'):
+    FP32 Gated-DeltaNet (Direct, SFT)  | Val-Seen:   8.0% | Val-OOD (100% Unseen):   0.0% | 111.7s
+    FP32 Causal Transformer (Direct)   | Val-Seen:  33.5% | Val-OOD (100% Unseen):   0.0% | 30.9s
+    v13 Tsetlin + CAM-WM (Direct)      | Val-Seen:   5.5% | Val-OOD (100% Unseen):   0.0% | 62.5s
+
+Total v13 Reasoning & Binding Probe Runtime (3a): 205.2s
+
+  [3B] Horizontal <thought> Scratchpad (Shallow Depth-2 -> Multi-Step State Machine):
+    Vanilla v12 + <thought> (No WM)    | Val-Seen:  10.5% | Val-OOD (100% Unseen):   0.0% | 47.3s
+    FP32 Gated-DeltaNet + <thought>    | Val-Seen:  19.0% | Val-OOD (100% Unseen):   0.0% | 181.9s
+    FP32 Causal Transformer + <thought>| Val-Seen:  28.5% | Val-OOD (100% Unseen):   0.0% | 40.2s
+    v13 + 1024b HDC XOR + <thought>    | Val-Seen:  57.0% | Val-OOD (100% Unseen):  59.0% | 92.1s
+    v13 + Exact CAM-WM + <thought>     | Val-Seen: 100.0% | Val-OOD (100% Unseen): 100.0% | 66.8s
+
+  Sample Autonomous 2-Hop <thought> Traces on 100% Unseen Entities (v13 CAM-WM, ZERO Floats):
+    Prompt: mira has the jade mask . torin has the rust wand . vey has the amber lamp . keln has the sage ring . the glass door needs the rust wand . the brass door needs the jade mask . who opens the brass door ?
+      -> Rollout: <thought> jade mask -> mira </thought> mira   [True answer: mira]
+    Prompt: orin has the opal coin . syla has the rust wand . mira has the jade mask . lyra has the ruby ring . the glass door needs the jade mask . the brass door needs the rust wand . who opens the brass door ?
+      -> Rollout: <thought> rust wand -> syla </thought> syla   [True answer: syla]
+    Prompt: mira has the opal bell . vey has the sage coin . zora has the onyx wand . the brass door needs the opal bell . the iron door needs the onyx wand . who opens the brass door ?
+      -> Rollout: <thought> opal bell -> mira </thought> mira   [True answer: mira]
+
+  Sample Autonomous 2-Hop <thought> Traces on 100% Unseen Entities (v13 1024b HDC-WM, ZERO Floats):
+    Prompt: mira has the jade mask . torin has the rust wand . vey has the amber lamp . keln has the sage ring . the glass door needs the rust wand . the brass door needs the jade mask . who opens the brass door ?
+      -> Rollout: <thought> jade mask -> mira </thought> mira   [True answer: mira]
+    Prompt: orin has the opal coin . syla has the rust wand . mira has the jade mask . lyra has the ruby ring . the glass door needs the jade mask . the brass door needs the rust wand . who opens the brass door ?
+      -> Rollout: <thought> jade mask -> mira </thought> mira   [True answer: syla]
+
+Total v13 Reasoning & Binding Probe Runtime (3b): 428.5s

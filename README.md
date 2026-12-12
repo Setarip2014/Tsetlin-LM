@@ -48,6 +48,41 @@ Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStorie
 - **v12 Clean Sweep at `251.6 KB` (Zero Hand-Coded Word Lists)**: Deleting every hand-coded English dictionary from `TokenDiscourseState` and replacing it with 100% unsupervised structural parity (`"`, 99% even-story rate) + 13 long-range `[5..44]` Popcount discourse/topic latches (`16 B` SRAM + `512 B` lookup table strictly billed to the byte cap), trained natively for the compact budget (`8,879` clauses, `62,401 W + 1,913 W_st`), reaches **`1.333` Val-12KB BPB / `41.2%` Top-1** — decisively beating **Pruned MKN-3 (`1.360`, `38.6%` T1)** by **`0.027` BPB / `+2.6%` Top-1**, beating **Pruned MKN-4/5 (`1.470` / `1.504`)**, and crushing **`1,039.9 KB` FP32 Gated-DeltaNet (`1.443`, `36.5%` T1)** by **`0.110` BPB** at **4.1× smaller footprint**, **12.3× faster CPU decode**, and **2,048× less state RAM** (`16 B` vs `32.0 KB`).
 - **Full-Scale Parity Without Heuristics**: Full bit-exact `int8` v12 (`16 B` SRAM, zero word lists) hits **`1.296` Val-12KB BPB** (`42.5%` Top-1, **`60.3%` Top-3**, `217 µs/tok`) — within `0.010` BPB of hand-coded v11 (`1.286`) and `0.011` BPB of Unpruned MKN-4/5 (`1.285`), while fixing `"lily and max went to the park."` to stay plural (`"they saw..."`).
 
+## v13 Reasoning & Variable-Binding Probes (Walls 2 & 3 — `v13_reasoning_binding_probe.py`)
+
+Testing whether pure-boolean/pure-integer Tsetlin-LMs (zero floats, zero backprop, zero hardcoded bracket ASCII or English stop words) can overcome **Algorithmic Depth (Wall 2)** and **Arbitrary One-Off Variable Binding (Wall 3)** against matched ~220k–240k FP32 neural controls (`GatedDeltaNetLM` and sinusoidal-position `TinyTransformerLM`), saved verbatim in [`logs/v13_reasoning_binding.log`](logs/v13_reasoning_binding.log):
+
+### Probe 1 — Dyck-2 Nested Brackets Depth Extrapolation (Train `D <= 5` → Test `D = 5..8`, `4,800` closers / `2,999` deep mixed `D >= 3`)
+Unsupervised causal prefix-dominance + balance discovery auto-isolated `[('(', ')'), ('[', ']')]` with zero hardcoded ASCII, driving a 32-byte pure-integer push/pop stack register:
+
+| Model | Closer Type Valid (`)` vs `]`) | Deep Ambiguous (`D >= 3`, mixed) | Raw 6-Way Argmax |
+| :--- | :---: | :---: | :---: |
+| Vanilla v12 (1-bit parity, no stack) | `83.6%` | `86.8%` | `46.0%` |
+| FP32 Causal Transformer (`234k`, sinusoidal pos, 450 steps) | `81.6%` | `80.5%` | `65.2%` |
+| FP32 Gated-DeltaNet (`221k`, backprop) | `88.7%` | `90.9%` | `74.8%` |
+| **v13 Tsetlin + Auto-Stack (`32 B` SRAM)** | **`100.0%`** | **`100.0%`** | **`76.6%`** |
+
+### Probe 2 & Probe 3 — Arbitrary Variable Binding (1-Hop) & 2-Hop Transitive Deduction (`Val-Seen` Novel Pairs vs. `Val-OOD` 100% Unseen Entities)
+Positional-anchor pure-integer Pointer Clauses (`W_ptr`) routed dynamically via either **1024-bit Holographic Bipolar XOR Superposition (`HDC-WM`)** or **~256 B Exact Content-Addressable Pointer Ring (`CAM-WM`)**, with 50% tail-clause dropout during training and open-vocab seen-token softmax:
+
+| Model | Probe 2: 1-Hop Seen | Probe 2: **1-Hop OOD** | Probe 3A: 2-Hop Direct (Seen / OOD) | Probe 3B: 2-Hop `<thought>` Seen | Probe 3B: **2-Hop `<thought>` OOD** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Vanilla v12 (no working memory) | `5.5%` | `0.0%` | — | `10.5%` | `0.0%` |
+| FP32 Gated-DeltaNet (`229k`, SFT 180 steps) | `2.0%` | `0.0%` | `8.0%` / `0.0%` | `19.0%` | `0.0%` |
+| FP32 Causal Transformer (`241k`, SFT 600 steps) | `19.5%` | `0.0%` | `33.5%` / `0.0%` | `28.5%` | `0.0%` |
+| **v13 Tsetlin + 1024b HDC XOR-WM** | **`84.0%`** | **`36.5%`** | — | **`57.0%`** | **`59.0%`** |
+| **v13 Tsetlin + Exact CAM-WM (`~256 B` SRAM)** | **`100.0%`** | **`100.0%`** | `5.5%` / `0.0%` | **`100.0%`** | **`100.0%`** |
+
+```text
+Sample Autonomous 2-Hop <thought> Traces on 100% Unseen Entities (v13 CAM-WM, ZERO Floats):
+  Prompt: mira has the jade mask . torin has the rust wand . vey has the amber lamp . keln has the sage ring . the glass door needs the rust wand . the brass door needs the jade mask . who opens the brass door ?
+    -> Rollout: <thought> jade mask -> mira </thought> mira   [True answer: mira]
+  Prompt: orin has the opal coin . syla has the rust wand . mira has the jade mask . lyra has the ruby ring . the glass door needs the jade mask . the brass door needs the rust wand . who opens the brass door ?
+    -> Rollout: <thought> rust wand -> syla </thought> syla   [True answer: syla]
+```
+
+- **Depth vs. Scratchpad Confirmed**: Direct 1-step 2-hop (`[3A]`) collapses to `5.5% / 0.0%` even with 100%-accurate 1-hop `CAM-WM`, proving Depth-2 boolean logic cannot compose 2 hops in one forward pass — while horizontal `<thought>` steps (`[3B]`) turn the shallow boolean engine into a multi-step state machine hitting **`100.0%` Val-Seen / `100.0%` Val-OOD** (and `59.0%` OOD for noisy 1024-bit holographic XOR superposition).
+
 ## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
 
 ```text
@@ -166,7 +201,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twelve iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all thirteen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -180,6 +215,7 @@ python3 tsetlin_lm_v10_deep_pos.py        # 620k TinyStories (2-layer Popcount-P
 python3 tsetlin_lm_v11_boltzmann.py       # 620k TinyStories (pure-integer Q16 Boltzmann Tsetlin + masked int8 recalib)
 python3 tsetlin_lm_v12_unsupervised_latches.py --mode compact251  # 620k TinyStories (ZERO-heuristic 16B latches, native 251.6 KB)
 python3 tsetlin_lm_v12_unsupervised_latches.py --mode full        # 620k TinyStories (ZERO-heuristic 16B latches, full + 442/1024 KB)
+python3 v13_reasoning_binding_probe.py --probe all                # Walls 2 & 3 probes: Dyck-2, 1-hop binding, 2-hop <thought> (or --probe 1|2|3a|3b)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
