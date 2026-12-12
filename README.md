@@ -12,6 +12,12 @@ Pure boolean/integer **Tsetlin Machine** character-level language modeling exper
 | **v4** | `tsetlin_lm_v4_single_seed.py` | Specificity-weighted training score (`_class_score_and_fire`), wake at most 1 empty clause per step to prevent cloning, 2× clauses | 128/class | `40` / `12.0` | `87.3%` (ep 4) | `84.0%` (ep 6) | `2.4` | `48.9s` |
 | **v5** | `tsetlin_lm_v5_quadratic.py` | Quadratic integer specificity voting (`lit_count^2`), `n_states - 1` init, 8 epochs | 128/class | `160` / `16.0` | **`94.6%`** (ep 4) | `92.3%` (ep 8) | `2.6` | `61.4s` |
 
+## Real TinyStories Stress Test (`roneneldan/TinyStories`, 120,000 chars, `V = 40`, `W = 8`)
+
+| Version | Script | Key Changes | Clauses | Peak Top-1 | Top-3 | Best Calib BPB | Avg Lits | Sparse Footprint | Runtime |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **v6** | `tsetlin_lm_v6_tinystories.py` | Direct transfer of v5 (`lit_count^2`, `T=160`, `s=16.0`) to real TinyStories (`4000` steps × 6 epochs) | 128/class | `21.6%` (ep 2) | `33.0%` | `5.022` (`tau=10`) | `1.8` | `18.2 KB` (3,278 active) | `108.6s` |
+
 ## Highlight Output (v5 — Quadratic Specificity Voting)
 
 ```text

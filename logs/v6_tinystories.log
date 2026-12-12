@@ -1,0 +1,70 @@
+Loaded 120,000 chars from HuggingFace roneneldan/TinyStories
+Device: cpu | Vocab: 40 chars | Window: 8 | Literals: 320 | Clauses/Class: 128
+Epoch 1/6 | Top-1:  20.3% | Top-3:  32.0% | Calib BPB: 5.057 (tau=5) | Avg Lits:  2.0 | Sparse:   8.4 KB |  18.1s
+Epoch 2/6 | Top-1:  21.6% | Top-3:  33.0% | Calib BPB: 5.083 (tau=10) | Avg Lits:  1.8 | Sparse:  12.1 KB |  36.1s
+Epoch 3/6 | Top-1:  20.4% | Top-3:  31.0% | Calib BPB: 5.051 (tau=10) | Avg Lits:  1.8 | Sparse:  14.4 KB |  54.4s
+Epoch 4/6 | Top-1:  17.4% | Top-3:  28.0% | Calib BPB: 5.150 (tau=20) | Avg Lits:  1.8 | Sparse:  16.0 KB |  72.4s
+Epoch 5/6 | Top-1:  19.5% | Top-3:  27.4% | Calib BPB: 5.098 (tau=10) | Avg Lits:  1.8 | Sparse:  17.5 KB |  90.3s
+Epoch 6/6 | Top-1:  21.2% | Top-3:  30.2% | Calib BPB: 5.022 (tau=10) | Avg Lits:  1.8 | Sparse:  18.2 KB | 108.6s
+
+ESP32-S3 Footprint -> Dense Bitmask: 200.0 KB | Sparse Rule List: 18.2 KB (3,278 active clauses)
+
+--- Pure Boolean Logic TinyStories Generation ---
+Prompt 'once upo' -> once upomy,yk
+
+
+'cc,upppkkkkingg,,,,""kkk
+
+
+
+
+
+
+
+pppppppkkkinggd and.
+
+ydcc
+uppck,up,ivg,k",
+
+
+
+
+
+
+Prompt 'one day,' -> one day,ybbd and.
+
+ydcc
+uppck,up,ivg,k",
+
+
+
+
+
+
+
+pppppppkkkinggd and.
+
+ydcc
+uppck,up,ivg,k",
+
+
+
+
+
+
+
+Prompt 'the litt' -> the littherdas, bocmy,yd
+
+
+',c"ppppkkkinggd and.
+
+ydcc
+uppck,up,ivg,k",
+
+
+
+
+
+
+
+pppppppkkkinggd and
