@@ -1,0 +1,98 @@
+Loaded 120,000 chars from HuggingFace roneneldan/TinyStories
+Device: cpu | Word-Boundary BPE-256 (2.46 B/tok) | Train: 43,769 toks | Val: 4,872 toks | Prep: 5.0s
+Clauses: 9,216 (6144 local + 1024 skip + 1024 syntactic + 1024 recurrent)
+Phase1 Ep 1/6 | Tok-Top1:  31.9% | Tok-Top3:  43.9% | True BPB: 2.173 (tau=30, 871 toks/2048B) | w_echo=[120, 116, 111] |  62.2s
+Phase1 Ep 2/6 | Tok-Top1:  35.5% | Tok-Top3:  47.1% | True BPB: 2.048 (tau=35, 871 toks/2048B) | w_echo=[97, 121, 117] | 117.6s
+Phase1 Ep 3/6 | Tok-Top1:  35.6% | Tok-Top3:  48.5% | True BPB: 1.994 (tau=35, 871 toks/2048B) | w_echo=[91, 114, 120] | 169.7s
+Phase1 Ep 4/6 | Tok-Top1:  36.4% | Tok-Top3:  49.6% | True BPB: 1.963 (tau=35, 871 toks/2048B) | w_echo=[79, 106, 93] | 219.9s
+Phase1 Ep 5/6 | Tok-Top1:  37.5% | Tok-Top3:  48.9% | True BPB: 1.960 (tau=40, 871 toks/2048B) | w_echo=[75, 89, 92] | 268.7s
+Phase1 Ep 6/6 | Tok-Top1:  38.5% | Tok-Top3:  49.9% | True BPB: 1.924 (tau=40, 871 toks/2048B) | w_echo=[71, 93, 75] | 317.1s
+Phase2 FRZ 1/2 | Tok-Top1:  37.3% | Tok-Top3:  50.5% | True BPB: 1.922 (tau=50) | w_echo=[98, 107, 99] | 350.1s
+Phase2 FRZ 2/2 | Tok-Top1:  38.8% | Tok-Top3:  51.3% | True BPB: 1.911 (tau=50) | w_echo=[90, 105, 86] | 383.1s
+
+ESP32-S3 Footprint (9,211 active clauses, avg 2.7 lits, 16B state, 3B echo, 768B POS):
+  Rules + BPE/POS tables:  68.4 KB
+  Full int8 W (sparse):   1089.2 KB  (Total: 1157.6 KB)
+  Pruned |W|>=3 (sparse): 331.4 KB  (Total: 399.9 KB) -> Top-1:  38.9% | Top-3:  51.0% | True BPB: 1.927 (tau=50)
+  Pruned |W|>=4 (sparse): 232.3 KB  (Total: 300.7 KB) -> Top-1:  38.1% | Top-3:  50.9% | True BPB: 1.932 (tau=40)
+
+--- Pure Boolean + Margin-Gated Integer Top-4 Generation (Zero Floats, Zero Backprop) ---
+
+Prompt 'once upon a time,'
+  [GREEDY] -> once upon a time, there was a little girl named lily. she loved to play with his friends.
+
+once upon a idea. he felt sad.
+
+the next day, lily's mom told her that it's important to be c
+  [INT-K4] -> once upon a time, there was a little girl named lily. she loved to play with his friends. one day, benny. 
+
+lily realized him everything every day.
+
+once upon a time, there was a little boy named timmy
+
+Prompt 'one day,'
+  [GREEDY] -> one day, a little boy named timmy. timmy loved to play with his friends. one day, benny.
+
+once upon a time, there was a little girl named lily. she loved to watch the bird. she said, "i lo
+  [INT-K4] -> one day, a little bird see the suns, a little girl named lily. she loved to watch the bird, she saw a little boy named timmy. timmy loved to play with his friends.
+
+once upon a time, there was
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [GREEDY] -> once upon a time, there was a little girl named lily. she loved to play with his friends.
+
+once upon a idea. he felt sad.
+
+the next day, lily's mom told her that it's important to be clean a diffe
+  [INT-K4] -> once upon a time, there was a little girl named lily. she loved to play outside. she said, "i looked every day."
+
+lily's mom said, important to be kind man who had a big boy them. 
+
+lily was
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY] -> once upon a time, there was a little boy named max. max loved to play and ran around the house.
+
+once upon a idea. he felt sad.
+
+the next day, lily's mom told her that it's important to be cle
+  [INT-K4] -> once upon a time, there was a little boy named max. max loved to play and ran around the house and grateful and wanted to help her bike perful.
+
+they gathered to play with his friends.
+
+once upon a time, there
+
+Prompt 'lily and max went to the park.'
+  [GREEDY] -> lily and max went to the park. the best of friends, but the bird. 
+
+lily's mom told her that it's important to be clean a diffe.
+
+once upon a time, there was a little girl named lily
+  [INT-K4] -> lily and max went to the park. the go how to take careful.
+
+once upon a time, there was a little girl named lily. she loved to play with his friends. 
+
+lily's mom.
+
+so, lily's mom told her that it's not
+
+--- Sample Learned Skip-Gram Token Rules ---
+  [hits= 255, w=+32 -> 'id'    ] IF tok[-3]==' d' AND tok[-1]=='c'
+  [hits= 288, w=+30 -> 'ke'    ] IF tok[-3]==' to' AND tok[-1]=='a'
+  [hits= 115, w=+29 -> 'ked'   ] IF tok[-3]=='.' AND tok[-1]==' li'
+  [hits= 271, w=+29 -> 's'     ] IF tok[-3]==' a' AND tok[-1]=='way'
+  [hits= 352, w=+29 -> ' a'    ] IF tok[-3]==',' AND tok[-1]==' saw'
+
+--- Sample Learned Unsupervised Syntactic Frame Rules ---
+  [hits=10645, w=+51 -> 'y'     ] IF SYN[-2:before('s')] AND SYN[-1:before('y')]
+  [hits=2414, w=+47 -> 'ed'    ] IF SYN[-2:after('s')] AND SYN[-1:before('ed')]
+  [hits= 190, w=+45 -> 'm'     ] IF SYN[-2:after('s')] AND tok[-1]==' sa'
+  [hits=1671, w=+42 -> '"'     ] IF SYN[-2:before('.')] AND SYN[-1:after('e')]
+  [hits=1743, w=+42 -> 'ot'    ] IF SYN[-2:after(',')] AND SYN[-1:after(' a')]
+
+--- Sample Learned Recurrent Discourse Rules ---
+  [hits=1221, w=+68 -> '"'     ] IF tok[-1]=='.' AND STATE[in_quote]
+  [hits=1277, w=+44 -> ','     ] IF tok[-1]==' said' AND STATE[long_word]
+  [hits= 879, w=+40 -> '"'     ] IF tok[-1]=='!' AND STATE[past_first_sent]
+  [hits=1356, w=+32 -> 'ul'    ] IF tok[-1]=='f' AND STATE[long_word]
+  [hits= 931, w=+31 -> 'on'    ] IF tok[-1]=='i' AND STATE[long_word]
