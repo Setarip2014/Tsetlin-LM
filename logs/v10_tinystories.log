@@ -1,0 +1,70 @@
+Loaded 620,000 chars from HuggingFace roneneldan/TinyStories
+Device: cpu | Word-Boundary BPE-512 (2.97 B/tok) | Train: 606,002 chars (213,122 toks) | Val: exact v6-v9 12,000B (4,036 toks) | Popcount-POS: 24 clusters | Prep: 22.1s
+Sample Layer-1 Unsupervised Popcount Clusters (zero labels, zero floats):
+  POS[ 0 ~'.'      ]: ['.', ',', ' that', '!', ' but', ' when', '?', ' as', ' what', ' because']
+  POS[ 1 ~' the'   ]: [' the', ' a', ' her', ' they', ' his', ' so', 'the', ' very', ' an', ' we']
+  POS[ 2 ~' to'    ]: [' and', ' to', ' in', ' with', ' of', ' on', ' for', ' little', ' were', ' all']
+  POS[ 3 ~'\n\n'   ]: ['\n\n', ' ', 'ort', '-', '\n', 'get', "'t", '3', '1']
+  POS[ 4 ~' was'   ]: [' was', ' had', "'s", ' upon', ' saw', ' not', ' named', ' is', ' felt', ' can']
+  POS[ 5 ~'s'      ]: ['s', 'h', 'en', 'es', 'ow', ' happy', 'ard', 'ce', 'om', ' friends']
+  POS[ 6 ~' he'    ]: [' he', ' she', ' lily', ' you', ' there', ' timmy', ' j', ' i', ' mommy', ' jo']
+  POS[ 7 ~'"'      ]: ['"', 'ht', 'ud']
+Clauses: 12,288 (8192 local + 1024 skip + 2048 Layer-2 POS + 1024 recurrent + 16 direct state)
+Phase1 Ep 1/4 | Tok-Top1:  25.9% | Tok-Top3:  35.6% | True BPB: 2.040 (tau=40, 711 toks/2048B) | w_echo=[124, 126, 127] |  99.5s
+Phase1 Ep 2/4 | Tok-Top1:  29.3% | Tok-Top3:  41.1% | True BPB: 1.908 (tau=40, 711 toks/2048B) | w_echo=[123, 125, 123] | 190.1s
+Phase1 Ep 3/4 | Tok-Top1:  31.8% | Tok-Top3:  44.6% | True BPB: 1.869 (tau=40, 711 toks/2048B) | w_echo=[126, 124, 127] | 276.7s
+Phase1 Ep 4/4 | Tok-Top1:  32.5% | Tok-Top3:  42.8% | True BPB: 1.802 (tau=40, 711 toks/2048B) | w_echo=[127, 123, 126] | 360.8s
+Phase2 FRZ 1/2 | Tok-Top1:  32.3% | Tok-Top3:  44.3% | True BPB: 1.821 (tau=50) | w_echo=[124, 127, 127] | 417.3s
+Phase2 FRZ 2/2 | Tok-Top1:  33.1% | Tok-Top3:  44.7% | True BPB: 1.756 (tau=50) | w_echo=[125, 126, 127] | 473.5s
+
+ESP32-S3 Footprint (12,284 active clauses, avg 2.6 lits, 16B state, 3B echo, 512B POS):
+  Rules + BPE-512/POS tables:   89.8 KB
+  Full int8 W (sparse):       2777.2 KB  (Total: 2866.9 KB)
+  Pruned |W|>=4 (sparse):      353.0 KB  (Total:  442.7 KB) -> Top-1:  32.9% | Top-3:  43.7% | True BPB: 1.802 (tau=50)
+  Pruned |W|>=6 (sparse):      161.8 KB  (Total:  251.6 KB) -> Top-1:  32.1% | Top-3:  42.9% | True BPB: 1.846 (tau=50)
+
+--- Pure Boolean 2-Layer Story Generation (Zero Floats, Zero Backprop) ---
+
+Prompt 'once upon a time,'
+  [GREEDY] -> once upon a time, there was a little girl named lily. she had a big bed. she said, "let's going to take a tripleting?"    boxted. "you are you," her mommy said, "wh
+  [INT-K4] -> once upon a time, there was a little girl named lily. she loved to play outside. she said, "no, i will not still!"    bed. "what is you."
+
+Prompt 'one day,'
+  [GREEDY] -> one day, lily. she said, "let's going to take a tripleting?"    boxted. "you are you," her mommy said, "what is you."
+  [INT-K4] -> one day, timmy saw a bikey. he was scared and didn't know what to do. he liked to play with his friends. he had a big smile. he wanted to go home. timmy's mom.
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [GREEDY] -> once upon a time, there was a little girl named lily. she had a big bed. she said, "let's going to take a tripleting?"    boxted. "you are you," her mommy said, "what is you."
+  [INT-K4] -> once upon a time, there was a little girl named lily. she loved to play outside. she had a big boxted. she said, "whatost, i'llo!"    i said,   ordoods.
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY] -> once upon a time, there was a little boy named max. max loved to play with his friends. he had a big, they saw a big, the rabbing in the sky. they played together. timmy's mom. she said, "what is a glad."
+  [INT-K4] -> once upon a time, there was a little boy named max. max loved to play with his friends. one day, timmy's mom said, "let's going to take a dress. you are my right." 
+
+the little girl was happy. she had a big, so they had a big hugged the c
+
+Prompt 'lily and max went to the park.'
+  [GREEDY] -> lily and max went to the park. he loved to play with his friends. he had a big, they saw a big, the rabbing in the sky. they played together. timmy's mom. she said, "what is a glad."
+  [INT-K4] -> lily and max went to the park. he loved to play in the field. he liked to play a grum. he was so gupidting in the sky. he had a glass. he saw a gurious. he loved to play in the field.
+
+--- Direct Discourse State-to-Token Votes (Learned Purely by Tsetlin +-1) ---
+  STATE[in_quote    ] -> BOOST: '?'(+54), ' you'(+50), '!'(+40), ' your'(+34), '"'(+31), ' my'(+30) | SUPPRESS: ' her'(-49), ' said'(-46), '\n\n'(-44), ' his'(-41)
+  STATE[female_subj ] -> BOOST: ' her'(+24), ' she'(+9), ' to'(+9), 's'(+3), 'm'(+3), '.'(+1) | SUPPRESS: 'once'(-30), 'ause'(-30), ' sam'(-29), ' upon'(-29)
+  STATE[male_subj   ] -> BOOST: ' his'(+22), '.'(+9), ' he'(+6), 'ing'(+4), ' him'(+3), 'ar'(+2) | SUPPRESS: "on't"(-29), '8'(-27), '3'(-27), 'ittle'(-26)
+  STATE[plural_subj ] -> BOOST: ' their'(+37), ' together'(+24), ' they'(+18), 'k'(+8), ' e'(+6), ' t'(+6) | SUPPRESS: ' she'(-28), 'lily'(-25), ' decided'(-23), ' named'(-23)
+
+--- Sample Learned Layer-2 Popcount-POS Grammar Rules ---
+  [hits= 199, w=+54 -> 'om'      ] IF POS[-2:~' the'] AND tok[-1]==' ro'
+  [hits= 265, w=+45 -> 'hen'     ] IF POS[-2:~'\n\n'] AND POS[-1:~'p']
+  [hits= 240, w=+41 -> 'hing'    ] IF POS[-2:~' to'] AND POS[-1:~'t']
+  [hits= 182, w=+40 -> 'ty'      ] IF POS[-2:~' p'] AND tok[-1]=='ret'
+  [hits= 255, w=+40 -> 'eci'     ] IF POS[-2:~' the'] AND tok[-1]==' sp'
+  [hits= 942, w=+40 -> 'd'       ] IF POS[-2:~' be'] AND POS[-1:~'o']
+
+--- Sample Learned Recurrent Discourse Rules ---
+  [hits=6815, w=+64 -> '"'       ] IF POS[-1:~'.'] AND STATE[in_quote]
+  [hits= 409, w=+45 -> 'fe'      ] IF tok[-1]==' sa' AND STATE[past_first_sent]
+  [hits=5468, w=+41 -> ' a'      ] IF POS[-1:~' p'] AND STATE[long_word]
+  [hits= 635, w=+39 -> 'eci'     ] IF tok[-1]==' sp' AND STATE[past_first_sent]
+  [hits=7221, w=+38 -> 'one'     ] IF POS[-1:~' to'] AND STATE[long_word]
+  [hits= 446, w=+37 -> ' and'    ] IF tok[-1]==' smiled' AND STATE[long_word]
