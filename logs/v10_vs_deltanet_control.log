@@ -1,0 +1,40 @@
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,128 toks) | Val: 12,000B (4,042 toks)
+
+=== Ternary-1.58b Gated-DeltaNet | Params: 266,202 | Packed: 139.4 KB | State RAM: 32.0 KB ===
+  Step  75/300 (153,600 toks) | Val-2KB BPB: 2.208 (Top1 16.5%, Top3 25.9%) | Val-12KB BPB: 1.983 (Top1 19.7%) |  81.2s
+  Step 150/300 (307,200 toks) | Val-2KB BPB: 1.855 (Top1 25.2%, Top3 38.8%) | Val-12KB BPB: 1.650 (Top1 28.5%) | 156.2s
+  Step 225/300 (460,800 toks) | Val-2KB BPB: 1.719 (Top1 29.0%, Top3 42.3%) | Val-12KB BPB: 1.540 (Top1 32.6%) | 229.9s
+  Step 300/300 (614,400 toks) | Val-2KB BPB: 1.648 (Top1 32.6%, Top3 46.7%) | Val-12KB BPB: 1.494 (Top1 34.7%) | 304.0s
+  CPU Single-Token Recurrent Decode Latency: 5,317 us/tok (188.1 tok/s)
+  [GREEDY] 'once upon a time,' -> once upon a time, there was a little girl named lily. she loved to play with her mom. she was so happy and he had a big,
+  [GREEDY] 'one day,' -> one day, lily was a big, and he was so happy.
+
+once upon a time, there was a little girl named lily. she loved to play with her mom. she was so happy and he had a big,
+  [GREEDY] 'once upon a time, there was a little girl named lily.' -> once upon a time, there was a little girl named lily. she loved to play with her mom. she was so happy and he had a big,
+  [GREEDY] 'once upon a time, there was a little boy named max.' -> once upon a time, there was a little boy named max. she loved to play with her mom. she was so happy and he had a big,
+
+=== FP32 Gated-DeltaNet | Params: 266,202 | Packed: 1039.9 KB | State RAM: 32.0 KB ===
+  Step  75/300 (153,600 toks) | Val-2KB BPB: 2.255 (Top1 16.3%, Top3 25.7%) | Val-12KB BPB: 2.030 (Top1 19.4%) |  64.0s
+  Step 150/300 (307,200 toks) | Val-2KB BPB: 1.854 (Top1 27.1%, Top3 39.9%) | Val-12KB BPB: 1.657 (Top1 29.8%) | 128.5s
+  Step 225/300 (460,800 toks) | Val-2KB BPB: 1.676 (Top1 28.8%, Top3 43.7%) | Val-12KB BPB: 1.503 (Top1 33.8%) | 193.5s
+  Step 300/300 (614,400 toks) | Val-2KB BPB: 1.603 (Top1 33.3%, Top3 47.3%) | Val-12KB BPB: 1.443 (Top1 36.5%) | 260.9s
+  CPU Single-Token Recurrent Decode Latency: 3,146 us/tok (317.8 tok/s)
+  [GREEDY] 'once upon a time,' -> once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy and he was very happy.
+
+once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy and he was
+  [GREEDY] 'one day,' -> one day, they had a big, a little girl named lily. she loved to play with his friends. she was so happy and he was very happy.
+
+once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy
+  [GREEDY] 'once upon a time, there was a little girl named lily.' -> once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy and he was very happy.
+
+once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy and he was very happy.
+  [GREEDY] 'once upon a time, there was a little boy named max.' -> once upon a time, there was a little boy named max. she loved to play with his friends. she was so happy and he was very happy.
+
+once upon a time, there was a little girl named lily. she loved to play with his friends. she was so happy and he was very happy.
+
+=== v10 2-Layer Popcount-POS Tsetlin-LM (Zero Floats, Zero Backprop) ===
+  Trained (460.7s) | Val-2KB (711t/2048B): BPB=1.756 (Top1 33.1%, Top3 44.7%, tau=50) | Val-12KB (4036t/11985B): BPB=1.585 (Top1 34.7%, Top3 50.0%, tau=50)
+  Pruned |W|>=4 (442.7 KB): Val-2KB=1.802, Val-12KB=1.626
+  Pruned |W|>=6 (251.6 KB): Val-2KB=1.846, Val-12KB=1.677
+  CPU Single-Token Pure-Int32 Decode Latency (incl. state+echo): 627 us/tok (1,595.2 tok/s)

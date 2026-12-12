@@ -24,6 +24,21 @@ Pure boolean/integer **Tsetlin Machine** character-level language modeling exper
 
 *(Reference exact n-gram ceilings on this exact `2,048`-byte val slice: byte unigram `4.237` BPB, byte 3-gram `2.180` BPB, byte 5-gram `2.463` BPB across 20,431 contexts.)*
 
+## Matched Neural Control: v10 Tsetlin-LM vs. ~266k Gated-DeltaNet (`benchmark_v10_vs_deltanet.py`)
+
+Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStories train split, **exact same** lossless `WordBoundaryBPE-512` tokenizer (`2.97 B/tok`), and **exact same** held-out 12,000-byte validation slice (`Val-2KB` = 711 toks / 2,048 B; `Val-12KB` = 4,036 toks / 11,985 B), measured on the same CPU (`logs/v10_vs_deltanet_control.log`):
+
+| Model | Training / Inference | Footprint | State RAM | Val-2KB BPB | **Val-12KB BPB** | **Val-12KB Top-1** | **CPU Single-Tok Decode** | `"boy named max."` Pronoun Check |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **FP32 Gated-DeltaNet** (`266,202` params) | AdamW Backprop (`614k` toks) / FP32 | `1,039.9 KB` | `32.0 KB` | `1.603` (`33.3%` T1) | **`1.443`** | `36.5%` | `3,146 µs/tok` (`318 tok/s`) | Failed (`"she loved..."`) |
+| **Ternary-1.58b Gated-DeltaNet** (`266,202` params) | AdamW QAT (`614k` toks) / Ternary+FP | `139.4 KB` | `32.0 KB` | `1.648` (`32.6%` T1) | **`1.494`** | **`34.7%`** | `5,317 µs/tok` (`188 tok/s`) | Failed (`"she loved..."`) |
+| **v10 Tsetlin-LM (Full)** (`12,288` clauses) | **Zero Backprop / Zero Floats** (`408k` toks) | `2,866.9 KB` | **`16 B`** | `1.756` (`33.1%` T1) | **`1.585`** | **`34.7%`** (`50.0%` T3) | **`627 µs/tok` (`1,595 tok/s`)** | **Passed (`"max loved... his... he"`)** |
+| **v10 Tsetlin-LM (`\|W\|>=4`)** | **Zero Backprop / Zero Floats** | `442.7 KB` | **`16 B`** | `1.802` | **`1.626`** | — | **`627 µs/tok`** | **Passed** |
+| **v10 Tsetlin-LM (`\|W\|>=6`)** | **Zero Backprop / Zero Floats** | **`251.6 KB`** | **`16 B`** | `1.846` | **`1.677`** | — | **`627 µs/tok`** | **Passed** |
+
+- **Exact Top-1 tie on full 12KB validation (`34.7%` vs `34.7%`)** against 266k Ternary-1.58b Gated-DeltaNet with zero floats and zero backpropagation, within **`0.091` BPB** on raw BPB (`1.585` vs `1.494`; `1.677` at `251.6 KB` pruned).
+- **5.0×–8.5× faster single-token CPU decode** (`627 µs/tok` pure `int32` incl. state + echo vs `3,146 µs/tok` FP32 / `5,317 µs/tok` Ternary DeltaNet) and **2,048× less recurrent state RAM** (`16 B` vs `32.0 KB`), with auditable, human-readable grammar rules.
+
 ## Highlight Output (v10 — 2-Layer Popcount-POS + BPE-512 Tsetlin LM, 1.756 True BPB)
 
 ```text
@@ -91,4 +106,5 @@ python3 tsetlin_lm_v7_tinystories.py      # 120k TinyStories (byte-level coalesc
 python3 tsetlin_lm_v8_recurrent.py        # 120k TinyStories (byte-level recurrent state + story echo)
 python3 tsetlin_lm_v9_syntactic.py        # 120k TinyStories (BPE-256 + unsupervised boolean POS + recurrent state)
 python3 tsetlin_lm_v10_deep_pos.py        # 620k TinyStories (2-layer Popcount-POS + BPE-512 + direct W_state)
+python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 ```
