@@ -21,31 +21,63 @@ Pure boolean/integer **Tsetlin Machine** character-level language modeling exper
 | **v8** | `tsetlin_lm_v8_recurrent.py` | 16-bit sticky TTL discourse/structural recurrent state (16 B SRAM) + 640 recurrent clauses + mutually exclusive 5-byte story-ring echo + frozen balanced Granmo calibration (`108k` train, byte `V=40`) | 5,120 loc + 640 rec | `60.3%` | `80.5%` | `2.028` (`tau=60`) | `3.9` | `156.0 KB` pruned (`\|W\|>=3`, `2.035` BPB) | `391.6s` |
 | **v9** | `tsetlin_lm_v9_syntactic.py` | Word-Boundary BPE-256 (`2.46 B/tok`, `W=6`) + unsupervised 24-bit boolean POS signatures + skip-grams + 16-bit recurrent discourse state + 3-byte story echo (`108k` train) | 9,216 | `38.8%` tok | `51.3%` tok | `1.911` (`tau=50`) | `2.7` | `300.7 KB` (`\|W\|>=4`, `1.932` BPB) | `383.1s` |
 | **v10** | `tsetlin_lm_v10_deep_pos.py` | **2-Layer Popcount-POS (24 unsupervised 64-bit `bit_count()` grammar clusters)** + **Word-Boundary BPE-512 (`2.97 B/tok`)** + 2-/3-word POS frame clauses + direct 16-bit `W_state` discourse matrix + 3B story echo + pure-`int32` `predict_one_int` (`606k` strictly disjoint train) | 12,288 + 16 state | `33.1%` tok (`2.97 B/tok`) | `44.7%` tok | `1.756` (`Val-12KB 1.585`) | `2.6` | `251.6 KB` (`\|W\|>=6`, `1.846` / `1.677`) / `442.7 KB` (`\|W\|>=4`, `1.802` / `1.626`) | `473.5s` |
-| **v11** | `tsetlin_lm_v11_boltzmann.py` | **Pure-Integer Q16 `EXP_LUT` Boltzmann Tsetlin feedback** (eliminates Granmo `tanh` distortion) + `O(1)` anchored boolean dispatch (`38,259` clauses across 14 tiers) + integer L1 shrinkage + magnitude-first `int8` pruning & 1-epoch pure-integer masked recalibration (`606k` strictly disjoint train) | 38,259 + 16 state | **`42.9%`** (2KB) / **`42.7%`** (12KB) | **`60.1%`** (12KB) | **`1.430`** (2KB) / **`1.286`** (12KB) | `2.8` | **`251.4 KB`** (`1.416` 12KB) / **`442.4 KB`** (`1.347` 12KB) / **`1,024.0 KB`** (`1.305` 12KB) | `348.1s` (5 ep) |
+| **v11** | `tsetlin_lm_v11_boltzmann.py` | **Pure-Integer Q16 `EXP_LUT` Boltzmann Tsetlin feedback** (eliminates Granmo `tanh` distortion) + `O(1)` anchored boolean dispatch (`38,259` clauses across 14 tiers) + integer L1 shrinkage + magnitude-first `int8` pruning & 1-epoch pure-integer masked recalibration (`606k` strictly disjoint train) | 38,259 + 16 state | **`42.9%`** (2KB) / **`42.7%`** (12KB) | `60.1%` (12KB) | **`1.430`** (2KB) / **`1.286`** (12KB) | `2.8` | `251.4 KB` (`1.416` 12KB) / `442.4 KB` (`1.347` 12KB) / `1,024.0 KB` (`1.305` 12KB) | `348.1s` (5 ep) |
+| **v12** | `tsetlin_lm_v12_unsupervised_latches.py` | **100% Unsupervised `16 B` State (ZERO hand-coded word lists!)**: auto-discovered structural parity (`"` at 99% even stories) + 13 long-range `[5..44]` Popcount discourse/topic latches + 5-channel POS-role/rare-entity story recall + **Native Compact `251.6 KB` training** (2-ep masked recalib) | 38,259 (full) / 8,879 (251KB) | `42.5%` (full) / **`41.2%`** (251KB) | **`60.3%`** (full) / `58.3%` (251KB) | `1.296` (full) / **`1.333`** (**251.6 KB**!) | `2.8` | **`251.6 KB`** (**`1.333`** 12KB, beats MKN-3!) / `442.7 KB` (`1.348`) / `1,024.0 KB` (`1.313`) | `356.1s` (full) / `281.9s` + recalib (251KB) |
 
 *(Reference exact n-gram ceilings on this exact `2,048`-byte val slice: byte unigram `4.237` BPB, byte 3-gram `2.180` BPB, byte 5-gram `2.463` BPB across 20,431 contexts.)*
 
-## 3-Way Matched Control: Modified Kneser-Ney vs. ~266k Gated-DeltaNet vs. v10 / v11 Tsetlin-LM
+## 3-Way Matched Control: Modified Kneser-Ney vs. ~266k Gated-DeltaNet vs. v10 / v11 / v12 Tsetlin-LM
 
-Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStories train split, **exact same** lossless `WordBoundaryBPE-512` tokenizer (`2.97 B/tok`), and **exact same** held-out 12,000-byte validation slice (`Val-2KB` = 711 toks / 2,048 B; `Val-12KB` = 4,036 toks / 11,985 B), measured on the same CPU (`tsetlin_lm_v11_boltzmann.py`, `benchmark_v10_vs_deltanet.py`, `benchmark_kneser_ney_control.py`, logs in `logs/v11_boltzmann.log`, `logs/v10_vs_deltanet_control.log`, and `logs/v10_kneser_ney_control.log`):
+Strictly apples-to-apples on the **exact same** 606,002-byte disjoint TinyStories train split (`213,122` unique BPE-512 tokens), **exact same** lossless `WordBoundaryBPE-512` tokenizer (`2.97 B/tok`), and **exact same** held-out 12,000-byte validation slice (`Val-2KB` = 711 toks / 2,048 B; `Val-12KB` = 4,036 toks / 11,985 B), measured on the same CPU (`tsetlin_lm_v12_unsupervised_latches.py`, `tsetlin_lm_v11_boltzmann.py`, `benchmark_v10_vs_deltanet.py`, `benchmark_kneser_ney_control.py`, logs in `logs/`):
 
-| Model | Paradigm / Training | Footprint | State RAM | Val-2KB BPB | **Val-12KB BPB** | **Val-12KB Top-1** | **CPU Single-Tok Decode** | `"boy named max."` Discourse Check |
+| Model | Paradigm / State | Footprint | State RAM | Val-2KB BPB | **Val-12KB BPB** | **Val-12KB Top-1** | **CPU Single-Tok Decode** | `"boy named max."` Discourse Check |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Unpruned MKN-4 / MKN-5** | Exact Modified Kneser-Ney (float probs, closed-form counts) | `1,054.7 KB` / `1,988.3 KB` | `0 B` | **`1.370`** / `1.374` | **`1.285`** | `42.4%` / **`43.4%`** | **`72–213 µs/tok`** | Failed (`"max... one day, she saw... welcome, lily."`) |
-| **v11 Tsetlin-LM (Full `int8`)** | **Zero Backprop / Zero Floats** (Boltzmann Q16, `38,259` cl.) | `6,115.7 KB` | **`16 B`** | `1.430` (`42.9%` T1) | **`1.286`** | **`42.7%`** (`60.1%` T3) | **`231 µs/tok` (`4,326 tok/s`)** | **Passed (`"max... he... his... himself"`)** |
-| **v11 Tsetlin-LM (`1,024 KB int8`)** | **Zero Backprop / Zero Floats** (Mag-Pruned, `32,978` cl.) | `1,024.0 KB` | **`16 B`** | `1.452` (`41.9%` T1) | **`1.305`** | **`42.5%`** (`59.6%` T3) | **`239 µs/tok`** | **Passed** |
-| **v11 Tsetlin-LM (`442.4 KB int8` + Recalib)** | **Zero Backprop / Zero Floats** (1-Ep Masked Recalib, `23,830` cl.) | `442.4 KB` | **`16 B`** | `1.504` (`42.8%` T1) | **`1.347`** | **`42.6%`** (`58.1%` T3) | **`259 µs/tok`** | **Passed** |
-| **Pruned MKN-3 (`251.6 KB`)** | Count-pruned MKN-3 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.460` (`39.5%` T1) | **`1.360`** | `38.6%` | `133 µs/tok` | Failed (2-token horizon) |
-| **v11 Tsetlin-LM (`251.4 KB int8` + Recalib)** | **Zero Backprop / Zero Floats** (1-Ep Masked Recalib, `15,142` cl.) | **`251.4 KB`** | **`16 B`** | `1.567` (`40.5%` T1) | **`1.416`** | **`40.6%`** (`56.3%` T3) | **`235 µs/tok` (`4,255 tok/s`)** | **Passed 4 sents** (`INT-K4` 100% male; greedy drifts sent 5) |
-| **FP32 Gated-DeltaNet** (`266,202` params) | AdamW Backprop (`614k` toks) / FP32 | `1,039.9 KB` | `32.0 KB` | `1.603` (`33.3%` T1) | `1.443` | `36.5%` | `3,146 µs/tok` (`318 tok/s`) | Failed (`"max. she loved... his... he"`) |
+| **v11 Tsetlin-LM (Full `int8`)** | Boltzmann Q16 / hand-coded 16b state (`38,259` cl.) | `6,115.7 KB` | `16 B` | `1.430` (`42.9%` T1) | **`1.286`** | **`42.7%`** (`60.1%` T3) | `231 µs/tok` (`4,326 tok/s`) | **Passed (`"max... he... his... himself"`)** |
+| **v12 Tsetlin-LM (Full `int8`)** | **Boltzmann Q16 / ZERO-heuristic 16b latches** (`38,259` cl.) | `6,210.9 KB` | **`16 B`** | `1.459` (`41.2%` T1) | **`1.296`** | **`42.5%`** (**`60.3%`** T3) | **`217 µs/tok` (`4,608 tok/s`)** | **Passed 6 sents** (`max/his/him/he` + `"they"` on `"lily and max"`) |
+| **v12 Tsetlin-LM (`1,024 KB int8`)** | **ZERO-heuristic 16b latches** (`33,065` cl.) | `1,024.0 KB` | **`16 B`** | `1.479` (`41.1%` T1) | **`1.313`** | `42.3%` (`59.6%` T3) | **`189 µs/tok` (`5,291 tok/s`)** | **Passed** |
+| **v12 Native Compact (`251.6 KB int8`)** | **ZERO-heuristic 16b latches + 2-Ep Recalib** (`8,879` cl.) | **`251.6 KB`** | **`16 B`** | `1.512` (`40.9%` T1) | **`1.333`** | **`41.2%`** (`58.3%` T3) | **`256 µs/tok` (`3,906 tok/s`)** | **Passed** (`max/his/he` 100% male + clean quotes) |
+| **v12 Tsetlin-LM (`442.7 KB int8`)** | **ZERO-heuristic 16b latches + 1-Ep Recalib** (`24,316` cl.) | `442.7 KB` | **`16 B`** | `1.514` (`41.5%` T1) | `1.348` | `42.0%` (`58.2%` T3) | `235 µs/tok` | **Passed** |
+| **Pruned MKN-3 (`251.6 KB`)** | Count-pruned MKN-3 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.460` (`39.5%` T1) | `1.360` | `38.6%` | `133 µs/tok` | Failed (2-token horizon) |
+| **v11 Tsetlin-LM (`251.4 KB int8`)** | Post-hoc pruned from 6.1 MB / hand-coded state | `251.4 KB` | `16 B` | `1.567` (`40.5%` T1) | `1.416` | `40.6%` (`56.3%` T3) | `235 µs/tok` | Passed 4 sents |
+| **FP32 Gated-DeltaNet** (`266,202` params) | AdamW Backprop (`614k` tok steps) / FP32 | `1,039.9 KB` | `32.0 KB` | `1.603` (`33.3%` T1) | `1.443` | `36.5%` | `3,146 µs/tok` (`318 tok/s`) | Failed (`"max. she loved... his... he"`) |
 | **Pruned MKN-4 / MKN-5 (`251.6 KB`)** | Count-pruned MKN-4 / MKN-5 (re-normalized float backoff) | `251.6 KB` | `0 B` | `1.593` / `1.648` | `1.470` / `1.504` | `40.6%` / `40.0%` | `70–74 µs/tok` | Failed (3–4 token horizon) |
-| **Ternary-1.58b Gated-DeltaNet** (`266,202` params) | AdamW QAT (`614k` toks) / Ternary+FP | `139.4 KB` | `32.0 KB` | `1.648` (`32.6%` T1) | `1.494` | `34.7%` | `5,317 µs/tok` (`188 tok/s`) | Failed (`"max. she loved... her... he"`) |
-| **v10 Tsetlin-LM (Full)** (`12,288` clauses) | Granmo Linear Tsetlin (`408k` toks) | `2,866.9 KB` | `16 B` | `1.756` (`33.1%` T1) | `1.585` | `34.7%` (`50.0%` T3) | `627 µs/tok` (`1,595 tok/s`) | Passed (`"max loved... his... he"`) |
-| **v10 Tsetlin-LM (`\|W\|>=4` / `\|W\|>=6`)** | Granmo Linear Tsetlin | `442.7 KB` / `251.6 KB` | `16 B` | `1.802` / `1.846` | `1.626` / `1.677` | — | `627 µs/tok` | Passed |
+| **Ternary-1.58b Gated-DeltaNet** (`266,202` params) | AdamW QAT (`614k` tok steps) / Ternary+FP | `139.4 KB` | `32.0 KB` | `1.648` (`32.6%` T1) | `1.494` | `34.7%` | `5,317 µs/tok` (`188 tok/s`) | Failed (`"max. she loved... her... he"`) |
+| **v10 Tsetlin-LM (Full / `251.6 KB`)** | Granmo Linear Tsetlin (`408k` tok steps) | `2,866.9 KB` / `251.6 KB` | `16 B` | `1.756` / `1.846` | `1.585` / `1.677` | `34.7%` / — | `627 µs/tok` | Passed |
 
-- **v11 Breakthrough**: Replacing Granmo's linear `(T ± s)/(2T)` probability (which saturated via `tanh`) with pure-integer Q16 `EXP_LUT` Boltzmann Tsetlin feedback (`P_+(y) = 1 - p_y^Q16`, `P_-(v) = p_v^Q16`) closed v10's `0.300` BPB gap down to **`0.001` BPB of Unpruned MKN-4/5** (`1.286` vs `1.285`, while beating Unpruned MKN-4 on Top-1 `42.7%` vs `42.4%`).
-- **Beating Backprop Neural LMs at 4.1× Smaller Footprint**: Even pruned and recalibrated strictly inside **`251.4 KB`** (`int8`), v11 reaches **`1.416` Val-12KB BPB / `40.6%` Top-1** — beating **`1,039.9 KB` FP32 Gated-DeltaNet** (`1.443`, `36.5%`), **Ternary-1.58b Gated-DeltaNet** (`1.494`, `34.7%`), and **`251.6 KB` Pruned MKN-4/5** (`1.470` / `1.504`) while running **13.4×–22.6× faster** on CPU (`235 µs/tok` vs `3,146–5,317 µs/tok`) with **`16 B`** of state RAM (2,048× less than DeltaNet).
-- **Honest remaining gap**: At the exact `251.6 KB` byte cap, Pruned MKN-3 still edges v11 on raw BPB by `0.056` (`1.360` vs `1.416`, down 82% from v10's `0.317` gap), while v11 beats MKN-3 by `+2.0%` Top-1 (`40.6%` vs `38.6%`) and preserves cross-sentence discourse tracking; at `442.4 KB`, v11 (`1.347` BPB / `42.6%` Top-1) surpasses Pruned MKN-3 on both metrics.
+- **v12 Clean Sweep at `251.6 KB` (Zero Hand-Coded Word Lists)**: Deleting every hand-coded English dictionary from `TokenDiscourseState` and replacing it with 100% unsupervised structural parity (`"`, 99% even-story rate) + 13 long-range `[5..44]` Popcount discourse/topic latches (`16 B` SRAM + `512 B` lookup table strictly billed to the byte cap), trained natively for the compact budget (`8,879` clauses, `62,401 W + 1,913 W_st`), reaches **`1.333` Val-12KB BPB / `41.2%` Top-1** — decisively beating **Pruned MKN-3 (`1.360`, `38.6%` T1)** by **`0.027` BPB / `+2.6%` Top-1**, beating **Pruned MKN-4/5 (`1.470` / `1.504`)**, and crushing **`1,039.9 KB` FP32 Gated-DeltaNet (`1.443`, `36.5%` T1)** by **`0.110` BPB** at **4.1× smaller footprint**, **12.3× faster CPU decode**, and **2,048× less state RAM** (`16 B` vs `32.0 KB`).
+- **Full-Scale Parity Without Heuristics**: Full bit-exact `int8` v12 (`16 B` SRAM, zero word lists) hits **`1.296` Val-12KB BPB** (`42.5%` Top-1, **`60.3%` Top-3**, `217 µs/tok`) — within `0.010` BPB of hand-coded v11 (`1.286`) and `0.011` BPB of Unpruned MKN-4/5 (`1.285`), while fixing `"lily and max went to the park."` to stay plural (`"they saw..."`).
+
+## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
+
+```text
+v12 [COMPACT251] Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,122 toks) | Val: 12,000B (4,036 toks) | Clauses: 9,660 | State: 16b (16B SRAM, ZERO word lists)
+Auto-Discovered Parity Token: '"' (even_stories=99%, L1_div=2910)
+Top Auto-Discovered Long-Range Latches:
+  LATCH[ 0 ~'"'       ] (26 triggers): ['"', '!', ' can', '?', ' have', "'t", ' your', ' my', ' this', ' is']
+  LATCH[ 1 ~' they'   ] (20 triggers): [' they', ' were', ' friends', ' their', ' did', ' them', 'ach', ' dog', ' played', ' together']
+  LATCH[ 2 ~' he'     ] ( 6 triggers): [' he', ' sad', ' tim', ' max', ' his', ' fa']
+  LATCH[ 3 ~' timmy'  ] ( 7 triggers): [' timmy', ' boy', ' play', ' outside', 'own', 'udd', ' toy']
+  LATCH[ 5 ~' her'    ] (12 triggers): [' her', ' lily', ' she', 'au', 'lily', ' kne', ' mom', ' because', ' girl', ' mommy']
+
+Compact Joint-Pruned @  251.6 KB ( 8,879 cl,  62,402 W + 1,914 W_st) | Val-2KB: 1.573 (T1 40.4%, T3 53.3%) | Val-12KB: 1.397 (T1 40.5%, T3 56.7%)
+  + 2-Ep Masked Recalib @  251.6 KB ( 8,879 cl,  62,401 W + 1,913 W_st, 256 us/tok) | Val-2KB: 1.512 (T1 40.9%, T3 55.4%) | Val-12KB: 1.333 (T1 41.2%, T3 58.3%)
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY-FULL ] -> once upon a time, there was a little boy named max. max loved to play with his toys all day long. one day, timmy's friend came over to play. his friend asked him why it was time to go home. he was sad and didn't know what to do.
+  [GREEDY-251KB] -> once upon a time, there was a little boy named max. max loved to play with his toys. he was very happy and he was very sad and missing. he was so happy and he always remembered the candy.
+Prompt 'lily and max went to the park.'
+  [GREEDY-FULL ] -> lily and max went to the park. they saw a big, clean and sharents had to be careful and stayed still liked to hide behind a tree. the sun was shining and the zoo.
+Prompt 'once upon a time, there was a little dragon named zorb.' (unseen entity)
+  [INT-K4-251KB] -> once upon a time, there was a little dragon named zorb. he was very happy and he was so happy and he kept flying. he was able to help him. "i can't!" he asked. "maybe here," he said.
+
+--- Learned Votes from 100% Unsupervised State Bits (ZERO Hand-Coded Word Lists!) ---
+  PARITY['"']          -> BOOST: ' my'(+252), '?'(+252), ' will'(+252), "on't"(+252), ' your'(+248), "'t"(+244) | SUPPRESS: ' his'(-256), ' her'(-252), '\n\n'(-252)
+  LATCH[1~' they']     -> BOOST: ' their'(+220), ' together'(+188), 'oud'(+156), ' they'(+136), 'ings'(+124), ' them'(+120)
+  LATCH[2~' he']       -> BOOST: ' him'(+148), ' his'(+120), ' he'(+116), ' max'(+88)
+  LATCH[5~' her']      -> BOOST: ' her'(+212), ' she'(+196), ' hug'(+112), ' told'(+100)
+  POS[>=42]            -> BOOST: '\n\n'(+240), '\n'(+200), ' end'(+140) | SUPPRESS: ' upon'(-236), ' named'(-196)
+```
 
 ## Highlight Output (v11 — Pure-Integer Boltzmann Log-Odds Tsetlin LM, 1.286 Val-12KB BPB)
 
@@ -134,7 +166,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all eleven iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twelve iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -146,6 +178,8 @@ python3 tsetlin_lm_v8_recurrent.py        # 120k TinyStories (byte-level recurre
 python3 tsetlin_lm_v9_syntactic.py        # 120k TinyStories (BPE-256 + unsupervised boolean POS + recurrent state)
 python3 tsetlin_lm_v10_deep_pos.py        # 620k TinyStories (2-layer Popcount-POS + BPE-512 + direct W_state)
 python3 tsetlin_lm_v11_boltzmann.py       # 620k TinyStories (pure-integer Q16 Boltzmann Tsetlin + masked int8 recalib)
+python3 tsetlin_lm_v12_unsupervised_latches.py --mode compact251  # 620k TinyStories (ZERO-heuristic 16B latches, native 251.6 KB)
+python3 tsetlin_lm_v12_unsupervised_latches.py --mode full        # 620k TinyStories (ZERO-heuristic 16B latches, full + 442/1024 KB)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

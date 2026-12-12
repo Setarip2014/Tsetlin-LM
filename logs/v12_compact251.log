@@ -1,0 +1,68 @@
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+v12 [COMPACT251] Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,122 toks) | Val: 12,000B (4,036 toks) | Clauses: 9,660 | State: 16b (16B SRAM, ZERO word lists) | RareEchoVocab: 173/512 | Prep: 23.8s
+Auto-Discovered Parity Token: '"' (even_stories=99%, L1_div=2910)
+Top 8 Auto-Discovered Long-Range Latches:
+  LATCH[ 0 ~'"'       ] (26 triggers): ['"', '!', ' can', '?', ' have', "'t", ' your', ' my', ' this', ' is']
+  LATCH[ 1 ~' they'   ] (20 triggers): [' they', ' were', ' friends', ' their', ' did', ' them', 'ach', ' dog', ' played', ' together']
+  LATCH[ 2 ~' he'     ] ( 6 triggers): [' he', ' sad', ' tim', ' max', ' his', ' fa']
+  LATCH[ 3 ~' timmy'  ] ( 7 triggers): [' timmy', ' boy', ' play', ' outside', 'own', 'udd', ' toy']
+  LATCH[ 4 ~' not'    ] ( 9 triggers): [' not', ' want', ' an', 'ry', ' ben', 'om', 'na', 'ite', ' make']
+  LATCH[ 5 ~' her'    ] (12 triggers): [' her', ' lily', ' she', 'au', 'lily', ' kne', ' mom', ' because', ' girl', ' mommy']
+  LATCH[ 6 ~'ot'      ] ( 4 triggers): ['ot', ' ta', ' car', 'he']
+  LATCH[ 7 ~'my'      ] ( 4 triggers): ['my', 'al', ' him', ' help']
+Tier counts: {'t1': 510, 't2': 3800, 't3': 3000, 't4': 350, 'sk3': 250, 'p21': 350, 'p321': 450, 'p2t1': 400, 't2p1': 300, 'r1': 250}
+Ep 1/4 (step=12, L1=2) | Val-2KB: 1.707 (T1 35.0%, T3 47.5%, tau=112) | Val-12KB: 1.508 (T1 36.5%, T3 52.8%, tau=112) | nz=478,668 | w_echo=[264, 372, 276, 186, 96] |  72.8s
+Ep 2/4 (step= 8, L1=2) | Val-2KB: 1.585 (T1 38.0%, T3 52.5%, tau=96) | Val-12KB: 1.404 (T1 38.5%, T3 55.8%, tau=96) | nz=638,132 | w_echo=[276, 296, 280, 190, 112] | 141.3s
+Ep 3/4 (step= 6, L1=1) | Val-2KB: 1.566 (T1 39.0%, T3 52.9%, tau=112) | Val-12KB: 1.374 (T1 40.6%, T3 57.4%, tau=96) | nz=757,639 | w_echo=[255, 287, 265, 127, 111] | 210.4s
+Ep 4/4 (step= 4, L1=1) | Val-2KB: 1.522 (T1 40.5%, T3 54.1%, tau=112) | Val-12KB: 1.349 (T1 41.3%, T3 57.7%, tau=96) | nz=847,193 | w_echo=[231, 221, 225, 163, 116] | 281.9s
+
+Full int8 (bit-exact) @  2573.2 KB ( 9,660 cl,   847,193 W + 7,672 W_st, 234 us/tok) | Val-2KB: 1.520 (T1 41.1%, T3 53.9%) | Val-12KB: 1.350 (T1 41.4%, T3 57.9%)
+
+--- Native Compact <= 251.6 KB int8 Track (Joint W+W_state Prune + 2-Ep Masked Recalib) ---
+Compact Joint-Pruned @  251.6 KB ( 8,879 cl,  62,402 W + 1,914 W_st) | Val-2KB: 1.573 (T1 40.4%, T3 53.3%) | Val-12KB: 1.397 (T1 40.5%, T3 56.7%)
+  + 2-Ep Masked Recalib @  251.6 KB ( 8,879 cl,  62,401 W + 1,913 W_st, 256 us/tok) | Val-2KB: 1.512 (T1 40.9%, T3 55.4%) | Val-12KB: 1.333 (T1 41.2%, T3 58.3%)
+
+--- v12 Native 251 KB Story Generation (Zero Floats, Zero Backprop, ZERO Hand-Coded State) ---
+
+Prompt 'once upon a time,'
+  [GREEDY-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, red them. she saw a butterfly. she wanted to play with her toys. one day, her mom said, "yes, but it's just
+  [INT-K4-251KB] -> once upon a time, there was a little girl named lily. she loved to play with her toys. one day, she went outside to play. she went to the park with her friends. one day, timmy's mom asked him to play with their toys.
+
+Prompt 'one day,'
+  [GREEDY-251KB] -> one day, the family. he was so happy! he was so scared, there was a little girl named lily. she had a big polite. she said, "i'm sorry, i will be happy."
+  [INT-K4-251KB] -> one day, they decided to play with the pieces. one day, timmy's friend came over to play. they were very happy. they had a lot of fun. they all had a lot. they had ever seenerous.
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [GREEDY-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, red them. she saw a butterfly. she wanted to play with her toys. one day, her mom said, "yes, but it's just a big," her mommy said,
+  [INT-K4-251KB] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, her mommy told her that she didn't like to play with her toys and go to bed them. she didn't have a bookced.
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY-251KB] -> once upon a time, there was a little boy named max. max loved to play with his toys. he was very happy and he was very sad and missing. he was so happy and he always remembered the candy.
+  [INT-K4-251KB] -> once upon a time, there was a little boy named max. max loved to play in the park with his mommy and daddy. they were happy. she said, "no, it's soon." lily smiled and said,   our house.
+
+Prompt 'lily and max went to the park.'
+  [GREEDY-251KB] -> lily and max went to the park. she was very happy and held on the floor. she ran to the park, but she was too heavy. the man was so happy and he keptent. "maybe we can make it better."
+  [INT-K4-251KB] -> lily and max went to the park. she was very happy. she said, "i'm sorry, but he did not want to make it?" they says. "it's okay." they say they could go home.
+
+Prompt 'once upon a time, there was a little dragon named zorb.'
+  [GREEDY-251KB] -> once upon a time, there was a little dragon named zorb. he was so happy! he was able to help him. he was very happy and thanked the big tree. he felt sad and angry. he felt happy and he was very excited.
+  [INT-K4-251KB] -> once upon a time, there was a little dragon named zorb. he was very happy and he was so happy and he kept flying. he was able to help him. "i can't!" he asked. "maybe here," he said.
+
+Prompt 'once upon a time, there was a little girl named zora. she had a shiny blue kite.'
+  [GREEDY-251KB] -> once upon a time, there was a little girl named zora. she had a shiny blue kite. she was very happy. she said, "yes, i will be happy." 
+
+the little girl was so happy that she had found a big, she was a very nice. she had a big polite. she was very happy. she said, "y
+  [INT-K4-251KB] -> once upon a time, there was a little girl named zora. she had a shiny blue kite. she was very excited. she was so happy! she had a blue. "i'm sorry," her mommy said. "you're welcome, lily and tom and daddy."
+
+--- Learned Votes from 100% Unsupervised State Bits (ZERO Hand-Coded Word Lists!) ---
+  PARITY['"']          -> BOOST: ' my'(+252), '?'(+252), ' will'(+252), "on't"(+252), ' your'(+248), "'t"(+244) | SUPPRESS: ' his'(-256), ' her'(-252), '\n\n'(-252)
+  LATCH[0~'"']         -> BOOST: '?'(+252), ' my'(+252), ' your'(+244), ' will'(+224), "'"(+208), ' you'(+192) | SUPPRESS: ' fri'(-220), 'ith'(-204), ' upon'(-188)
+  LATCH[1~' they']     -> BOOST: ' their'(+220), ' together'(+188), 'oud'(+156), ' they'(+136), 'ings'(+124), ' them'(+120) | SUPPRESS: ' upon'(-204), '4'(-176), '8'(-168)
+  LATCH[2~' he']       -> BOOST: ' him'(+148), ' his'(+120), ' he'(+116), ' max'(+88), 'oud'(+88), ' kn'(+84) | SUPPRESS: ' upon'(-196), ' named'(-180), 'but'(-164)
+  LATCH[3~' timmy']    -> BOOST: ' timmy'(+172), 'udd'(+164), ' toy'(+128), ' ball'(+96), ' outside'(+96), ' somet'(+96) | SUPPRESS: 'other'(-128), 'ided'(-108), ' upon'(-108)
+  LATCH[4~' not']      -> BOOST: ' any'(+132), 'na'(+112), 'ke'(+104), 'hing'(+96), ' feel'(+88), ' your'(+80) | SUPPRESS: ' named'(-144), ' upon'(-120), 'ith'(-120)
+  LATCH[5~' her']      -> BOOST: ' her'(+212), ' she'(+196), ' hug'(+112), ' told'(+100), 'ile'(+92), ' toy'(+92) | SUPPRESS: 'ith'(-256), ' upon'(-236), 'once'(-204)
+  LATCH[6~'ot']        -> BOOST: 'ht'(+124), 'ot'(+96), 'el'(+84), 'ec'(+84), 'ried'(+80), 'he'(+80) | SUPPRESS: 'once'(-96), 'na'(-84), ' boy'(-80)
+  LATCH[7~'my']        -> BOOST: 'sel'(+124), 'my'(+120), ':'(+108), ' somet'(+104), ' pr'(+100), 'th'(+88) | SUPPRESS: 'oud'(-120), 'na'(-116), ' named'(-116)
+  POS[>=10]            -> BOOST: ' named'(+252), '\n\n'(+240), ' every'(+188), '.'(+184), ' loved'(+176), 'ion'(+168) | SUPPRESS: '5'(-256), '4'(-256), '2'(-256)
+  POS[>=42]            -> BOOST: '\n'(+204), '\n\n'(+204), "n't"(+132), 'ared'(+132), ' end'(+128), ' bec'(+116) | SUPPRESS: ' upon'(-240), 'oked'(-216), ' fri'(-196)

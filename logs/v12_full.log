@@ -1,0 +1,68 @@
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+v12 [FULL] Exact Matched Split -> BPE-512 (2.97 B/tok) | Train: 606,002B (213,122 toks) | Val: 12,000B (4,036 toks) | Clauses: 38,259 | State: 16b (16B SRAM, ZERO word lists) | RareEchoVocab: 173/512 | Prep: 28.3s
+Auto-Discovered Parity Token: '"' (even_stories=99%, L1_div=2910)
+Top 8 Auto-Discovered Long-Range Latches:
+  LATCH[ 0 ~'"'       ] (26 triggers): ['"', '!', ' can', '?', ' have', "'t", ' your', ' my', ' this', ' is']
+  LATCH[ 1 ~' they'   ] (20 triggers): [' they', ' were', ' friends', ' their', ' did', ' them', 'ach', ' dog', ' played', ' together']
+  LATCH[ 2 ~' he'     ] ( 6 triggers): [' he', ' sad', ' tim', ' max', ' his', ' fa']
+  LATCH[ 3 ~' timmy'  ] ( 7 triggers): [' timmy', ' boy', ' play', ' outside', 'own', 'udd', ' toy']
+  LATCH[ 4 ~' not'    ] ( 9 triggers): [' not', ' want', ' an', 'ry', ' ben', 'om', 'na', 'ite', ' make']
+  LATCH[ 5 ~' her'    ] (12 triggers): [' her', ' lily', ' she', 'au', 'lily', ' kne', ' mom', ' because', ' girl', ' mommy']
+  LATCH[ 6 ~'ot'      ] ( 4 triggers): ['ot', ' ta', ' car', 'he']
+  LATCH[ 7 ~'my'      ] ( 4 triggers): ['my', 'al', ' him', ' help']
+Tier counts: {'t1': 510, 't2': 9000, 't3': 10000, 't4': 5000, 't5': 2000, 'sk3': 2000, 'sk4': 1000, 'p21': 557, 'p321': 1800, 'p2t1': 2000, 't2p1': 1800, 'r1': 1200, 'r2': 1200, 'rp': 192}
+Ep 1/5 (step=12, L1=2) | Val-2KB: 1.644 (T1 37.8%, T3 49.1%, tau=128) | Val-12KB: 1.485 (T1 37.5%, T3 52.8%, tau=112) | nz=996,135 | w_echo=[264, 324, 234, 180, 102] |  74.9s
+Ep 2/5 (step= 8, L1=2) | Val-2KB: 1.549 (T1 39.9%, T3 52.7%, tau=128) | Val-12KB: 1.380 (T1 40.4%, T3 56.4%, tau=112) | nz=1,343,509 | w_echo=[268, 268, 210, 168, 108] | 145.7s
+Ep 3/5 (step= 6, L1=1) | Val-2KB: 1.517 (T1 40.4%, T3 53.9%, tau=128) | Val-12KB: 1.345 (T1 41.6%, T3 58.3%, tau=112) | nz=1,613,656 | w_echo=[241, 247, 198, 123, 114] | 215.8s
+Ep 4/5 (step= 4, L1=1) | Val-2KB: 1.490 (T1 42.8%, T3 55.6%, tau=128) | Val-12KB: 1.327 (T1 42.2%, T3 59.3%, tau=112) | nz=1,820,437 | w_echo=[215, 201, 168, 181, 120] | 286.6s
+Ep 5/5 (step= 2, L1=0) | Val-2KB: 1.460 (T1 41.6%, T3 55.7%, tau=128) | Val-12KB: 1.296 (T1 42.6%, T3 60.2%, tau=112) | nz=2,017,262 | w_echo=[234, 199, 137, 164, 120] | 356.1s
+
+Full int8 (bit-exact) @  6210.9 KB (38,259 cl, 2,014,918 W + 7,859 W_st, 217 us/tok) | Val-2KB: 1.459 (T1 41.2%, T3 55.7%) | Val-12KB: 1.296 (T1 42.5%, T3 60.3%)
+
+--- Exact Size-Matched int8 Controls (Joint W+W_state Pruning + Masked Recalib) ---
+Joint-Pruned int8 @  442.7 KB (24,316 cl,  89,566 W + 2,081 W_st, 138 us/tok) | Val-2KB: 1.550 (T1 39.7%, T3 53.2%) | Val-12KB: 1.393 (T1 40.4%, T3 56.7%)
+  + 1-Ep Masked Recalib @  442.7 KB (24,316 cl,  89,563 W + 2,081 W_st, 235 us/tok) | Val-2KB: 1.514 (T1 41.5%, T3 54.1%) | Val-12KB: 1.348 (T1 42.0%, T3 58.2%)
+Joint-Pruned int8 @ 1024.0 KB (33,065 cl, 262,243 W + 4,229 W_st, 189 us/tok) | Val-2KB: 1.479 (T1 41.1%, T3 54.0%) | Val-12KB: 1.313 (T1 42.3%, T3 59.6%)
+
+--- v12 Full Story Generation (Zero Floats, Zero Backprop, ZERO Hand-Coded State) ---
+
+Prompt 'once upon a time,'
+  [GREEDY-FULL] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she found a big, red and had a delicious dress and arrived, she felt a little bit and said, "i'm sor
+  [INT-K4-FULL] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she found a big, red and had a lot of fun. they had a lot. she was so excited and she couldn't wait to go. she learned that it's important
+
+Prompt 'one day,'
+  [GREEDY-FULL] -> one day, the farmer was happy to have a new friend. they had a lot of fun. they had fun. they both laughed and had a great time playing together. they both smiled and the old man for a while. they wanted to see what was
+  [INT-K4-FULL] -> one day, a little girl named lily. she loved to play outside in the sunshine. one day, she found a big, red a big puddle. lily loved to play in the rain. she was so happy and he was always so much.
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [GREEDY-FULL] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she found a big, red and had a delicious dress and arrived, she felt a little bit and said, "i'm sorry, but be careful. can
+  [INT-K4-FULL] -> once upon a time, there was a little girl named lily. she loved to play outside in the rainbow. she was very happy and started to cry. timmy loved to play with his toys and rude and asked if they could go to the hospital and he couldn't.
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [GREEDY-FULL] -> once upon a time, there was a little boy named max. max loved to play with his toys all day long. one day, timmy's friend came over to play. his friend asked him why it was time to go home. he was sad and didn't know what to do. he was very sad and didn't want to play with his toys all day
+  [INT-K4-FULL] -> once upon a time, there was a little boy named max. he loved to play outside in the sunshine. one day, timmy's friend came over to play. his mommy told him that she could help. she learned that sometimes things that even if he could help.
+
+Prompt 'lily and max went to the park.'
+  [GREEDY-FULL] -> lily and max went to the park. they saw a big, clean and sharents had to be careful and stayed still liked to hide behind a tree. the sun was shining and the zoo.
+  [INT-K4-FULL] -> lily and max went to the park. they saw a big, clean. the girl was very proud of himself for being so helpful. from that day on, lily knew that she could always ask her mom was proud of herself and they went on their way back home.
+
+Prompt 'once upon a time, there was a little dragon named zorb.'
+  [GREEDY-FULL] -> once upon a time, there was a little dragon named zorb. the bird was very happy and said, "i'm sorry, mom. i'm going to the police!" her mommy said, "it's okay, lily. it's just a little drawing and soon the tank
+  [INT-K4-FULL] -> once upon a time, there was a little dragon named zorb. the bird was very hungry, so he decided to pull the bike. he was so happy to be friends with the pieces of the game. the dog was happy and they continued to play and run around the room.
+
+Prompt 'once upon a time, there was a little girl named zora. she had a shiny blue kite.'
+  [GREEDY-FULL] -> once upon a time, there was a little girl named zora. she had a shiny blue kite. she was very scared. she wanted to find a way to make it better. she quickly. she was happy. she zoomed around the cake was done, she was amazed. she had a big palace.
+  [INT-K4-FULL] -> once upon a time, there was a little girl named zora. she had a shiny blue kite. she was very happy and proud. they had a big books. they had to worry. they say they had to picked it up and they hug. they do not know how to take care of your friendship. they are not happy. they are happy. they
+
+--- Learned Votes from 100% Unsupervised State Bits (ZERO Hand-Coded Word Lists!) ---
+  PARITY['"']          -> BOOST: ' your'(+252), ' my'(+252), ' will'(+248), '?'(+248), ' is'(+232), ' you'(+232) | SUPPRESS: '\n\n'(-248), ' his'(-232), ' her'(-228)
+  LATCH[0~'"']         -> BOOST: '?'(+244), "'"(+232), ' my'(+228), ' your'(+228), ' will'(+208), ' you'(+204) | SUPPRESS: ' fri'(-208), ' upon'(-204), 'ith'(-184)
+  LATCH[1~' they']     -> BOOST: ' their'(+228), ' together'(+196), ' they'(+160), ' them'(+156), ' friends'(+124), ' how'(+116) | SUPPRESS: ' upon'(-204), 'ause'(-180), '4'(-172)
+  LATCH[2~' he']       -> BOOST: ' his'(+136), ' him'(+128), ' he'(+104), ' any'(+100), ' max'(+88), ' pe'(+84) | SUPPRESS: ' upon'(-200), '2'(-176), ' start'(-164)
+  LATCH[3~' timmy']    -> BOOST: ' timmy'(+168), ' toy'(+140), ' outside'(+108), ' his'(+104), ' ball'(+96), ' when'(+92) | SUPPRESS: ' upon'(-100), '2'(-92), 'out'(-88)
+  LATCH[4~' not']      -> BOOST: ' any'(+148), ' an'(+108), ' your'(+96), 'na'(+88), ' ben'(+88), ' like'(+84) | SUPPRESS: ' upon'(-124), 'ith'(-124), '0'(-124)
+  LATCH[5~' her']      -> BOOST: ' her'(+236), ' she'(+180), ' that'(+132), ' what'(+128), ' r'(+120), ' so'(+120) | SUPPRESS: 'ith'(-252), ' upon'(-236), 'once'(-212)
+  LATCH[6~'ot']        -> BOOST: '?'(+72), 'el'(+68), 'ec'(+68), ' started'(+64), 'k'(+64), ' go'(+60) | SUPPRESS: 'once'(-80), '-'(-80), '8'(-76)
+  LATCH[7~'my']        -> BOOST: 'my'(+140), 'sel'(+136), ' my'(+112), ' timmy'(+100), 'th'(+96), ':'(+96) | SUPPRESS: 'oud'(-140), 'na'(-140), ' named'(-120)
+  POS[>=10]            -> BOOST: ' named'(+252), '\n\n'(+244), ' loved'(+208), ' every'(+192), ' who'(+180), '.'(+180) | SUPPRESS: '2'(-256), '0'(-256), '1'(-256)
+  POS[>=42]            -> BOOST: '\n\n'(+240), '\n'(+200), ' end'(+140), '-'(+132), ' bec'(+124), "n't"(+116) | SUPPRESS: ' upon'(-236), 'oked'(-208), ' named'(-196)
