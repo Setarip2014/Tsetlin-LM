@@ -1,0 +1,40 @@
+==========================================================================================================
+v17 UNIFIED PURE-BOOLEAN REASONING BENCHMARK (v15 Concepts + v16 POPCNT Span-Attn + Role-CAM + <thought>)
+Open Vocab: 184 words (Seen + 100% Unseen OOD People, Items, Doors, & Distractor Places/Times)
+==========================================================================================================
+
+==========================================================================================================
+PROBE A — VARIABLE-DISTANCE PARAPHRASED 1-HOP PASSAGE QA (Active/Passive + Relative Distractors)
+==========================================================================================================
+  Entity<->Attr Distance: Train=[3..14] (avg 10.7) | Val-OOD=[3..14] (avg 11.1) | Val-OOD-Long=[20..21] (avg 20.8 toks!)
+  v17 Unsupervised Discovery -> sent_sep='.' | appositive_parity=',' | once_markers=['<eos>', '?'] | idf_entities=165/184 (incl. 100% OOD)
+  Vanilla Tsetlin (no WM)             | Val-Seen:   1.0% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 5.9s
+  v13 Fixed-Offset CAM-WM ([-4..+4])  | Val-Seen:  28.0% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 9.2s
+  FP32 CleanGPT (277k, 550 st)       | Val-Seen:   1.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 52.3s
+  v17 Unified POPCNT-Attn + Role-CAM  | Val-Seen: 100.0% | Val-OOD: 100.0% | Val-OOD-Long: 100.0% |   542 us/tok | 16.7s
+
+==========================================================================================================
+PROBE B & C — VARIABLE-DISTANCE PARAPHRASED 2-HOP MULTI-HOP QA (Autonomous <thought> + Extreme Long Extrap)
+==========================================================================================================
+  Hop1/Hop2 Distance: Train=(10.1, 10.5) | Val-OOD=(10.0, 10.6) | Val-OOD-Long=(20.7, 20.9 toks, max=22!)
+  v17 Unsupervised Discovery -> sent_sep='.' | appositive_parity=',' | once_markers=['<eos>', '<thought>', '</thought>', '->', '?'] | idf_entities=166/184 (incl. 100% OOD)
+  Vanilla Tsetlin (<thought>, no WM)  | Val-Seen:   6.0% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 18.0s
+  v13 Fixed-Offset CAM-WM ([-4..+4])  | Val-Seen:  16.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 29.7s
+  FP32 Gated-DeltaNet (237k, 160 st)  | Val-Seen:   4.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 184.9s
+  FP32 CleanGPT (277k, 650 st)       | Val-Seen:   3.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 104.6s
+  v17 Unified Direct (NO <thought>)   | Val-OOD Direct:   0.0% (confirms Depth Wall!) | 21.5s
+  v17 Unified POPCNT+Role-CAM+<thgt>  | Val-Seen: 100.0% (Hop1=100.0%) | Val-OOD: 100.0% (Hop1=100.0%, loops=0) | Val-OOD-Long: 100.0% (Hop1=100.0%, loops=0) | 110.7 KB |   712 us/tok | 66.0s
+
+--- Sample Autonomous v17 Zero-Float 2-Hop <thought> Traces (100% Unseen OOD Entities + Distractors) ---
+  [Val-OOD #1] Passage+Q: the brass door , standing beside the silver quay at daybreak , requires the opal horn . vey , who walked through the salt marsh before midnight , carefully carries the opal horn . the rust flask , found near the ash canyon since spring , was handed to syla . the marble gate needs the onyx flute . the onyx flute , recovered from the broken arch before midnight , belongs to mira . the jade scroll , found near the salt marsh by twilight , was entrusted to darius . which person unseals the marble gate ?
+    -> Rollout: <thought> onyx flute -> mira </thought> mira   [True: onyx flute -> mira]
+  [Val-OOD #2] Passage+Q: the brass vault , standing beside the silver quay at daybreak , requires the jade horn . the sage flute , found near the outer fort before midnight , belongs to orin . lyra from the frozen pier before midnight carries the ivory seal . the basalt door requires the ivory seal . vey , who traveled past the silver quay since spring , carefully keeps the jade horn . zera , who rested near the outer fort before midnight , safely guards the opal horn . who can open the basalt door ?
+    -> Rollout: <thought> ivory seal -> lyra </thought> lyra   [True: ivory seal -> lyra]
+  [Val-OOD #3] Passage+Q: the marble door , standing beside the broken arch by twilight , needs the onyx mask . elara carries the rust mask . zera , who walked through the silver quay since spring , quietly carries the rust seal . the opal scroll , found near the sunken chapel before midnight , unlocks the brass gate . vey from the sunken chapel by twilight keeps the onyx mask . lyra , who rested near the broken arch before midnight , still carries the opal scroll . who unlocks the marble door ?
+    -> Rollout: <thought> onyx mask -> vey </thought> vey   [True: onyx mask -> vey]
+
+--- Sample Autonomous v17 Extreme-Distance Extrapolation Traces (Val-OOD-Long: 17-22 Tok Distractors!) ---
+  [Val-OOD-Long #1] Passage+Q: darius , who walked through the silver quay since spring after crossing the frozen pier at daybreak , quietly carries the sage flask . the marble vault , standing beside the outer fort at daybreak after crossing the frozen pier by twilight , opens only with the jade scroll . torin , who rested near the silver quay at daybreak after crossing the western cliff before midnight , still keeps the rust flask . korin , who rested near the outer fort by twilight after crossing the broken arch before midnight , safely holds the jade seal . the jade scroll , found near the frozen pier by twilight after crossing the western cliff at daybreak , was entrusted to zera . the brass vault , standing beside the outer fort before midnight after crossing the sunken chapel since spring , opens only with the sage flask . who unlocks the marble vault ?
+    -> Rollout: <thought> jade scroll -> zera </thought> zera   [True: jade scroll -> zera]
+  [Val-OOD-Long #2] Passage+Q: the ruby horn , found near the western cliff since spring after crossing the broken arch at daybreak , was handed to keln . the brass door , built near the outer fort by twilight after crossing the silver quay before midnight , opens only with the ivory scroll . the ivory scroll , forged inside the ash canyon by twilight after crossing the silver quay at daybreak , was handed to zera . the jade scroll , found near the western cliff by twilight after crossing the ash canyon at daybreak , was entrusted to vey . the amber flask , forged inside the outer fort by twilight after crossing the frozen pier since spring , was entrusted to torin . the marble door , built near the broken arch since spring after crossing the western cliff by twilight , requires the ruby horn . who unlocks the marble door ?
+    -> Rollout: <thought> ruby horn -> keln </thought> keln   [True: ruby horn -> keln]

@@ -691,7 +691,7 @@ def generate_v16_prose_with_attn_map(
             at_row.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
             aw_row.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
             ac_row.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-            rec_ptr, len(recent), 48 if top_k > 1 else 0,
+            rec_ptr, len(recent), (int(w_attn_wrd.sum()) + 96) if top_k > 1 else 0,
             EXP_LUT_NP.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)), EXP_LUT_LEN,
             *dense_ptrs, *sparse_ptrs,
             bias_cls.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),

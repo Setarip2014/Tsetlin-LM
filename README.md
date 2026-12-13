@@ -192,6 +192,49 @@ Sample Interpretable 4-Head POPCNT Attention Maps & Zero-Float Multi-Sentence Co
     [FULL GREEDY] ... the coast of Africa on September 18 . The tropical storm formed over the coast , the storm reached its peak intensity with winds of 90 mph ( 140 km / h ) .
 ```
 
+- **Generation Repetition Guardrail (Guardrail 2)**: Raising the `top_k > 1` generation-time `recency_pen` in `tsetlin_lm_v16_attention.py` strictly above the summed attention ceiling (`int(w_attn_wrd.sum()) + 96` vs. `48`, leaving eval BPB bit-exact untouched at `1.687 BPB / 40,463 tok/s`) eliminated consecutive prompt-salience adjective loops (`"German naval..."`) in `4 MB INT-K4` Wikipedia prose (`"...The naval battlecruiser was fought in May 1916..."`).
+
+## v17 Unified Pure-Boolean Reasoning Engine (`v17_unified_qa_reasoning.py`)
+
+Unifies `v15` whole-word Popcount-POS concepts, `v16` pure-integer bitwise `POPCNT` span-attention, and a dynamic in-context **Role-CAM + `<thought>`** pointer engine (**zero floats at inference, zero backpropagation, zero hardcoded English word lists, zero fixed `[-4..+4]` binding offsets**), saved verbatim in [`logs/v17_unified_qa.log`](logs/v17_unified_qa.log):
+
+- **Unsupervised Structural Discovery (`POPCNTSpanAttentionCAM`)**: Auto-discovers sentence boundaries via sequence-initial right-neighbor alignment (`sent_sep='.'`), balanced appositive clause delimiters via within-sentence even parity (`appositive_parity=','`), single-occurrence workflow delimiters (`once_markers=['<eos>', '<thought>', '</thought>', '->', '?']`), 24 Popcount-POS clusters, and pure-integer sentence-IDF entity weights (automatically assigning max IDF to 100% unseen OOD words).
+- **Zero-Shot OOD Dynamic Role Inheritance**: Replaces `v13`'s fixed `[-4..+4]` offsets with arbitrary-distance IDF + contiguous-pair + `POPCNT` syntactic Dice span retrieval (retaining tied top-2 spans for 2-hop joins and mid-phrase disambiguation for shared adjectives like `jade mask` vs. `jade ring`). Each candidate word receives a 120-bit dynamic in-context role signature purely from its surrounding seen POS slots `(pos[p-1], pos[p+1], pos[p-2], pos[p+2])` (separating `POS_OOD=24` from `POS_BND=25`) + unsupervised structural/appositive-parity flags, so 100% unseen OOD entities inherit exact syntactic roles across active voice, passive/inverted voice, and 22-token stacked distractors.
+- **Open-Vocabulary Boltzmann Fixes & Guardrail 2**: Zeroing `probs_q16[unseen_vocab] = 0` eliminates spurious negative bleed from the non-zero tail of `EXP_LUT[767]`, OOD-target simulation during `fit()` forces `W_role` to strictly dominate seen-entity lexical priors (e.g., right after `</thought>`), and setting the `<thought>` recency penalty to `max(384, max_ptr + 128)` achieves **0 / 600 repetition loops**.
+
+### Probe A — Variable-Distance Paraphrased 1-Hop Passage QA (Active/Passive + Relative Distractors)
+*(Entity↔attribute distance `3–14` toks in Train / `Val-OOD` [avg `10.7–11.1`], extrapolated to **`20–21` toks** in `Val-OOD-Long`; 100% disjoint OOD people, items, places, and times.)*
+
+| Model (`logs/v17_unified_qa.log`) | Paradigm / Memory | Val-Seen (`200`) | **Val-OOD (`200`)** | **Val-OOD-Long (`200`, 20–21 tok)** | Latency / Train Time |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| Vanilla Tsetlin | Zero Floats / No WM | `1.0%` | `0.0%` | `0.0%` | `5.9s` |
+| **`v13` Fixed-Offset CAM-WM** | **`[-4..+4]` exact offsets** | `28.0%` | `0.0%` | `0.0%` | `9.2s` |
+| FP32 CleanGPT (`277k`, 550 st) | AdamW Backprop / SDPA | `1.5%` | `0.0%` | `0.0%` | `52.3s` |
+| **`v17` Unified POPCNT-Attn + Role-CAM** | **Zero Backprop / Zero Floats** | **`100.0%`** | **`100.0%`** | **`100.0%`** | **`542 µs/tok`** (`16.7s`) |
+
+### Probe B & C — Variable-Distance Paraphrased 2-Hop Multi-Hop QA (`<thought>` + Extreme Long Extrapolation)
+*(Interleaved active/passive possession & door sentences; Hop1/Hop2 avg distance `10.1 / 10.5` toks in Train, extrapolated to **`20.7 / 20.9` toks (max `22`)** in `Val-OOD-Long`.)*
+
+| Model (`logs/v17_unified_qa.log`) | Paradigm / Footprint | Val-Seen (`200`) | **Val-OOD (`200`)** | **Val-OOD-Long (`200`, up to 22 tok)** | `<thought>` Loops |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| Vanilla Tsetlin (`<thought>`, no WM) | Zero Backprop / No WM | `6.0%` | `0.0%` | `0.0%` | — |
+| **`v13` Fixed-Offset CAM-WM** | **`[-4..+4]` + `<thought>`** | `16.5%` | `0.0%` | `0.0%` | — |
+| FP32 Gated-DeltaNet (`237k`, 160 st) | AdamW Backprop + `<thought>` | `4.5%` | `0.0%` | `0.0%` | — |
+| FP32 CleanGPT (`277k`, 650 st) | AdamW Backprop + `<thought>` | `3.5%` | `0.0%` | `0.0%` | — |
+| `v17` Unified Direct (**No `<thought>`**) | Depth-Wall control | — | `0.0%` | — | — |
+| **`v17` Unified POPCNT + Role-CAM + `<thought>`** | **Zero Floats / `110.7 KB`** (`712 µs/tok`) | **`100.0%`** *(H1 `100%`)* | **`100.0%`** *(H1 `100%`)* | **`100.0%`** *(H1 `100%`)* | **`0 / 600`** |
+
+```text
+Sample Autonomous v17 Zero-Float 2-Hop <thought> Traces (100% Unseen OOD Entities + Distractors):
+  [Val-OOD] ... the marble gate needs the onyx flute . the onyx flute , recovered from the broken arch before midnight , belongs to mira ... which person unseals the marble gate ?
+    -> <thought> onyx flute -> mira </thought> mira   [True: onyx flute -> mira]
+
+  [Val-OOD-Long (20-22 tok stacked distractors!)] ... the marble vault , standing beside the outer fort at daybreak after crossing the frozen pier by twilight , opens only with the jade scroll ... the jade scroll , found near the frozen pier by twilight after crossing the western cliff at daybreak , was entrusted to zera ... who unlocks the marble vault ?
+    -> <thought> jade scroll -> zera </thought> zera   [True: jade scroll -> zera]
+```
+
+- *Neural Control Note & Open Frontier*: Dedicated diagnostics (Xavier + LM/8× answer weighting, `4,000`-passage scaling, a `RoPE-GPT` relative-position control, and `v13`'s unmodified `TinyTransformerLM`) confirmed no training-loop bugs—at `700–900` multi-template active/passive variable-distance passages, ~250k Transformers sit on the induction-head saddle (needing far more data/steps to grok `Val-Seen`, and still scoring `0.0%` on untrained OOD token embeddings), highlighting `v17`'s sample efficiency and zero-shot OOD role transfer. The next open reasoning frontier (`v18`) is cross-sentence anaphora/coreference (`"Mira arrived at dawn. She carries the jade mask."`) with zero repeated surface entity names.
+
 ## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
 
 ```text
@@ -310,7 +353,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all sixteen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all seventeen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -337,6 +380,7 @@ python3 benchmark_v15_controls.py --mode mkn_wt2_8k                             
 python3 benchmark_v15_controls.py --mode tf_wt103_4mb --steps 7200                 # Matched 3.88 MB CleanGPT control on 50 MB WT103
 python3 tsetlin_lm_v16_attention.py --scale wt2 --epochs 4 --budgets 4,8           # v16 4-Head Bitwise POPCNT Attention on WT2 + retrieval probe
 python3 tsetlin_lm_v16_attention.py --scale wt103_50m --epochs 4 --budgets 4,8,16  # v16 4-Head Bitwise POPCNT Attention on 50 MB WT103
+python3 v17_unified_qa_reasoning.py                                                # v17 Unified POPCNT Span-Attn + Dynamic Role-CAM + <thought> QA suite
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
