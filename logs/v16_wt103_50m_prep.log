@@ -1,0 +1,7 @@
+==========================================================================================================
+TSETLIN-LM v16 [4-HEAD BITWISE POPCNT SPARSE ATTENTION + CONCEPT BOTTLENECK] | BPE-8192 | WikiText-103 50.0 MB
+Train: 12,620,111 toks (50,000,000 B, 3.96 B/tok) | Val-100KB: 25,443 toks (100,000 B)
+==========================================================================================================
+  v16 Signatures & Concept Tree built in 12.3s | Singletons(24)=29.6% | Multi(232): avg=35.2, max=52 | Avg active bits: syn=18.5/128, doc=25.1/128 (7,204 words), q_next=36.4/128 | Parity=["' ='", '\' "\'']
+  4-Head POPCNT Attention extracted in 174.2s | Avg candidates/tok (Val): H0=1.17, H1=2.21, H2=7.89, H3=7.99
+  Saved v16 prep cache to /tmp/v16_wt103_prep.npz in 197.1s total

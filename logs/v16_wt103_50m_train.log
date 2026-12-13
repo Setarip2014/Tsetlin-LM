@@ -1,0 +1,37 @@
+==========================================================================================================
+TSETLIN-LM v16 [4-HEAD BITWISE POPCNT SPARSE ATTENTION + CONCEPT BOTTLENECK] | BPE-8192 | WikiText-103 50.0 MB
+Train: 12,620,111 toks (50,000,000 B, 3.96 B/tok) | Val-100KB: 25,443 toks (100,000 B)
+==========================================================================================================
+  Loaded v16 prep cache /tmp/v16_wt103_prep.npz in 10.2s | Avg candidates/tok (Val): H0=1.17, H1=2.21, H2=7.89, H3=7.99
+  Clauses built in 80.3s | Stage-1: 448,810 (avg 11.6/tok) | Stage-2: 1,083,919 (52,839,072 cells, width 48.7) | Overhead: 561.5 KB (incl. 412.0 KB POPCNT sigs+gates)
+  Epoch 1/4 (step=10/12, l1=2) | BPB: 1.755 (nat96=1.838, tau=128/128) [Cls=1.217 + Wrd=0.538] | Causal T1: 25.56% T3: 38.20% (ClsT1=28.7%) | LiveAttn+Dec: 26.01 us/tok (38,442 tok/s) | Full=73.95MB | 91.5s
+    w_attn_cls=[364, 73, 164, 152] | w_attn_wrd=[512, 284, 122, 209]
+  Epoch 2/4 (step=5/6, l1=1) | BPB: 1.648 (nat96=1.679, tau=128/112) [Cls=1.151 + Wrd=0.497] | Causal T1: 29.24% T3: 42.93% (ClsT1=32.2%) | LiveAttn+Dec: 24.74 us/tok (40,416 tok/s) | Full=95.40MB | 85.0s
+    w_attn_cls=[344, 120, 247, 144] | w_attn_wrd=[495, 225, 138, 204]
+  Epoch 3/4 (step=2/3, l1=0) | BPB: 1.604 (nat96=1.619, tau=112/96) [Cls=1.120 + Wrd=0.484] | Causal T1: 30.74% T3: 44.31% (ClsT1=34.0%) | LiveAttn+Dec: 24.40 us/tok (40,991 tok/s) | Full=108.14MB | 82.3s
+    w_attn_cls=[377, 115, 220, 199] | w_attn_wrd=[477, 206, 144, 221]
+  Epoch 4/4 (step=1/1, l1=0) | BPB: 1.587 (nat96=1.599, tau=112/96) [Cls=1.111 + Wrd=0.476] | Causal T1: 31.24% T3: 45.17% (ClsT1=34.5%) | LiveAttn+Dec: 24.89 us/tok (40,176 tok/s) | Full=108.43MB | 85.7s
+    w_attn_cls=[372, 138, 277, 136] | w_attn_wrd=[486, 198, 122, 221]
+  Saved trained weights to /tmp/v16_wt103_trained.npz
+  [Ablation: Zeroing Heads 1-3 on Full int8] Val-100KB BPB: 1.611 (nat96=1.620) | T1: 30.70% T3: 44.62%
+
+--- Zero-Exact-Match Semantic Retrieval Probe (Held-Out Val-100KB) ---
+  Isolated 3,447 non-singleton words recurring within 256 toks with ZERO exact bigram match:
+    Exact-2gram Recall: 0.0% (by construction) | Head-1 Fuzzy Induction R@8:   8.4% | Head-2 Q_next x Q_doc R@8:  22.6% | Head-3 Rare-Entity R@8:  10.9% | Heads 1-3 Union R@8:  31.5%
+    Controlled Ablation on these 3,447 tokens -> Full v16 (Heads 0-3): 7.818 bits/tok vs. Heads 1-3 Ablated: 8.360 bits/tok (Gain: -0.542 bits/tok!)
+
+--- Zero-Float Multi-Sentence Prose & Interpretable 4-Head POPCNT Attention Maps ---
+
+  Prompt 1:  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British
+    AttnMap@prompt: H0(ExactInd)=['Grand':99%] | H1(FuzzyInd)=['High':92%, 'battle':6%] | H2(Qnext*Qdoc)=['Fleet':17%, 'battle':15%, 'agement':14%, 'eng':12%] | H3(RareEnt)=['Fleet':16%, 'agement':14%, 'eng':14%, 'battle':12%]
+    [FULL GREEDY] ... Grand Fleet . During World War II , the German Grand Fleet ; the German flagship , the eng landscape , the fleet flagship of the German fleet . During the engagement , the British Grand Fleet .
+
+  Prompt 2:  = Studio Album =  /  The album was recorded in London during August 2004 and produced by the band . Following its release in the United States , the album
+    AttnMap@prompt: H0(ExactInd)=['was':99%] | H1(FuzzyInd)=['in':99%] | H2(Qnext*Qdoc)=['during':23%, 'produced':20%, 'recorded':16%, 'Following':14%] | H3(RareEnt)=['produced':14%, 'release':14%, 'Following':14%, 'recorded':13%]
+    [FULL GREEDY] ... was recorded at LANZ ) , the band recorded the album version , the US Billboard 200 chart .  /  The album was released in Japan on April 20 , 2011 , the album was recorded at L
+
+  Prompt 3:  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north ,
+    AttnMap@prompt: H2(Qnext*Qdoc)=['reached':23%, 'moved':13%, 'September':11%, 'formed':11%] | H3(RareEnt)=['reached':19%, 'moved':13%, 'peak':12%, 'storm':11%]
+    [FULL GREEDY] ... and reached the coastline of the coast of Africa on September 5 .  /  The tropical cyclone was completed in September 1998 and reached peak winds of 70 mph ( 110 km / h ) . The cyclone was estimated
+
+Total runtime: 441.1s
