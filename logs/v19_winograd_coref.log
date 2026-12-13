@@ -1,0 +1,47 @@
+================================================================================================================
+v19 TRACK 2 — MULTI-HOT ENTITY BIT-CODES + ERROR-DRIVEN ROLE-BIT SPLITTING (SAME-LATCH WINOGRAD COREFERENCE)
+Open Vocab: 230 words (Seen + 100% Unseen OOD People, Items, Doors, Places, Times | ZERO Pronoun/Verb Lists)
+================================================================================================================
+
+================================================================================================================
+PROBE A — 1-HOP SAME-LATCH WINOGRAD QA (Two Same-Gender Entities Sharing L_fem/L_mal + Intervening Distractor)
+================================================================================================================
+  v18 Unsupervised Delimiters -> sent_sep='.' | appositive_parity=',' | once_markers=['<eos>', '?'] | idf_entities=208/230 (incl. 100% OOD)
+  v18 Coref Discovery [UNSUPERVISED-LATCH-CAM] -> auto-anaphors=['she', 'he']
+    COREF_LATCH[0] anaphors=['she'] | top_triggers=['erin', 'grace', 'iris', 'kate', 'nina', 'claire', 'woman', 'girl', 'lady', 'maiden'] (15 total)
+    COREF_LATCH[1] anaphors=['he'] | top_triggers=['bob', 'dave', 'frank', 'henry', 'jack', 'leo', 'oscar', 'paul', 'man', 'boy'] (14 total)
+  v17 POPCNT-Attn (NO Coref Latch-CAM)       | Val-Seen:   6.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 17.5s
+  v18 / v19-Pass1 (1-Slot Coarse Latch)      | Val-Seen:  25.5% | Val-OOD:  26.5% (Agent= 0.0%, Recip=53.0%) | Val-OOD-Long:  29.0% | 20.4s
+  FP32 CleanGPT (281k, 450 st)              | Val-Seen:   0.0% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 76.6s
+  v19 Frozen Pass-1 Surprise Audit (1.0s) -> Mean Surp=2.53b | Same-Latch Collisions: high-surp FAIL=376, low-surp HIT=300 | split_latches=[0, 1]
+    ERROR_SPLIT[ROLE_0 (Agent)]     triggers=['generous', 'weary', 'quickly', 'departed', 'proud', 'exhausted', 'had', 'apologized'] (8 total)
+    ERROR_SPLIT[ROLE_1 (Recipient)] triggers=['grateful', 'delighted', 'warmly', 'thanked', 'relieved', 'loudly', 'cheered', 'silver', 'thrilled'] (9 total)
+  v19 Pass-2 Multi-Hot + Error-Split CAM     | Val-Seen: 100.0% | Val-OOD:  96.0% (Agent=96.0%, Recip=96.0%) | Val-OOD-Long:  95.0% (Ag=91.0%, Rc=99.0%) |  732 us/tok | 18.9s
+
+================================================================================================================
+PROBE B — 2-HOP DOUBLE-ANAPHORA + SAME-LATCH WINOGRAD QA (Object 'it' + Same-Gender Winograd + <thought>)
+================================================================================================================
+  v18 Unsupervised Delimiters -> sent_sep='.' | appositive_parity=',' | once_markers=['<eos>', '<thought>', '</thought>', '->', '?'] | idf_entities=210/230 (incl. 100% OOD)
+  v18 Coref Discovery [UNSUPERVISED-LATCH-CAM] -> auto-anaphors=['she', 'he', 'it']
+    COREF_LATCH[0] anaphors=['she'] | top_triggers=['grace', 'iris', 'kate', 'nina', 'claire', 'woman', 'girl', 'lady', 'maiden', 'sister'] (15 total)
+    COREF_LATCH[1] anaphors=['he'] | top_triggers=['bob', 'frank', 'jack', 'leo', 'paul', 'man', 'boy', 'lord', 'knight', 'brother'] (14 total)
+    COREF_LATCH[2] anaphors=['it'] | top_triggers=['holds', 'carries', 'an', 'ancient', 'guards', 'was', 'talisman', 'shaped', 'keeps', 'charm'] (15 total)
+  v17 POPCNT-Attn (NO Coref Latch-CAM)       | Val-Seen:   9.0% | Val-OOD:   1.5% | Val-OOD-Long:   4.0% | 59.7s
+  v18 / v19-Pass1 (1-Slot Coarse Latch)      | Val-Seen:  38.0% (H1=100.0%) | Val-OOD:  23.0% (H1=100.0%) | Val-OOD-Long:  47.5% (H1=100.0%) | 61.9s
+  FP32 CleanGPT (281k, 450 st, <thgt>)      | Val-Seen:   5.5% | Val-OOD:   0.0% | Val-OOD-Long:   0.0% | 144.3s
+  v19 Frozen Pass-1 Surprise Audit (1.6s) -> Mean Surp=2.52b | Same-Latch Collisions: high-surp FAIL=433, low-surp HIT=264 | split_latches=[0, 1]
+    ERROR_SPLIT[ROLE_0 (Agent)]     triggers=['weary', 'proud', 'generous', 'had', 'apologized', 'exhausted', 'quickly', 'departed'] (8 total)
+    ERROR_SPLIT[ROLE_1 (Recipient)] triggers=['relieved', 'loudly', 'cheered', 'delighted', 'thrilled', 'grateful'] (6 total)
+  v19 Pass-2 Multi-Hot + Error-Split + <thgt>| Val-Seen: 100.0% (H1=100.0%) | Val-OOD: 100.0% (H1=100.0%, lp=0) | Val-OOD-Long: 100.0% (H1=100.0%, lp=0) | 138.3 KB | 1099 us/tok | 70.9s
+
+--- Sample Autonomous v19 Zero-Float 2-Hop SAME-GENDER WINOGRAD Traces (100% Unseen OOD!) ---
+  [Val-OOD #1] Passage+Q: mira , a young girl from the silver quay , offered the onyx flute to lyra , the sister near the western cliff , before midnight . the jade flask , an ancient charm from the ash canyon , was carved before midnight . torin , the knight from the sunken chapel , waited by twilight . she , after crossing the broken arch since spring , holds the amber flask and seemed delighted . she , after crossing the broken arch before midnight , keeps the jade flask and felt generous . it can unseal the quartz gate . torin , a tall man from the outer fort , gave the onyx flute to korin , the king near the silver quay , at daybreak . the sage horn , an ancient charm from the broken arch , was carved at daybreak . mira , the lady from the frozen pier , rested at daybreak . it can unseal the basalt gate . he , after crossing the frozen pier at daybreak , carries the sage horn and felt thrilled . he , after crossing the outer fort before midnight , holds the ruby mask and had apologized . which person unseals the basalt gate ?
+    -> Rollout: <thought> sage horn -> korin </thought> korin   [True: sage horn -> korin]
+  [Val-OOD #2] Passage+Q: vey , the man from the ash canyon , offered darius , the king near the sunken chapel , the jade mask by twilight . the ivory flask , an ancient talisman from the ash canyon , was carved by twilight . mira , the lady from the salt marsh , rested at daybreak . he , after crossing the ash canyon by twilight , holds the onyx scroll and seemed delighted . he quickly departed and guards the ivory flask . the basalt gate , set above the outer fort before midnight , needs it . mira , a tall maiden from the broken arch , handed the jade mask to zera , the woman near the frozen pier , at daybreak . the rust mask , an ancient talisman from the ash canyon , was carved since spring . vey , the lord from the frozen pier , waited since spring . she , after crossing the sunken chapel before midnight , carries the rust mask and was grateful . she , after crossing the broken arch by twilight , keeps the ivory seal and seemed weary . the coral vault , set above the salt marsh at daybreak , requires it . who can open the coral vault ?
+    -> Rollout: <thought> rust mask -> zera </thought> zera   [True: rust mask -> zera]
+  [Val-OOD #3] Passage+Q: lyra , a young queen from the ash canyon , offered the sage flute to syla , the maiden near the sunken chapel , before midnight . the ivory horn , an ancient charm from the frozen pier , was forged at daybreak . korin , the boy from the broken arch , waited since spring . the marble vault , set above the sunken chapel since spring , requires it . she , after crossing the ash canyon at daybreak , keeps the amber flute and loudly cheered . she had apologized and holds the ivory horn . korin , the man from the sunken chapel , offered darius , the king near the silver quay , the sage flute since spring . the sage mask , an ancient artifact from the western cliff , was shaped at daybreak . lyra , the girl from the frozen pier , arrived before midnight . he seemed weary and carries the rust horn . it , found near the broken arch at daybreak , unlocks the coral vault . he felt thrilled and guards the sage mask . which person unseals the marble vault ?
+    -> Rollout: <thought> ivory horn -> lyra </thought> lyra   [True: ivory horn -> lyra]
+
+--- Sample Autonomous v19 Extreme Extrapolation Winograd Trace (Val-OOD-Long) ---
+  [Val-OOD-Long #1] Passage+Q: syla , the lady from the western cliff after crossing the frozen pier since spring , gave the sage flask to nyra , the woman near the broken arch at daybreak , . the ruby mask , an ancient talisman from the ash canyon after crossing the silver quay since spring , was forged by twilight . keln , the knight from the silver quay , arrived by twilight . she , after crossing the outer fort before midnight near the sunken chapel since spring , carries the opal flute and looked relieved . she , after crossing the frozen pier since spring near the broken arch at daybreak , holds the ruby mask and had apologized . the glass door , built near the silver quay since spring after crossing the outer fort by twilight , needs it . keln , the brother from the frozen pier after crossing the broken arch by twilight , offered the sage flask to torin , the knight near the sunken chapel before midnight , . the ivory seal , an ancient charm from the outer fort after crossing the broken arch at daybreak , was shaped before midnight . syla , the queen from the sunken chapel , rested before midnight . the glass vault , built near the ash canyon by twilight after crossing the western cliff at daybreak , requires it . he , after crossing the salt marsh at daybreak near the frozen pier by twilight , keeps the jade flute and felt generous . he , after crossing the western cliff before midnight near the outer fort since spring , holds the ivory seal and warmly thanked . which person unseals the glass door ?
+    -> Rollout: <thought> ruby mask -> syla </thought> syla   [True: ruby mask -> syla]

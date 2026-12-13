@@ -1,0 +1,13 @@
+================================================================================================================
+v19 MULTI-HOT DISTRIBUTED BIT-CODES + ERROR-DRIVEN CONCEPT SPLITTING — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: pass2_a
+================================================================================================================
+  Loaded cached Pass-1 prep <- /tmp/v19_wt103_prep.npz in 17.8s | Stage1=427,897 | Stage2=1,045,878
+  Loaded Pass-1 checkpoint <- /tmp/v19_wt103_pass1.npz
+
+--- [PASS 2 (pass2_a)] Frozen Pass-1 Boltzmann Surprise Audit -> Error-Driven Concept/Bit-Conjunction Splitting ---
+  Surprise Audit finished in 113.0s | Mean Train Surprise: S1=3.89b (hi>=2.2b: 66.3%), S2=1.33b (hi>=1.6b: 30.8%)
+  Top Pass-1 Highest-Surprise Preceding Contexts: ["'the'", "','", "'.'", "'and'", "'of'", "'a'", "'to'", "'in'"]
+  Pass-2 Error-Driven Splits recruited in 54.5s | Stage1=152,576 splits (16,384 b2&b1 + 8,192 b3&b1 + 128,000 ctx/4g; avg 7.7/tok) | Stage2=221,115 splits (avg 1.4/multi-tok)
+  Pass-2 Residual Epoch 1/3 (step=5, l1=2) done in 164.3s (76,824 tok/s)
+  Saved Pass-2 mid checkpoint -> /tmp/v19_wt103_pass2_mid.npz

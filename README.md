@@ -280,6 +280,71 @@ Sample Autonomous v18 Zero-Float 2-Hop DOUBLE-ANAPHORA Trace (Val-OOD-Long, 100%
 
 - *Honest Scope & Next Frontier (`v19`)*: Training includes natural single-type passages (`60%` single-type / `40%` hard interleaved on train; `100%` hard interleaved on all eval splits) so unsupervised backward PMI has genuine marginal contrast matching natural prose. Two open frontiers remain for `v19`: (1) **same-latch Winograd ambiguity** (two active same-gender entities disambiguated only by verb-selectional/causal semantics rather than discourse recency), and (2) porting unsupervised Latch-CAM coreference directly onto open-domain `TinyStories` / Wikipedia prose.
 
+## v19 Multi-Hot Distributed Bit-Codes + Error-Driven Concept/Role Splitting (`tsetlin_v19_multihot_kernel.c`, `tsetlin_lm_v19_multihot.py`, `v19_winograd_multihot_coref.py`)
+
+Replaces mutually exclusive 1-of-`N` concept/latch buckets with **sparse Multi-Hot Distributed Bit-Codes** paired with **Frozen Pass-1 Boltzmann Surprise Error-Driven Splitting** (**zero floats at inference, zero backpropagation, zero hardcoded English word lists, pronouns, or causal verbs**), validated across both open-domain Wikipedia scaling (**10.9 MB WT2 → 50.0 MB WT103**) and `v18`'s #1 open frontier (**Same-Latch Winograd Coreference**):
+
+- **Multi-Hot Distributed Bit-Codes (`K = 8/256`, `64.0 KB` billed inside every byte budget)**: Every word receives 2 left-syntax bits (`0..63`), 2 right-syntax bits (`64..127`), and 4 unsupervised semantic-prototype bits (`128..255`), driving shift-normalized distributed banks (`W_mh1 >> 2`, `W_mh2 >> 2`) across `(t-1, t-2, t-3)` and a 128-bit rolling document state (`W_cls_st >> 1`, `W_wrd_st >> 1`).
+- **Frozen Pass-1 Boltzmann Surprise Audit → Local Top-Down Credit Assignment**: Freezes Pass 1 (`int8`), measures exact pure-integer surprise via `LOG2_Q16_LUT`, recruits high-surprise cross-attribute bit-conjunctions (`b2&b1`, `b3&b1`) and context/4-gram splits (Track 1) or same-latch Winograd role-split triggers via integer 2×2 Pearson Chi-Square (Track 2), and trains Pass-2 residuals strictly on top of frozen Pass-1 logits, followed by 2-half annealed 1.0-epoch sparse recalibration.
+
+### Track 1A — WikiText-2 (`10.9 MB`, `BPE-8192`, Exact Same `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v19_wt2_8k.log`, `logs/v19_wt2_8k_budgets.log`) | Exact Footprint | **Val-100KB BPB** (`nat96`) | `Cls + Wrd` | Causal `V=8K` T1 / T3 | Bare CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v15` (`<= 4.0 MB` int8) | `4.00 MB` | `1.784` (`1.784`) | `1.250 + 0.534` | `26.01%` / `38.99%` | `10.32 µs/tok` |
+| `v16` (`<= 4.0 MB` int8, POPCNT Attn) | `4.00 MB` | `1.785` (`1.785`) | — | **`27.51%`** / **`40.02%`** | `24.20 µs/tok` |
+| **`v19` (`<= 4.0 MB` int8, incl. `64 KB` MH)** | **`4.00 MB`** | **`1.766`** (`1.767`) | **`1.243 + 0.523`** | `25.90%` / `39.14%` | `19.67 µs/tok` (`50.8k/s`) |
+| Unpruned `MKN-4` | `42.02 MB` | `1.772` | — | `25.3%` / `38.1%` | `868.4 µs/tok` |
+| `v15` (`<= 8.0 MB` int8) | `8.00 MB` | `1.770` (`1.770`) | `1.241 + 0.529` | `25.96%` / `39.34%` | `12.46 µs/tok` |
+| `v16` (`<= 8.0 MB` int8) | `8.00 MB` | `1.765` | — | **`27.54%`** / **`40.01%`** | `26.12 µs/tok` |
+| **`v19` (`<= 8.0 MB` int8, incl. `64 KB` MH)** | **`8.00 MB`** | **`1.751`** (`1.758`) | **`1.239 + 0.512`** | `25.61%` / `38.97%` | `23.96 µs/tok` (`41.7k/s`) |
+| `v15` Full `int8` / `v16` Full `int8` | `40.80 MB` / `44.76 MB` | `1.761` / `1.752` | `1.232 + 0.529` | `26.22%` / **`27.98%`** | `10.00` / `22.75 µs/tok` |
+| **`v19` Pass-1 Full `int8` (Multi-Hot only)** | `53.02 MB` | **`1.737`** (`1.746`) | `1.232 + 0.505` | `25.90%` / `39.50%` | `15.66 µs/tok` (`63.9k/s`) |
+| **`v19` Pass-1+2 Full `int8` (+ Error Splits)** | `66.55 MB` | **`1.725`** (`1.733`) | **`1.223 + 0.503`** | `26.28%` / `39.72%` | `19.13 µs/tok` (`52.3k/s`) |
+
+### Track 1B — WikiText-103 (`50.0 MB`, `BPE-8192`, Exact Same `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v19_wt103_50m_*.log`) | Exact Footprint | **Val-100KB BPB** (`nat96`) | `Cls + Wrd` | Causal `V=8K` T1 / T3 | Bare CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT` (`1.02M` params, `7.2k` st) | `3.88 MB` FP32 | `1.820` | — | `30.6%` / `46.1%` *(1K)* | `5,328.2 µs/tok` (`188/s`) |
+| `v15` (`<= 4.0 MB` int8) / `v16` (`<= 4.0 MB`) | `4.00 MB` | `1.668` / `1.687` | `1.165 + 0.502` | `28.42%` / `29.11%` | **`9.74`** / `24.20 µs/tok` |
+| **`v19` (`<= 4.0 MB` int8, `18.6%` MH+Split)** | **`4.00 MB`** | **`1.646`** (`1.646`) | **`1.154 + 0.492`** | `28.85%` / **`42.37%`** | `18.72 µs/tok` (`53.4k/s`) |
+| `v15` (`<= 8.0 MB` int8) / `v16` (`<= 8.0 MB`) | `8.00 MB` | `1.623` / `1.628` | `1.135 + 0.488` | `29.47%` / `30.38%` | `11.70` / `26.74 µs/tok` |
+| **`v19` (`<= 8.0 MB` int8, `18.6%` MH+Split)** | **`8.00 MB`** | **`1.601`** (`1.605`) | **`1.129 + 0.472`** | `29.67%` / `43.68%` | `22.92 µs/tok` (`43.6k/s`) |
+| `v15` (`<= 16.0 MB` int8) / `v16` (`<= 16.0 MB`) | `16.00 MB` | `1.600` / `1.604` | `1.118 + 0.483` | `29.99%` / `30.75%` | `14.07` / `28.55 µs/tok` |
+| **`v19` (`<= 16.0 MB` int8, `18.8%` MH+Split)** | **`16.00 MB`** | **`1.581`** (`1.591`) | **`1.118 + 0.463`** | `29.78%` / `43.98%` | `29.34 µs/tok` (`34.1k/s`) |
+| `v15` Full `int8` / `v16` Full `int8` | `105.23 MB` / `108.43 MB` | `1.579` / `1.587` | `1.102 + 0.477` | `30.20%` / **`31.24%`** | `11.35` / `24.89 µs/tok` |
+| **`v19` Pass-1 Full `int8` (Multi-Hot only)** | `121.24 MB` | **`1.574`** (`1.589`) | `1.115 + 0.459` | `29.97%` / `43.79%` | `17.12 µs/tok` (`58.4k/s`) |
+| **`v19` Pass-1+2 Full `int8` (+ Error Splits)** | `161.71 MB` | **`1.555`** (`1.571`) | **`1.099 + 0.456`** | `30.76%` / `44.93%` | `21.37 µs/tok` (`46.8k/s`) |
+
+- **Pareto Shift Without Clause Explosion**: `v19` broke past `v15`'s `1.579` ceiling on 50 MB WT103 down to **`1.555` BPB** (`-0.024` vs `v15`, `-0.032` vs `v16`), delivering **`~2×` memory compression at constant BPB** across strict byte caps (`8 MB` `v19 = 1.601` matches `16 MB` `v15 = 1.600`; `16 MB` `v19 = 1.581` virtually ties `105 MB` Full `v15 = 1.579`; `4 MB` `v19 = 1.646` beats `3.88 MB` FP32 `CleanGPT = 1.820` by `-0.174` BPB at `285×` faster per token) while stabilizing cleanly at `18.6%–18.8%` MH+Split weight share.
+
+### Track 2 — Same-Latch Winograd Coreference (`logs/v19_winograd_coref.log`, `128 B` Multi-Hot CAM)
+
+Two same-gender entities share the exact same coarse latch (`L_fem` or `L_mal`) in a transfer sentence, followed by intervening cross-gender distractors and causal-cue pronoun follow-ups (`Agent` vs. `Recipient`, balanced 50/50) across 100% unseen OOD names, items, doors, places, and times:
+
+| Probe / Model (`logs/v19_winograd_coref.log`) | Val-Seen (`200`) | **Val-OOD (`200`)** | **Val-OOD-Long (`200`)** | Footprint / Latency |
+| :--- | :---: | :---: | :---: | :---: |
+| **Probe A (1-Hop Winograd)** — `v17` (no coref) | `6.5%` | `0.0%` | `0.0%` | — |
+| **Probe A** — `v18 / v19-Pass1` (1-slot coarse latch) | `25.5%` | `26.5%` (`Ag 0%, Rc 53%`) | `29.0%` | — |
+| **Probe A** — `FP32 CleanGPT` (`281k`, `450` st) | `0.0%` | `0.0%` | `0.0%` | — |
+| **Probe A — `v19` Pass-2 Multi-Hot + Error-Split CAM** | **`100.0%`** | **`96.0%`** (`Ag 96%, Rc 96%`) | **`95.0%`** (`Ag 91%, Rc 99%`) | `732 µs/tok` |
+| **Probe B (2-Hop `'it'` + Winograd + `<thought>`)** — `v17` | `9.0%` | `1.5%` | `4.0%` | — |
+| **Probe B** — `v18 / v19-Pass1` (`H1 = 100%` on all 3) | `38.0%` | `23.0%` | `47.5%` | — |
+| **Probe B** — `FP32 CleanGPT` (`281k`, `450` st, `<thgt>`) | `5.5%` | `0.0%` | `0.0%` | — |
+| **Probe B — `v19` Pass-2 Multi-Hot + Error-Split + `<thgt>`** | **`100.0%`** *(H1 `100%`)* | **`100.0%`** *(H1 `100%`, `0` loops)* | **`100.0%`** *(H1 `100%`, `0` loops)* | **`138.3 KB`** (`128 B` CAM) / `1,099 µs/tok` |
+
+```text
+Auto-Recruited Error-Driven Role Splits from Frozen Pass-1 Boltzmann Surprise (Probe B, Zero Word Lists):
+  split_latches=[0, 1] (L_fem & L_mal split; L_it left untouched — 0 collisions!)
+    ERROR_SPLIT[ROLE_0 (Agent)]     triggers=['weary', 'proud', 'generous', 'had', 'apologized', 'exhausted', 'quickly', 'departed']
+    ERROR_SPLIT[ROLE_1 (Recipient)] triggers=['relieved', 'loudly', 'cheered', 'delighted', 'thrilled', 'grateful']
+
+Sample Autonomous v19 Extreme Extrapolation Winograd Trace (Val-OOD-Long, 100% Unseen Entities):
+  ... syla , the lady from the western cliff after crossing the frozen pier since spring , gave the sage flask to nyra , the woman near the broken arch at daybreak , . the ruby mask , an ancient talisman ... , was forged by twilight . keln , the knight ... , arrived by twilight . she ... carries the opal flute and looked relieved . she ... holds the ruby mask and had apologized . the glass door ... needs it . ... which person unseals the glass door ?
+    -> <thought> ruby mask -> syla </thought> syla   [True: ruby mask -> syla]
+```
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -407,7 +472,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all eighteen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all nineteen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -436,6 +501,9 @@ python3 tsetlin_lm_v16_attention.py --scale wt2 --epochs 4 --budgets 4,8        
 python3 tsetlin_lm_v16_attention.py --scale wt103_50m --epochs 4 --budgets 4,8,16  # v16 4-Head Bitwise POPCNT Attention on 50 MB WT103
 python3 v17_unified_qa_reasoning.py                                                # v17 Unified POPCNT Span-Attn + Dynamic Role-CAM + <thought> QA suite
 python3 v18_anaphora_coref_reasoning.py                                            # v18 Unsupervised Latch-CAM Coreference + Double-Anaphora 2-Hop QA suite
+python3 tsetlin_lm_v19_multihot.py --scale wt2 --stage all --epochs 4 --p2-epochs 3 --budgets 4,8       # v19 Multi-Hot + Error-Driven Splitting on WT2 (10.9 MB)
+python3 tsetlin_lm_v19_multihot.py --scale wt103_50m --stage all --epochs 4 --p2-epochs 3 --budgets 4,8,16 # v19 scaled 5x to WikiText-103 (50.0 MB)
+python3 v19_winograd_multihot_coref.py                                             # v19 Track 2: Multi-Hot + Error-Split Same-Latch Winograd Coreference QA
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

@@ -1,0 +1,13 @@
+================================================================================================================
+v19 MULTI-HOT DISTRIBUTED BIT-CODES + ERROR-DRIVEN CONCEPT SPLITTING — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: budgets
+================================================================================================================
+  Loaded cached Pass-1 prep <- /tmp/v19_wt103_prep.npz in 23.9s | Stage1=427,897 | Stage2=1,045,878
+  Loaded Pass-1 checkpoint <- /tmp/v19_wt103_pass1.npz
+  Loaded Pass-2 checkpoint <- /tmp/v19_wt103_pass2.npz
+
+--- [BUDGETS] Unified Global Magnitude Pruning + 1-Epoch Joint Sparse Recalib ([8.0] MB, overhead=213.5 KB incl. 64 KB MH) ---
+  Global prune pool prepared in 30.2s (top 4,303,884 weights)
+  [<=  8.0 MB int8 + Recalib (267.5s)] Exact=8.00 MB | Pre=1.651 -> Val-100KB BPB: 1.601 (nat96=1.605 | Cls=1.129 + Wrd=0.472) | Causal T1=29.67% T3=43.68% | 22.92 us/tok (43,621 tok/s) | MH+Split share=18.6% (mh1=80,570, p2c=43,385, mh2=319,412, p2w=3,446)
+
+Total v19 wall time (budgets): 344.4s

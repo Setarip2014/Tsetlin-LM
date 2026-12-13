@@ -1,0 +1,15 @@
+================================================================================================================
+v19 MULTI-HOT DISTRIBUTED BIT-CODES + ERROR-DRIVEN CONCEPT SPLITTING — WikiText-2 (10.9 MB, BPE-8192)
+Train: 2,698,410 toks (10,892,990 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: budgets
+================================================================================================================
+  Multi-Hot 128b Doc State + 512-tok Cache extracted in 3.8s
+  Pass-1 Clauses built in 11.4s | Stage1=215,555 + 640 MH | Stage2=524,103 (26,494,286 cells) + 640 MH
+  Loaded Pass-1 checkpoint <- /tmp/v19_wt2_pass1.npz
+  Loaded Pass-2 checkpoint <- /tmp/v19_wt2_pass2.npz
+
+--- [BUDGETS] Unified Global Magnitude Pruning + 1-Epoch Joint Sparse Recalib ([4.0, 8.0] MB, overhead=213.5 KB incl. 64 KB MH) ---
+  Global prune pool prepared in 13.4s (top 4,305,579 weights)
+  [<=  4.0 MB int8 + Recalib (45.6s)] Exact=4.00 MB | Pre=1.805 -> Val-100KB BPB: 1.766 (nat96=1.767 | Cls=1.243 + Wrd=0.523) | Causal T1=25.90% T3=39.14% | 19.67 us/tok (50,833 tok/s) | MH+Split share=24.7% (mh1=73,668, p2c=17,908, mh2=191,233, p2w=1,415)
+  [<=  8.0 MB int8 + Recalib (56.6s)] Exact=8.00 MB | Pre=1.764 -> Val-100KB BPB: 1.751 (nat96=1.758 | Cls=1.239 + Wrd=0.512) | Causal T1=25.61% T3=38.97% | 23.96 us/tok (41,740 tok/s) | MH+Split share=21.8% (mh1=100,967, p2c=70,347, mh2=421,452, p2w=5,023)
+
+Total v19 wall time (budgets): 148.9s

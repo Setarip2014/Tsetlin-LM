@@ -1,0 +1,14 @@
+================================================================================================================
+v19 MULTI-HOT DISTRIBUTED BIT-CODES + ERROR-DRIVEN CONCEPT SPLITTING — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: pass1_b
+================================================================================================================
+  Multi-Hot 128b Doc State + 512-tok Cache extracted in 19.2s
+  Pass-1 Clauses built in 71.5s | Stage1=427,897 + 640 MH | Stage2=1,045,878 (50,467,553 cells) + 640 MH
+  Cached Pass-1 prep -> /tmp/v19_wt103_prep.npz in 9.5s
+
+--- [PASS 1 (pass1_b)] Training Multi-Hot Distributed Bit-Code Tsetlin-LM (Zero Floats / Zero Backprop) ---
+  Resumed Pass-1 mid checkpoint <- /tmp/v19_wt103_pass1_mid.npz (running epochs 3..4)
+  Pass-1 Epoch 3/4 (step=2/3, mh=2, l1=0) done in 157.2s (80,300 tok/s)
+  Pass-1 Epoch 4/4 (step=1/1, mh=1, l1=0) done in 154.7s (81,569 tok/s)
+  [PASS-1 FULL int8] 121.24 MB | Val-100KB BPB: 1.574 (nat96=1.589 | Cls=1.115 + Wrd=0.459) | Causal T1=29.97% T3=43.79% (ClsT1=33.17%) | 17.12 us/tok (58,407 tok/s)
+  Saved Pass-1 checkpoint -> /tmp/v19_wt103_pass1.npz

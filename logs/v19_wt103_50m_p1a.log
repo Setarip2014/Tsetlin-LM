@@ -1,0 +1,28 @@
+================================================================================================================
+v19 MULTI-HOT DISTRIBUTED BIT-CODES + ERROR-DRIVEN CONCEPT SPLITTING — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: pass1_a
+================================================================================================================
+  Concept Tree built in 7.4s | Singletons(24) cover 29.6% of corpus | Multi-classes(232): min=1, avg=35.2, max=52 | Parity=["' ='", '\' "\''] | Rare words=7,233
+  Sample Auto-Discovered Whole-Word Semantic Concept Classes (Zero Supervision):
+    Class 233 (52 words): 'ated', 'ted', 'ized', 'ised', 'led', 'ered', 'ged', 'ited'
+    Class 106 (52 words): 'May', 'September', 'August', 'June', 'October', 'July', 'April', 'November'
+    Class  50 (52 words): 'during', 'After', 'During', 'For', 'Despite', 'ending'
+    Class 136 (52 words): 'ing', 'ating', 'ting', 'ling', 'ising', 'iting', 'ering', 'aining'
+    Class  89 (52 words): 'same', 'ish', 'His', 'There', 'red', 'ect', 'rom'
+    Class 206 (52 words): '@.@', '@,@', '000', 'million', 'total', 'feet', 'miles', '200'
+    Class 195 (52 words): 'were', 'have', 'would', 'can', 'could', 'will', 'might', 'appear'
+    Class 190 (23 words): 'their', 'other', 'all', 'some', 'both', 'many', 'several', 'these'
+  Multi-Hot Bit-Codes (K=8/256, 64.0 KB) built in 8.7s (128 unsupervised semantic prototypes)
+    MH[British ] -> L_syn=['the', 'The'] | R_syn=['M', 'L'] | Sem4=['men/ships', 'British/major', 'area/region', 'New/United']
+    MH[May     ] -> L_syn=['on', 'In'] | R_syn=['a', 'er'] | Sem4=['May/September', 'album/American', 'after/during', 'War/late']
+    MH[album   ] -> L_syn=['The', 'the'] | R_syn=["'s", 'was'] | Sem4=['same/music', 'album/American', 'song/ight', 'title/award']
+    MH[war     ] -> L_syn=['@-@', 'the'] | R_syn=['with', '.'] | Sem4=['after/during', 'rest/attack', 'British/major', 'before/off']
+    MH[river   ] -> L_syn=['the', 'The'] | R_syn=["'s", 'at'] | Sem4=['river/bas', 'over/through', 'each/line', 'ens/land']
+    MH[1998    ] -> L_syn=['In', '('] | R_syn=[')', ','] | Sem4=['nearly', 'album/American', 'title/award', 'game/only']
+  Multi-Hot 128b Doc State + 512-tok Cache extracted in 19.7s
+  Pass-1 Clauses built in 73.7s | Stage1=427,897 + 640 MH | Stage2=1,045,878 (50,467,553 cells) + 640 MH
+
+--- [PASS 1 (pass1_a)] Training Multi-Hot Distributed Bit-Code Tsetlin-LM (Zero Floats / Zero Backprop) ---
+  Pass-1 Epoch 1/4 (step=10/12, mh=6, l1=2) done in 153.5s (82,191 tok/s)
+  Pass-1 Epoch 2/4 (step=5/6, mh=3, l1=1) done in 150.3s (83,939 tok/s)
+  Saved Pass-1 mid checkpoint -> /tmp/v19_wt103_pass1_mid.npz
