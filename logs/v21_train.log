@@ -1,0 +1,28 @@
+==================================================================================================================
+v21 GROUNDED MULTI-DOMAIN FACT-CARD Q&A & MULTI-TURN CHAT ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: train)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators (ZERO hardcoded punctuation): '\n', '.'(up=76%,ld=92%)
+  Loaded cached v21 SQuAD+CoQA datasets <- /tmp/v21_qa_data.pt in 1.4s
+  Loaded cached Frozen-v20 passage surprise profiles (12,955 passages) in 0.2s
+  Extracted 37,618 Pass-4 training turns (2,473,881 slots) in 11.0s [Ext=33,028, Yes=2,515, No=2,075]
+
+--- [PASS 4A] Pure-Integer Q16 Boltzmann Role-CAM + Decoupled Polarity (6 ep, 37,618 real turns) ---
+  Pass-4A Ep 1/6 (step=8, l1=1) in 0.10s | bias_pol=[216, 72] bias_yn=[-152, -168]
+  Pass-4A Ep 2/6 (step=6, l1=1) in 0.10s | bias_pol=[450, 252] bias_yn=[-116, -162]
+  Pass-4A Ep 3/6 (step=4, l1=1) in 0.10s | bias_pol=[496, 308] bias_yn=[-20, -78]
+  Pass-4A Ep 4/6 (step=3, l1=0) in 0.10s | bias_pol=[433, 251] bias_yn=[73, 30]
+  Pass-4A Ep 5/6 (step=2, l1=0) in 0.10s | bias_pol=[401, 225] bias_yn=[139, 92]
+  Pass-4A Ep 6/6 (step=1, l1=0) in 0.10s | bias_pol=[398, 228] bias_yn=[152, 100]
+  Auto-Learned Data-Driven Polarity Tokens (ZERO word lists!):
+    Top 'No'-leaning evidence tokens:  'no'(+327), 'not'(+206), '?'(+199), 'G'(+197), 'est'(+197), 'ley'(+167), 'never'(+163), 'fact'(+158), 'car'(+143), 'yet'(+142)
+    Top 'Yes'-leaning evidence tokens: 'pre'(+164), 'something'(+158), 'ier'(+151), 'ater'(+145), 'public'(+143), 'your'(+139), 'both'(+137), 'knew'(+131), 'ial'(+127), 'inc'(+125)
+
+--- [PASS 4B] Frozen-Pass-4A Boltzmann Surprise Audit -> Error-Driven Conjunction Splitting ---
+  Pass-4A Train Audit: Start avg surp=2.92b (err=56.9%) | End avg surp=1.08b (err=24.3%) | Splits: S=4,096, E=4,096
+  Pass-4B (3 ep) completed in 2.04s
+
+--- [PASS 4C] Pure-Integer Joint Span Boltzmann Reranker (Top-24 Spans + Frozen-v20 Span Profiles) ---
+  Pass-4C (4 ep) completed in 2.42s (Total Pass-4A+4B+4C train: 5.1s)
+  Exact Pass-4 Modular Overlay Footprint (bit-exact int8): 631.1 KB [4A=433.2 KB + 4B=72.0 KB + 4C=36.0 KB + Polar=17.2 KB + Meta=72.6 KB]
+  Saved Pass-4 Modular Overlay checkpoint -> /tmp/v21_pass4_ckpt.npz
+Total v21 wall time (train): 20.1s

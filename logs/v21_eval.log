@@ -1,0 +1,74 @@
+==================================================================================================================
+v21 GROUNDED MULTI-DOMAIN FACT-CARD Q&A & MULTI-TURN CHAT ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: eval_v21)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators (ZERO hardcoded punctuation): '\n', '.'(up=76%,ld=92%)
+  Loaded cached v21 SQuAD+CoQA datasets <- /tmp/v21_qa_data.pt in 1.5s
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 22.7s (write=False enforced)
+  Loaded cached Frozen-v20 passage surprise profiles (12,955 passages) in 0.2s
+
+==================================================================================================================
+AUDIT 1 — BIT-EXACT ZERO-FORGETTING PROOF ON 50 MB WIKITEXT-103 Val-100KB (25,443 toks / 100,000 B)
+==================================================================================================================
+  [Frozen v20 Backbone + Pass-4 Overlay Attached (WT103 Prose)] Val-100KB BPB: 1.522 (nat96=1.540 | Cls=1.079 + Wrd=0.443) | Causal T1=32.29% T3=46.14% | Drift vs v20: +0.000 BPB (0 / 25,443 logit diffs!)
+
+==================================================================================================================
+AUDIT 2 — REAL SQUAD v1.1 FACT-CARD Q&A (1,441 Q&As on 100% Unseen Wikipedia Articles)
+==================================================================================================================
+  Evidence Sentence Retrieval (POPCNT+IDF+Stem): Recall@1 = 77.72% | Recall@2 = 88.06%
+  [Unsupervised IDF+Shape Heuristic (0 training)] EM =  3.75% | Token F1 =  7.74%
+  [v21 Pass-4A Only      (No Splits/Rerank/v20) ] EM = 30.19% (1-ref 25.19%) | F1 = 39.04% (1-ref 35.48%) | StartAcc = 28.87% |  13.2 us/turn
+  [v21 Pass-4A+4B        (+Error Splits, No 4C) ] EM = 30.88% (1-ref 25.61%) | F1 = 40.37% (1-ref 36.41%) | StartAcc = 30.26% |  28.0 us/turn
+  [v21 Pass-4A+4B+4C     (+Span Rerank, No v20) ] EM = 31.23% (1-ref 25.95%) | F1 = 41.53% (1-ref 37.68%) | StartAcc = 31.58% |  25.9 us/turn
+  [v21 UNIFIED           (Frozen v20 + 4A+4B+4C)] EM = 31.64% (1-ref 26.79%) | F1 = 41.48% (1-ref 37.84%) | StartAcc = 30.74% |  26.0 us/turn
+
+==================================================================================================================
+AUDIT 3 — REAL COQA MULTI-TURN CONVERSATIONAL Q&A (200 dialogs / 3,108 turns, 5 Domains, 100% Causal)
+==================================================================================================================
+  [v21 CoQA Ablation (NO Multi-Turn Focus-CAM) ] Overall F1=27.46% EM=21.78% | T1=37.92% T2+=26.74% | Polar=52.92% (det 94.8%) | Ext F1=24.20% | Sent R@1/R@2=40.8%/51.2% |  24.6 us/turn
+  [v21 UNIFIED CoQA  (WITH Multi-Turn Focus-CAM)] Overall F1=27.87% EM=21.98% | T1=38.98% T2+=27.10% | Polar=52.15% (det 94.8%) | Ext F1=24.92% | Sent R@1/R@2=43.9%/56.4% |  27.6 us/turn
+    Per-Domain CoQA F1 (5 real domains): wikipedia=31.9% | cnn=25.8% | race=25.5% | gutenberg=23.4% | mctest=33.3%
+
+==================================================================================================================
+AUDIT 4 — EXACT LOSSLESS GROUNDED ANSWER BPB (500 Unseen SQuAD Fact-Cards: Frozen v20 vs Pass-4 vs v21 Fused)
+==================================================================================================================
+  [Frozen v20 Alone (0-shot, NO Pass-4)]       Answer BPB =  1.849 | Top-1 = 46.77% (2,369 toks / 8,670 B)
+  [Pass-4 Role-CAM Alone (NO Frozen v20)]      Answer BPB =  1.923 | Top-1 = 68.38%
+  [v21 UNIFIED (Frozen v20 + Pass-4 Fused!)]   Answer BPB =  1.106 | Top-1 = 63.57%  (vs v20: -0.744 BPB | vs P4-only: -0.817 BPB!)
+
+==================================================================================================================
+AUDIT 5 — VERBATIM REAL UNSEEN WIKIPEDIA FACT-CARD Q&A & MULTI-TURN CHAT TRANSCRIPTS (ZERO FLOATS)
+==================================================================================================================
+  [A] Real SQuAD v1.1 Fact-Cards (100% Unseen Wikipedia Articles — Verbatim Successes):
+    #1 [Islamism] User: How many Muslims are in Greater London?
+       Assistant: <thought> Greater London has over 900,000 Muslims, (most of South Asian origins and concentrated in the East London boroughs of Newham, Tower Hamlets  </thought> over 900,000   [Gold: over 900,000 | EM=1]
+    #2 [Islamism] User: When did Western governments support fledgling Islamists?
+       Assistant: <thought> During the 1970s and sometimes later, Western and pro-Western governments often supported sometimes fledgling Islamists and Islamist groups  </thought> 1970s   [Gold: During the 1970s | EM=1]
+    #3 [Sky_(United_Kingdom)] User: What company agreed to terminate high court proceedings with BSkyB?
+       Assistant: <thought> As part of the agreements, both BSkyB and Virgin Media agreed to terminate all High Court proceedings against each other relating to the car </thought> Virgin Media   [Gold: Virgin Media | EM=1]
+    #4 [Martin_Luther] User: How many of the fifteen points of discussion were agreed on?
+       Assistant: <thought> Agreement was achieved on fourteen points out of fifteen, the exception being the nature of the Eucharist   the sacrament of the Lord's Supp </thought> fourteen   [Gold: fourteen points | EM=1]
+    #5 [Teacher] User: What type of opportunities would be expected from these counties?
+       Assistant: <thought> Excellent job opportunities are expected as retirements, especially among secondary school teachers, outweigh slowing enrollment growth; opp </thought> Excellent job opportunities   [Gold: Excellent job opportunities | EM=1]
+  [B] Real SQuAD v1.1 Fact-Cards (Honest Failure Mode Examples):
+    #F1 [Sky_(United_Kingdom)] User: How much did Sky bid to win the 4 broadcast pacakges they bought?
+       Assistant: <thought> 3bn. In February 2015, Sky bid  4. </thought> two   [Gold: £1.3bn | F1=0.00]
+    #F2 [Islamism] User: Who stated he wanted Israel to vanish?
+       Assistant: <thought> During the 2006 Israel-Lebanon conflict, the Iranian government enjoyed something of a resurgence in popularity amongst the predominantly Su </thought> Iranian government   [Gold: President Mahmoud Ahmadinejad | F1=0.00]
+  [C] Real CoQA Multi-Turn Grounded Chat (100% Causal Predicted History, Unseen Wikipedia Story):
+    [Source=wikipedia] Story: Aragon ( or , Spanish and , or ) is an autonomous community in Spain, coextensive with the medieval Kingdom of Aragon. Located in northeastern Spain, the Aragonese autonomous community comprises three provinces (from nor...
+      Turn 1 User: Where is Aragon located?
+             Asst: <thought> Aragon is home to many rivers most notably, the river Ebro, Spain's largest river in volume, which runs west-e </thought> Spain   [Gold: in northeastern Spain | F1=0.50]
+      Turn 2 User: What are the people of the community referred to as?
+             Asst: <thought> Aragon ( or , Spanish and , or ) is an autonomous community in Spain, coextensive with the medieval Kingdom of </thought> Valencian Community   [Gold: the Aragonese | F1=0.00]
+      Turn 3 User: Does it have a diverse terrain?
+             Asst: <thought> Covering an area of , the region's terrain ranges diversely from permanent glaciers to verdant valleys, rich p </thought> yes   [Gold: yes | F1=1.00]
+      Turn 4 User: What is its most notable body of water called?
+             Asst: <thought> Its capital is Zaragoza (also called "Saragossa" in English). </thought> "Saragossa   [Gold: the river Ebro | F1=0.00]
+      Turn 5 User: Does it run North and South?
+             Asst: <thought> Located in northeastern Spain, the Aragonese autonomous community comprises three provinces (from north to sou </thought> yes   [Gold: no | F1=0.00]
+      Turn 6 User: Are there any mountains?
+             Asst: <thought> Covering an area of , the region's terrain ranges diversely from permanent glaciers to verdant valleys, rich p </thought> yes   [Gold: yes | F1=1.00]
+      Turn 7 User: What is the name of one of them?
+             Asst: <thought> Aragon's northern province of Huesca borders France and is positioned in the middle of the Pyrenees. </thought> Pyrenees   [Gold: Aneto | F1=0.00]
+
+Total v21 wall time (eval_v21): 45.2s

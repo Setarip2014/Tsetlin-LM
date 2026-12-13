@@ -1,0 +1,21 @@
+==================================================================================================================
+v21 GROUNDED MULTI-DOMAIN FACT-CARD Q&A & MULTI-TURN CHAT ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: neural_ctrl)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators (ZERO hardcoded punctuation): '\n', '.'(up=76%,ld=92%)
+  Loaded cached v21 SQuAD+CoQA datasets <- /tmp/v21_qa_data.pt in 1.6s
+
+==================================================================================================================
+TRACK D — MATCHED FP32 CleanGPT PRETRAIN -> SFT CATASTROPHIC-FORGETTING CONTROL (BPE-8192)
+==================================================================================================================
+  CleanGPT (BPE-8192): 1,726,720 params (6.59 MB FP32, max_len=160)
+    Pretrain step 120/360 | loss=6.738 | elapsed=32.9s
+    Pretrain step 240/360 | loss=6.597 | elapsed=62.3s
+    Pretrain step 360/360 | loss=6.266 | elapsed=92.3s
+  [CleanGPT Pre-SFT (360 st, 95.8s)] WT103 Val-100KB BPB = 2.334 (T1=10.64%, T3=19.61%) | 8594 us/tok
+  [CleanGPT 0-Shot (Pre-SFT)       ] SQuAD Val (250) EM= 0.00% | F1= 0.00% | Answer BPB= 3.101
+    SFT step 80/160 | loss=6.537 | elapsed=20.9s
+    SFT step 160/160 | loss=6.672 | elapsed=41.5s
+  [CleanGPT Post-SFT (160 st, 44.9s)] WT103 Val-100KB BPB = 2.641 (T1=5.68%, T3=12.18%) | CATASTROPHIC FORGETTING = +0.307 BPB!
+  [CleanGPT Post-SFT (160 st)      ] SQuAD Val (250) EM= 0.00% | F1= 0.23% | Answer BPB= 2.964
+
+Total v21 wall time (neural_ctrl): 169.3s

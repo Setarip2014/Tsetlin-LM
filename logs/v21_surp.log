@@ -1,0 +1,8 @@
+==================================================================================================================
+v21 GROUNDED MULTI-DOMAIN FACT-CARD Q&A & MULTI-TURN CHAT ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: surp)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators (ZERO hardcoded punctuation): '\n', '.'(up=76%,ld=92%)
+  Loaded cached v21 SQuAD+CoQA datasets <- /tmp/v21_qa_data.pt in 1.6s
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 23.9s (write=False enforced)
+  Scored & cached Frozen-v20 surprise profiles for 12,955 unique passages (2,468,492 toks) in 142.0s
+Total v21 wall time (surp): 169.8s

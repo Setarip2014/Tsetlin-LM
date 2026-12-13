@@ -1,0 +1,11 @@
+==================================================================================================================
+v21 GROUNDED MULTI-DOMAIN FACT-CARD Q&A & MULTI-TURN CHAT ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: prep)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators (ZERO hardcoded punctuation): '\n', '.'(up=76%,ld=92%)
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+  Built & cached v21 datasets in 33.6s -> /tmp/v21_qa_data.pt
+    SQuAD Fact-Cards (250-850B, 0 overlap): train=19,010 | val=1,441 (avg 4.5 sents/card)
+    CoQA Multi-Turn (5 domains):            train=1,500 dlgs (23,049 turns) | val=200 dlgs (3,108 turns, avg 16.4 sents/story)
+    Auto-Discovered Top-12 Q Starters: what, who, how, where, when, did, which, in, was, why, is, the
+    Auto-Discovered Top-10 Q Bigrams:  what is, what was, what did, how many, who was, when did, in what, what does, who is, when was
+Total v21 wall time (prep): 35.9s

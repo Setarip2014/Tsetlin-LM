@@ -381,6 +381,33 @@ Fuses `v19`'s Multi-Hot Distributed Bit-Codes (`K = 8/256`) + Frozen Pass-1 Erro
 - **10×–13× Pareto Compression & Semantic Attention Dominance**: `4.00 MB` `v20` (`1.612`, `30.54%` T1) beats `8 MB` `v15/v16`, beats `3.88 MB` FP32 `CleanGPT` (`1.820`) by **`-0.208` BPB** at **`105×` faster per token (`~157×` per byte)**, and beats `105 MB` Full `v15` (`30.20%`) on Top-1; `8.00 MB` `v20` (`1.568`) beats Full `v15` (`1.579`) and Full `v16` (`1.587`) at `13×` smaller size; `16.00 MB` `v20` (`1.547`, `31.55%` T1) beats **`161.71 MB` Full `v19`** (`1.555`, `30.76%` T1) at `10.1×` smaller size. On 50 MB WT103, **Head-1 Fuzzy Semantic Induction** (`w_attn_wrd = 327`) surpassed verbatim `H0` (`293`), pushing Zero-Exact-Match Recall@8 to **`36.3%`** (`35.5%` WT2) and cutting probe entropy `-0.120 bits/tok` (`-0.192` WT2) over identical frozen `v19` weights.
 - **Guardrail-2 + 3-Gram No-Repeat Prose (`logs/v20_wt103_50m_gen.log`)**: Generation-only 3-gram suppression + Guardrail-2 recency penalty achieves **0 / 3 loops** in `INT-K4` continuations (`"...As the storm moved north , the wave was upgraded to a hurricane warning from the storm . The winds up the coast near the northwestern Caribbean Sea on the storm in the eastern Pacific Ocean ."`), while highlighting the next architectural frontier: grounded multi-turn Q&A and factual working-memory control (`v21`).
 
+## v21 Grounded Real-Wikipedia Fact-Card Q&A & Multi-Turn Chat on Frozen `v20` Backbone (`tsetlin_v21_qa_kernel.c`, `tsetlin_lm_v21_grounded_qa.py`)
+
+Attaches a **`631.1 KB` bit-exact `int8` modular Pass-4A/4B/4C overlay** directly onto the **100% read-only Frozen 50 MB WT103 `v20` Backbone** (`0` floating-point instructions in both `libtsetlin_v20.so` & `libtsetlin_v21.so` verified via `objdump -d`, zero backpropagation, zero hardcoded English word/stop-word/question/negation lists), benchmarked on **100% real human-written SQuAD v1.1** (`250–850 B` fact cards, `0` article overlap) and **5-domain multi-turn CoQA** (`wikipedia`, `cnn`, `race`, `gutenberg`, `mctest`, 100% causal predicted history; verbatim logs in [`logs/v21_*.log`](logs/)):
+
+- **Modular Zero-Forgetting Post-Training (`5.1s` on 1 CPU core across `37,618` real turns)**: Multi-Turn Focus-CAM + 4-signal hardware-`POPCNT` retriever (`<thought>`), Pass-4A Boltzmann Multi-Hot Role-CAM (`433.2 KB`, fusing learned Frozen-`v20` surprise transitions `W_q0_v20`), Pass-4B frozen-Pass-4A `LOG2_Q16_LUT` error-driven conjunction splits (`72.0 KB`), Pass-4C Top-24 Joint Span Boltzmann Reranker (`36.0 KB`), and a decoupled polarity head (`17.2 KB`, auto-discovering `'no' (+327)`, `'not' (+206)`, `'never' (+163)`, `'yet' (+142)` purely from data).
+
+### 1. Zero-Forgetting Proof & Matched FP32 `CleanGPT` Control (`logs/v21_eval.log`, `logs/v21_neural_ctrl.log`)
+
+| Model (`BPE-8192`) | SFT Paradigm / Time | Pre-SFT WT103 `Val-100KB` | Post-SFT WT103 `Val-100KB` | **WT103 Forgetting** | Unseen SQuAD EM / F1 | **Grounded Answer BPB** |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT` (`1.73M`, `6.59 MB` FP32) | AdamW Backprop (`160` st, `44.9s`) | `2.334` (`10.64%` T1) | `2.641` (`5.68%` T1) | **`+0.307` BPB** *(T1 −47%)* | `0.00%` / `0.23%` *(250)* | `2.964` *(vs `3.101` 0-shot)* |
+| **`v21` Unified (`Frozen v20 + 631 KB P4`)** | **Zero-Float Boltzmann (`5.1s`, 1 core)** | **`1.522`** (`32.29%` T1) | **`1.522`** (`32.29%` T1) | **`+0.000` BPB** *(`0 / 25,443` diffs)* | **`31.64%` / `41.48%`** *(1,441)* | **`1.106`** *(500 cards)* |
+
+### 2. Track A (Real SQuAD v1.1, `1,441` Unseen Cards) & Track B (Real 5-Domain CoQA, `200` Dialogs / `3,108` Turns, 100% Causal)
+
+| Benchmark / Ablation | Metric Breakdown | Bare-CPU Latency |
+| :--- | :--- | :---: |
+| **SQuAD** Unsupervised IDF+Shape Heuristic (`0` train) | `EM = 3.75%` \| `F1 = 7.74%` *(Sent Retrieval `R@1 = 77.72%`, **`R@2 = 88.06%`**)* | — |
+| **SQuAD** `v21` Pass-4A → `+4B Splits` → `+4C Rerank` | `EM: 30.19% → 30.88% → 31.23%` \| `F1: 39.04% → 40.37% → 41.53%` | `13.2–28.0 µs/turn` |
+| **SQuAD `v21` UNIFIED (`Frozen v20 + 4A+4B+4C`)** | **`EM = 31.64%` (`1-ref 26.79%`)** \| **`F1 = 41.48%` (`1-ref 37.84%`)** | **`26.0 µs/turn` (`38.5k/s`)** |
+| **SQuAD Grounded Answer BPB (`500` cards, `V=8K`)** | `Frozen v20 Alone = 1.849` \| `Pass-4 Alone = 1.923` → **`v21 Fused = 1.106`** (**`-0.744` / `-0.817` BPB**) | — |
+| **CoQA** `v21` Ablation (NO Multi-Turn Focus-CAM) | `Overall F1 = 27.46%` (`EM 21.78%`) \| `T1 = 37.92%`, `T2+ = 26.74%` \| `Sent R@1/R@2 = 40.8%/51.2%` | `24.6 µs/turn` |
+| **CoQA `v21` UNIFIED (WITH Focus-CAM, Causal)** | **`Overall F1 = 27.87%` (`EM 21.98%`)** \| `T1 = 38.98%`, `T2+ = 27.10%` \| `Polar Det = 94.8%` (`Y/N 52.2%`) \| **`Sent R@2 = 56.4%`** (`+5.2%`) | **`27.6 µs/turn` (`36.2k/s`)** |
+
+- **Per-Domain CoQA F1 (5 Real Domains)**: `mctest = 33.3%` | `wikipedia = 31.9%` | `cnn = 25.8%` | `race = 25.5%` | `gutenberg = 23.4%`.
+- **Honest Limits Exposed**: Unsupervised decimal splitting (`£1.3bn` split on `'.'`), open-domain paraphrase retrieval (`"vanish" ↔ "wiped off the page of time"`), and polar entailment/contradiction (`52.2%` Yes/No despite `94.8%` polar detection) define the next semantic NLI & coreference frontier (`v22`).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -508,7 +535,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-one iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -542,6 +569,7 @@ python3 tsetlin_lm_v19_multihot.py --scale wt103_50m --stage all --epochs 4 --p2
 python3 v19_winograd_multihot_coref.py                                             # v19 Track 2: Multi-Hot + Error-Split Same-Latch Winograd Coreference QA
 python3 tsetlin_lm_v20_unified.py --scale wt2 --stage all --p3-epochs 3 --budgets 4,8                   # v20 Unified Multi-Hot + Error-Split + 4-Head POPCNT Attn (WT2)
 python3 tsetlin_lm_v20_unified.py --scale wt103_50m --stage all --p3-epochs 3 --budgets 4,8,16          # v20 Unified Engine on 50 MB WikiText-103 (requires v19 checkpoints)
+python3 tsetlin_lm_v21_grounded_qa.py --stage all                                                       # v21 Grounded SQuAD + 5-Domain CoQA on Frozen v20 + CleanGPT control
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
