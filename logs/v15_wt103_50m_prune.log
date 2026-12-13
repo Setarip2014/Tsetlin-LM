@@ -1,0 +1,36 @@
+======================================================================================================
+TSETLIN-LM v15 [WHOLE-WORD FACTORIZED CONCEPT BOTTLENECK] | BPE-8192 | WikiText-103 50.0 MB
+Train: 12,620,111 toks (50,000,000 B, 3.96 B/tok) | Val-100KB: 25,443 toks (100,000 B)
+======================================================================================================
+  Concept Tree built in 7.8s | Singletons(24) cover 29.6% of corpus | Multi-classes(232): min=1, avg=35.2, max=52 | Parity=["' ='", '\' "\''] | Rare words=7,233
+  Sample Auto-Discovered Whole-Word Semantic Concept Classes (Zero Supervision):
+    Class 233 (52 words): 'ated', 'ted', 'ized', 'ised', 'led', 'ered', 'ged', 'ited'
+    Class 106 (52 words): 'May', 'September', 'August', 'June', 'October', 'July', 'April', 'November'
+    Class  50 (52 words): 'during', 'After', 'During', 'For', 'Despite', 'ending'
+    Class 136 (52 words): 'ing', 'ating', 'ting', 'ling', 'ising', 'iting', 'ering', 'aining'
+    Class  89 (52 words): 'same', 'ish', 'His', 'There', 'red', 'ect', 'rom'
+    Class 206 (52 words): '@.@', '@,@', '000', 'million', 'total', 'feet', 'miles', '200'
+    Class 195 (52 words): 'were', 'have', 'would', 'can', 'could', 'will', 'might', 'appear'
+    Class 190 (23 words): 'their', 'other', 'all', 'some', 'both', 'many', 'several', 'these'
+  Prep done in 91.2s | Stage-1: 427,897 clauses (avg 10.3/tok) | Stage-2: 1,045,878 specialist clauses (50,467,553 ragged cells, avg width 48.3, avg 6.0/multi-tok) | Fixed overhead: 149.5 KB
+  Loaded ckpt /tmp/v15_wt103_trained.npz | BPB: 1.579 (nat96=1.583, tau=112/96) [Cls=1.102 + Wrd=0.477] | Causal T1: 30.20% T3: 44.30% (ClsT1=33.7%) | 11.35 us/tok (88,100 tok/s) | Full=105.23MB
+  Prepared unified prune pool in 27.5s (max budget 16.0 MB)
+  Pruned 4.0 MB ( 4096.0 KB exact | C1=193,733/534,775w, C2=300,563/468,961w, St=21,247w):
+    Pre-Recalib  | BPB: 1.703 (nat96=1.703, tau=96/96) [Cls=1.184 + Wrd=0.519] | T1: 27.31% T3: 40.50% |  9.95 us/tok
+    Post-Recalib | BPB: 1.668 (nat96=1.668, tau=96/96) [Cls=1.165 + Wrd=0.502] | T1: 28.42% T3: 41.97% (ClsT1=31.7%) |  9.74 us/tok (102,655 tok/s) | 24.0s
+  Pruned 8.0 MB ( 8192.0 KB exact | C1=308,874/1,393,902w, C2=521,932/1,005,702w, St=41,176w):
+    Pre-Recalib  | BPB: 1.641 (nat96=1.641, tau=96/96) [Cls=1.144 + Wrd=0.497] | T1: 28.96% T3: 42.61% | 13.33 us/tok
+    Post-Recalib | BPB: 1.623 (nat96=1.623, tau=112/96) [Cls=1.135 + Wrd=0.488] | T1: 29.47% T3: 43.43% (ClsT1=33.0%) | 11.70 us/tok (85,485 tok/s) | 29.5s
+  Pruned 16.0 MB (16384.0 KB exact | C1=388,769/3,694,086w, C2=762,756/2,176,484w, St=116,590w):
+    Pre-Recalib  | BPB: 1.609 (nat96=1.610, tau=112/96) [Cls=1.122 + Wrd=0.488] | T1: 29.82% T3: 43.60% | 14.46 us/tok
+    Post-Recalib | BPB: 1.600 (nat96=1.604, tau=112/96) [Cls=1.118 + Wrd=0.483] | T1: 29.99% T3: 43.97% (ClsT1=33.6%) | 14.07 us/tok (71,069 tok/s) | 37.1s
+
+--- Zero-Float Bit-Exact Wikipedia Prose Generation (Full int8 vs 4.0 MB int8) ---
+  [FULL GREEDY] ' = Battle of' ->  = Battle of the past =  /  The field of the incident , particularly the incident /   ngeli  /  " The Tale of God " , particularly in the incident was given to
+  [4MB  INT-K4] ' = Battle of' ->  = Battle of the Futurama ( BMW ) =  /  " quite a future "  /  = Non @-@ class =  /  The band  /  * /   /  East
+  [FULL GREEDY] ' In 1994 , the' ->  In 1994 , the future of the field of God , especially in the past year .  /  The field goal was the right fielder  /  He was a right @-@ hand side of the right to vote
+  [4MB  INT-K4] ' In 1994 , the' ->  In 1994 , the incident was given a right field of the field  /  <formula>  /  American , running back Callie ( right @-@ handed , the band a " ) , "
+  [FULL GREEDY] ' The album was released' ->  The album was released in the past year of the past .  /  The band released a controversial /  album was the band 's first album , The Guardian , and the band was released on DVD as a band 's
+  [4MB  INT-K4] ' The album was released' ->  The album was released on DVD in place of the band , particularly  /  " Jesus "  /  = Chambers =  /  Ctenophilic , the past  /  * /   / 
+
+Total runtime: 218.9s

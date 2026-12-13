@@ -1,0 +1,7 @@
+==================================================================================================
+CONTROL: MODIFIED KNESER-NEY 4-GRAM ON WIKITEXT-2 BPE-8192 (2,698,410 toks)
+==================================================================================================
+  MKN-4 BPE-8192 [Unpruned      ] | Footprint:  43029.9 KB (4,415,927 ents) | Val-100KB BPB:  1.772 | Top-1:  25.3% | Top-3:  38.1% |  868.4 us/tok
+  MKN-4 BPE-8192 [Pruned<=4MB   ] | Footprint:   4096.0 KB (  493,775 ents) | Val-100KB BPB:  2.087 | Top-1:  20.4% | Top-3:  31.5% |  533.1 us/tok
+  MKN-4 BPE-8192 [Pruned<=8MB   ] | Footprint:   6937.4 KB (  773,277 ents) | Val-100KB BPB:  1.927 | Top-1:  22.2% | Top-3:  34.3% |  466.8 us/tok
+Done in 164.0s

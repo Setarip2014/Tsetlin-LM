@@ -1,0 +1,31 @@
+======================================================================================================
+TSETLIN-LM v15 [WHOLE-WORD FACTORIZED CONCEPT BOTTLENECK] | BPE-8192 | WikiText-103 50.0 MB
+Train: 12,620,111 toks (50,000,000 B, 3.96 B/tok) | Val-100KB: 25,443 toks (100,000 B)
+======================================================================================================
+  Concept Tree built in 11.8s | Singletons(24) cover 29.6% of corpus | Multi-classes(232): min=1, avg=35.2, max=52 | Parity=["' ='", '\' "\''] | Rare words=7,233
+  Sample Auto-Discovered Whole-Word Semantic Concept Classes (Zero Supervision):
+    Class 233 (52 words): 'ated', 'ted', 'ized', 'ised', 'led', 'ered', 'ged', 'ited'
+    Class 106 (52 words): 'May', 'September', 'August', 'June', 'October', 'July', 'April', 'November'
+    Class  50 (52 words): 'during', 'After', 'During', 'For', 'Despite', 'ending'
+    Class 136 (52 words): 'ing', 'ating', 'ting', 'ling', 'ising', 'iting', 'ering', 'aining'
+    Class  89 (52 words): 'same', 'ish', 'His', 'There', 'red', 'ect', 'rom'
+    Class 206 (52 words): '@.@', '@,@', '000', 'million', 'total', 'feet', 'miles', '200'
+    Class 195 (52 words): 'were', 'have', 'would', 'can', 'could', 'will', 'might', 'appear'
+    Class 190 (23 words): 'their', 'other', 'all', 'some', 'both', 'many', 'several', 'these'
+  Prep done in 135.8s | Stage-1: 427,897 clauses (avg 10.3/tok) | Stage-2: 1,045,878 specialist clauses (50,467,553 ragged cells, avg width 48.3, avg 6.0/multi-tok) | Fixed overhead: 149.5 KB
+  Epoch 1/4 (step=10/12, l1=2) | BPB: 1.744 (nat96=1.805, tau=128/112) [Cls=1.207 + Wrd=0.537] | Causal T1: 26.05% T3: 39.01% (ClsT1=29.6%) | 10.06 us/tok (99,409 tok/s) | Full=71.63MB | 88.7s
+    w_echo_cls=[305, 267, 191, 162, 35] | w_echo_wrd=[455, 379, 278, 224, 204]
+  Epoch 2/4 (step=5/6, l1=1) | BPB: 1.646 (nat96=1.662, tau=112/96) [Cls=1.147 + Wrd=0.499] | Causal T1: 28.32% T3: 42.29% (ClsT1=31.7%) | 10.12 us/tok (98,861 tok/s) | Full=92.52MB | 78.5s
+    w_echo_cls=[231, 213, 141, 132, 28] | w_echo_wrd=[400, 366, 234, 222, 210]
+  Epoch 3/4 (step=2/3, l1=0) | BPB: 1.594 (nat96=1.598, tau=112/96) [Cls=1.110 + Wrd=0.483] | Causal T1: 29.95% T3: 44.02% (ClsT1=33.5%) | 11.78 us/tok (84,924 tok/s) | Full=104.94MB | 81.6s
+    w_echo_cls=[220, 199, 127, 140, 31] | w_echo_wrd=[384, 369, 213, 224, 215]
+  Epoch 4/4 (step=1/1, l1=0) | BPB: 1.579 (nat96=1.583, tau=112/96) [Cls=1.102 + Wrd=0.477] | Causal T1: 30.20% T3: 44.30% (ClsT1=33.7%) | 10.82 us/tok (92,390 tok/s) | Full=105.23MB | 81.3s
+    w_echo_cls=[231, 203, 125, 132, 52] | w_echo_wrd=[365, 337, 228, 224, 218]
+  Saved trained weights to /tmp/v15_wt103_trained.npz
+
+--- Zero-Float Bit-Exact Wikipedia Prose Generation (Full int8 vs 4.0 MB int8) ---
+  [FULL GREEDY] ' = Battle of' ->  = Battle of the past =  /  The field of the incident , particularly the incident /   ngeli  /  " The Tale of God " , particularly in the incident was given to
+  [FULL GREEDY] ' In 1994 , the' ->  In 1994 , the future of the field of God , especially in the past year .  /  The field goal was the right fielder  /  He was a right @-@ hand side of the right to vote
+  [FULL GREEDY] ' The album was released' ->  The album was released in the past year of the past .  /  The band released a controversial /  album was the band 's first album , The Guardian , and the band was released on DVD as a band 's
+
+Total runtime: 478.8s

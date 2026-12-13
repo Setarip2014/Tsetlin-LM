@@ -109,6 +109,51 @@ Strictly apples-to-apples on real mixed-case open-domain Wikipedia prose (`Sales
 - **Empirical Neural Scaling Crossover (`~10 MB`)**: Up through `4.0 MB`, Tsetlin leads `CleanGPT` (`2.014` vs. `2.165 BPB`). At `10.9 MB` (matched `~2.7–3.0` epochs), continuous `CleanGPT` crosses past on BPB (`1.912` vs. `1.944`, `-0.032 BPB`), while Tsetlin holds **`+4.5%` Top-1 (`32.6%` vs. `28.1%`)** and **`845×` bare-CPU decode speed (`173k` vs. `204 tok/s`)**.
 - **Wall-1 Subword Bottleneck**: `v14_semantic` improved `1.0 MB` BPB (`2.219` vs. `2.238`) and full `10.9 MB` Top-1/Top-3 (`32.9%` / `48.2%`), but at `V = 1,024` most tokens are short subword fragments (`'ent'`, `'ion'`, `'ary'`) rather than whole words, limiting unsupervised semantic clustering under a strict `4.0 MB` weight cap.
 
+## v15 Wall-1A Breakthrough: Whole-Word Factorized Concept Bottleneck Tsetlin-LM (`V = 8,192`, WT2 `10.9 MB` → WT103 `50.0 MB`)
+
+Breaks both the subword-fragmentation bottleneck and the vocabulary-scaling bottleneck in pure C99 integer logic ([`tsetlin_v15_factorized_kernel.c`](tsetlin_v15_factorized_kernel.c), [`tsetlin_lm_v15_factorized.py`](tsetlin_lm_v15_factorized.py), [`wt_bpe8192.py`](wt_bpe8192.py), controls in [`benchmark_v15_controls.py`](benchmark_v15_controls.py)) — **zero floats at inference, zero backpropagation, zero hardcoded English dictionaries**:
+
+- **Exact 2-Level Chain-Rule Concept Factorization**: $P(w \mid x) = P_{\text{concept}}(c \mid x)\,P_{\text{word}}(m \mid c, x)$ over `V = 8,192` lossless Word-Boundary BPE (`5,456` whole words; `4.04 B/tok` on WT2, `3.96 B/tok` on WT103). Top-`24` ultra-frequent tokens form singleton hot-path classes (`M_c = 1`, `~30%` corpus coverage with zero Stage-2 ops), while the remaining `8,168` words are clustered into `232` balanced syntax+semantic concept classes (`M_c <= 52`, avg `35.2` words) via 256-bit pure-integer Popcount Hamming k-medoids.
+- **`2 B/Weight` Sparse Compression (`+50%` Capacity/MB)**: Because both Stage 1 (`256` classes) and Stage 2 (`M_c <= 52` words/class) fit in a 1-byte `uint8` column index, every sparse `int8` weight costs only `2 B` (`uint8 col + int8 val`) instead of `3 B`, with genuine causal `V = 8,192` Top-6-class `O(1)` hash-table decoding (never peeking at `y_pos`).
+
+### 1. WikiText-2 (`10.9 MB`, `2.70M` BPE-8192 toks → Exact Same `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v15_wt2_8k.log`, `logs/v15_mkn_wt2_8k.log`) | Paradigm / Vocab | Exact Footprint | **Val-100KB BPB** (`nat96`) | Causal Top-1 / Top-3 | Bare CPU Decode |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| Pruned `MKN-4` (`<=4.0 MB`) | Float Kneser-Ney (`BPE-8192`) | `4.00 MB` | `2.087` | `20.4%` / `31.5%` | `533.1 µs/tok` |
+| `v14_flat` (`<=4.0 MB` int8) | Zero-Float Tsetlin (`BPE-1024`) | `4.00 MB` | `1.944` | `32.6%` / `47.7%` *(1K)* | `5.8 µs/tok` |
+| Pruned `MKN-4` (`<=8.0 MB`) | Float Kneser-Ney (`BPE-8192`) | `6.77 MB` | `1.927` | `22.2%` / `34.3%` | `466.8 µs/tok` |
+| `CleanGPT` (`1.02M` params, `7.2k` st) | AdamW Backprop / FP32 (`BPE-1024`) | `3.88 MB` | `1.912` | `28.1%` / `43.8%` *(1K)* | `4,903.0 µs/tok` |
+| **`v15` (`<=4.0 MB` int8 + Recalib)** | **Zero-Float Concept Tsetlin (`BPE-8192`)** | **`4.00 MB`** | **`1.784`** (`1.784`) | **`26.01%` / `38.99%`** | **`10.32 µs/tok` (`96,892 tok/s`)** |
+| Unpruned `MKN-4` | Float Kneser-Ney (`BPE-8192`) | `42.02 MB` | `1.772` | `25.3%` / `38.1%` | `868.4 µs/tok` |
+| **`v15` (`<=8.0 MB` int8 + Recalib)** | **Zero-Float Concept Tsetlin (`BPE-8192`)** | **`8.00 MB`** | **`1.770`** (`1.770`) | **`25.96%` / `39.34%`** | **`12.46 µs/tok` (`80,287 tok/s`)** |
+| **`v15` (Full int8)** | **Zero-Float Concept Tsetlin (`BPE-8192`)** | `40.80 MB` | **`1.761`** (`1.761`) | **`26.22%` / `39.15%`** | **`10.00 µs/tok` (`100,009 tok/s`)** |
+
+### 2. WikiText-103 (`50.0 MB` Train, 5× Scale → Exact Same `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v15_wt103_50m_*.log`, `logs/v15_tf_wt103_4mb.log`) | Training Budget (CPU) | Exact Footprint | **Val-100KB BPB** (`Cls + Wrd`) | Causal Top-1 / Top-3 | Bare CPU Decode |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `CleanGPT` (`1.02M` params, `7.2k` st) | `11.06M` toks (`18.9 min`, 2 cores) | `3.88 MB` | `1.820` | `30.6%` / `46.1%` *(1K)* | `5,328.2 µs/tok` (`188 tok/s`) |
+| **`v15` (`<=4.0 MB` int8 + Recalib)** | **`50.5M` toks (`8.0 min`, 1 core)** | **`4.00 MB`** | **`1.668`** (`1.165 + 0.502`, `nat96=1.668`) | **`28.42%` / `41.97%`** *(8K)* | **`9.74 µs/tok` (`102,655 tok/s`)** |
+| **`v15` (`<=8.0 MB` int8 + Recalib)** | `50.5M` toks (`8.0 min`, 1 core) | **`8.00 MB`** | **`1.623`** (`1.135 + 0.488`, `nat96=1.623`) | **`29.47%` / `43.43%`** *(8K)* | **`11.70 µs/tok` (`85,485 tok/s`)** |
+| **`v15` (`<=16.0 MB` int8 + Recalib)** | `50.5M` toks (`8.0 min`, 1 core) | **`16.00 MB`** | **`1.600`** (`1.118 + 0.483`) | **`29.99%` / `43.97%`** *(8K)* | **`14.07 µs/tok` (`71,069 tok/s`)** |
+| **`v15` (Full int8)** | `50.5M` toks (`8.0 min`, 1 core) | `105.23 MB` | **`1.579`** (`1.102 + 0.477`) | **`30.20%` / `44.30%`** *(8K)* | **`11.35 µs/tok` (`88,100 tok/s`)** |
+
+```text
+Sample Auto-Discovered Whole-Word Concept Classes on 50 MB WikiText-103 (Zero Supervision):
+  Class 106 (52 words): 'May', 'September', 'August', 'June', 'October', 'July', 'April', 'November'
+  Class 206 (52 words): '@.@', '@,@', '000', 'million', 'total', 'feet', 'miles', '200'
+  Class 195 (52 words): 'were', 'have', 'would', 'can', 'could', 'will', 'might', 'appear'
+  Class 190 (23 words): 'their', 'other', 'all', 'some', 'both', 'many', 'several', 'these'
+  Class 233 (52 words): 'ated', 'ted', 'ized', 'ised', 'led', 'ered', 'ged', 'ited'
+
+Sample Zero-Float Bit-Exact Generation (WT2 Full int8, 100k tok/s):
+  ' The album was released' -> The album was released in the United States on May 2 , 2003 . It was released on May 27 .
+```
+
+- **Architectural Win, Not Just Tokenizer Compression**: On identical `BPE-8192` WT2, flat `4.0 MB` `MKN-4` *degraded* to `2.087 BPB` from combinatorial explosion, whereas `4.0 MB` `v15` hit **`1.784 BPB`** (`-0.303 BPB`), and `8.0 MB` `v15` (`1.770`) beat **`42.02 MB` Unpruned `MKN-4`** (`1.772`) on BPB, Top-1, and Top-3 at `5.25×` smaller footprint and `70×` faster decode.
+- **Data Scaling to `50 MB` (`12.62M` Whole Words)**: Scaling 5× from `10.9 MB` to `50.0 MB` dropped `v15 @ 4.0 MB` another `-0.116 BPB` to **`1.668 BPB`** (`102,655 tok/s` = **`547×` faster per token / `~815×` faster per byte** than `3.88 MB` FP32 `CleanGPT`'s `1.820 BPB` at `7,200` steps), while training `50.5M` tokens in `8.0 min` on 1 CPU core (`~155k tok/s`).
+
 ## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
 
 ```text
@@ -227,7 +272,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all fourteen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all fifteen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -247,6 +292,11 @@ python3 benchmark_wt2_controls.py --mode mkn                      # WikiText-2 M
 python3 benchmark_wt2_controls.py --mode tf_full_4mb              # WikiText-2 CleanGPT FP32 Causal Transformer control (3.88 MB, 1.02M params)
 python3 tsetlin_lm_v14_semantic_scale.py --arch v12_flat --scale full      # WikiText-2 C99 zero-float Boltzmann Tsetlin (1m|4m|full)
 python3 tsetlin_lm_v14_semantic_scale.py --arch v14_semantic --scale full  # WikiText-2 C99 Hierarchical Semantic Tsetlin (1m|4m|full)
+python3 wt_bpe8192.py                                                      # Build & cache lossless Word-Boundary BPE-8192 (WT2)
+python3 tsetlin_lm_v15_factorized.py --scale wt2 --epochs 4 --budgets 4,8          # v15 Whole-Word Factorized Concept Tsetlin on WT2 (10.9 MB)
+python3 tsetlin_lm_v15_factorized.py --scale wt103_50m --epochs 4 --budgets 4,8,16 # v15 scaled 5x to WikiText-103 (50.0 MB, 12.62M tokens)
+python3 benchmark_v15_controls.py --mode mkn_wt2_8k                                # Matched BPE-8192 MKN-4 control on WT2
+python3 benchmark_v15_controls.py --mode tf_wt103_4mb --steps 7200                 # Matched 3.88 MB CleanGPT control on 50 MB WT103
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

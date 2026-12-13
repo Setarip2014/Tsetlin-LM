@@ -1,0 +1,39 @@
+======================================================================================================
+TSETLIN-LM v15 [WHOLE-WORD FACTORIZED CONCEPT BOTTLENECK] | BPE-8192 | WikiText-2 10.9 MB
+Train: 2,698,410 toks (10,892,990 B, 4.04 B/tok) | Val-100KB: 25,443 toks (100,000 B)
+======================================================================================================
+  Concept Tree built in 4.2s | Singletons(24) cover 30.2% of corpus | Multi-classes(232): min=1, avg=35.2, max=52 | Parity=["' ='", '\' "\''] | Rare words=7,211
+  Sample Auto-Discovered Whole-Word Semantic Concept Classes (Zero Supervision):
+    Class 170 (52 words): 'man', 'War', 'ide', 'ore', 'land', 'ton', 'ley'
+    Class 218 (52 words): 'his', 'their', 'its', 'her', 'this', 'another', 'Sav', 'fer'
+    Class  59 (52 words): 'United', 'May', 'August', 'September', 'June', 'October', 'July', 'April'
+    Class  91 (52 words): 'ation', 'ate', 'ion', 'age', 'ity', 'ment', 'ance', 'ure'
+    Class 234 (52 words): 'also', 'now', 'based', 'often', 'similar', 'written', 'located'
+    Class 139 (52 words): 'ive', 'able', 'ally', 'way', 'ely', 'away', 'ied', 'ful'
+    Class 206 (52 words): 'such', 'number', 'same', 'large', 'red', 'major', 'ular', 'Although'
+    Class 154 (52 words): 'been', 'being', 'make', 'become', 'too', 'able', 'find', 'react'
+  Prep done in 14.5s | Stage-1: 215,555 clauses (avg 9.7/tok) | Stage-2: 524,103 specialist clauses (26,494,286 ragged cells, avg width 50.6, avg 5.8/multi-tok) | Fixed overhead: 149.5 KB
+  Epoch 1/4 (step=10/12, l1=2) | BPB: 1.926 (nat96=1.959, tau=128/112) [Cls=1.331 + Wrd=0.595] | Causal T1: 23.14% T3: 34.63% (ClsT1=25.3%) |  9.68 us/tok (103,342 tok/s) | Full=26.67MB | 17.0s
+    w_echo_cls=[300, 277, 100, 147, 5] | w_echo_wrd=[470, 384, 223, 224, 209]
+  Epoch 2/4 (step=5/6, l1=1) | BPB: 1.832 (nat96=1.841, tau=112/96) [Cls=1.282 + Wrd=0.551] | Causal T1: 24.44% T3: 37.28% (ClsT1=26.7%) |  9.38 us/tok (106,564 tok/s) | Full=35.20MB | 16.3s
+    w_echo_cls=[190, 211, 136, 107, 14] | w_echo_wrd=[402, 366, 210, 224, 212]
+  Epoch 3/4 (step=2/3, l1=0) | BPB: 1.771 (nat96=1.771, tau=96/96) [Cls=1.238 + Wrd=0.533] | Causal T1: 26.20% T3: 39.01% (ClsT1=28.6%) |  9.31 us/tok (107,443 tok/s) | Full=40.65MB | 16.5s
+    w_echo_cls=[221, 186, 111, 96, 44] | w_echo_wrd=[406, 353, 227, 221, 224]
+  Epoch 4/4 (step=1/1, l1=0) | BPB: 1.761 (nat96=1.761, tau=96/96) [Cls=1.232 + Wrd=0.529] | Causal T1: 26.22% T3: 39.15% (ClsT1=28.6%) | 10.00 us/tok (100,009 tok/s) | Full=40.80MB | 16.8s
+    w_echo_cls=[227, 204, 98, 101, 39] | w_echo_wrd=[381, 334, 212, 223, 215]
+  Pruned 4.0 MB ( 4096.0 KB exact | C1=152,145/621,402w, C2=272,051/497,416w, St=41,722w):
+    Pre-Recalib  | BPB: 1.808 (nat96=1.808, tau=96/96) [Cls=1.261 + Wrd=0.547] | T1: 25.30% T3: 38.02% | 11.12 us/tok
+    Post-Recalib | BPB: 1.784 (nat96=1.784, tau=96/96) [Cls=1.250 + Wrd=0.534] | T1: 26.01% T3: 38.99% (ClsT1=28.5%) | 10.32 us/tok (96,892 tok/s) | 29.6s
+  Pruned 8.0 MB ( 8192.0 KB exact | C1=205,366/1,773,031w, C2=367,108/1,076,717w, St=107,002w):
+    Pre-Recalib  | BPB: 1.780 (nat96=1.780, tau=96/96) [Cls=1.243 + Wrd=0.536] | T1: 25.88% T3: 39.06% | 12.77 us/tok
+    Post-Recalib | BPB: 1.770 (nat96=1.770, tau=96/96) [Cls=1.241 + Wrd=0.529] | T1: 25.96% T3: 39.34% (ClsT1=28.3%) | 12.46 us/tok (80,287 tok/s) | 38.6s
+
+--- Zero-Float Bit-Exact Wikipedia Prose Generation (Full int8 vs 4.0 MB int8) ---
+  [FULL GREEDY] ' = Battle of' ->  = Battle of M @-@ 114 =  /  The Battle of the past , the female has been a member of the genus . The first , the largest city in the past . The largest of the largest
+  [4MB  INT-K4] ' = Battle of' ->  = Battle of Yp =  /  The Sport =  /  " The Witches " , the song received the ball to the south of the Battle of Ralph Flying ) . The
+  [FULL GREEDY] ' In 1994 , the' ->  In 1994 , the United Kingdom on January 20 , 2008 , the Third Division , the company was used for the first time in his career . He was the only ship in the United States on January 1 , 2008
+  [4MB  INT-K4] ' In 1994 , the' ->  In 1994 , the song received a " The Black is the most memories of " in the song , and the recording studio . In the past , the series , and he was forced to punt the ball
+  [FULL GREEDY] ' The album was released' ->  The album was released in the United States on May 2 , 2003 . It was released on May 27 . She was the only player to score in the final . It is the only album of the United Kingdom .
+  [4MB  INT-K4] ' The album was released' ->  The album was released on 4 September   16 /   /  though the most = Dog =  /  The Sport (   13 and the other two were the three @-@ year @-@
+
+Total runtime: 153.6s
