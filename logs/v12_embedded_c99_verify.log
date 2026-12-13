@@ -1,0 +1,61 @@
+make: Entering directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+cc -O3 -std=c99 -Wall -Wextra -Werror -pedantic -mno-sse -mno-sse2 -mno-mmx -msoft-float -c tsetlin_v12_sram.c -o /tmp/tsetlin_v12_nofp.o
+--- Symbol & Instruction Audit (/tmp/tsetlin_v12_nofp.o) ---
+   text	   data	    bss	    dec	    hex	filename
+  10457	      0	      0	  10457	   28d9	/tmp/tsetlin_v12_nofp.o
+PASS: ZERO malloc/free and ZERO floating-point instructions!
+make: Leaving directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+make: Entering directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+./tsetlin_v12_cli --verify /tmp/v12_val12k_golden.bin
+==================================================================================
+TSETLIN-LM v12 STANDALONE C99 BIT-EXACT VERIFICATION (Val-12KB = 4036 toks)
+==================================================================================
+  Static Model Size : 255148 bytes (249.17 KB) | Active Clauses: 8879 | NNZ W: 62401 + W_st: 1913
+  Runtime Context   : 924 bytes persistent + 2,048 B stack scratch = 2972 B total SRAM
+  BPE-512 Parity    : 0 / 4042 mismatches (PASS - 100.000% BIT-EXACT)
+  Logit Parity      : 0 / 2066432 mismatches | max_abs_diff=0 (PASS - 100.000% BIT-EXACT)
+  Val-12KB Accuracy : Top-1 = 41.2% (1664/4036) | Top-3 = 58.5% (2361/4036)
+  Streaming Eval    : 4.12 us/tok (242501 tok/s) incl. 16B state + 5-ch echo
+make: Leaving directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+make: Entering directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+./tsetlin_v12_cli --bench
+==================================================================================
+TSETLIN-LM v12 STANDALONE C99 PURE-INTEGER DECODE BENCHMARK (Zero Floats / Zero Heap)
+==================================================================================
+  Model Footprint   : 255148 bytes (249.17 KB) | Persistent RAM: 924 B | Stack: 2,048 B
+  Measured (4000 tok) : 2.10 us/tok | 477244 tok/s | 1294.9 KB/s (avg 2.78 B/tok)
+make: Leaving directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+make: Entering directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'
+./tsetlin_v12_cli --demo
+==================================================================================
+TSETLIN-LM v12 STANDALONE C99 ZERO-FLOAT STORY GENERATION (251 KB Compact)
+==================================================================================
+
+Prompt 'once upon a time,'
+  [C99 GREEDY] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, red them. she saw a butterfly. she wanted to play with her toys. one day, her mom said, "yes, but it's just
+  [C99 INT-K4] -> once upon a time, there was a little girl named lily. she loved to play with her toys. one day, she went outside to play. she went to the park with her friends. one day, timmy's mom asked him to play with their toys.
+
+
+
+Prompt 'once upon a time, there was a little boy named max.'
+  [C99 GREEDY] -> once upon a time, there was a little boy named max. max loved to play with his toys. he was very happy and he was very sad and missing. he was so happy and he always remembered the candy.
+
+
+  [C99 INT-K4] -> once upon a time, there was a little boy named max. max was a very nice. he was very excited. he didn't want to play with. he was scared. he wanted to play with his ball. he found a big, scary and he was so happy! he didn't like it. 
+
+
+
+Prompt 'once upon a time, there was a little girl named lily.'
+  [C99 GREEDY] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, she saw a big, red them. she saw a butterfly. she wanted to play with her toys. one day, her mom said, "yes, but it's just a big," her mommy said,
+  [C99 INT-K4] -> once upon a time, there was a little girl named lily. she loved to play outside in the park. one day, her mommy told her that she didn't like to play with her toys and go to bed them. she didn't have a bookced. 
+
+
+
+Prompt 'once upon a time, there was a little dragon named zorb.'
+  [C99 GREEDY] -> once upon a time, there was a little dragon named zorb. he was so happy! he was able to help him. he was very happy and thanked the big tree. he felt sad and angry. he felt happy and he was very excited.
+
+
+  [C99 INT-K4] -> once upon a time, there was a little dragon named zorb. he was so happy! he was able to help him. he was very excited and he knew that he could not find it. "it's a big," his mom said. "do you."
+
+
+make: Leaving directory '/home/antigravity/Setarip2014/Tsetlin-LM/embedded_c99'

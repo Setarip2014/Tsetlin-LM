@@ -235,6 +235,15 @@ Sample Autonomous v17 Zero-Float 2-Hop <thought> Traces (100% Unseen OOD Entitie
 
 - *Neural Control Note & Open Frontier*: Dedicated diagnostics (Xavier + LM/8× answer weighting, `4,000`-passage scaling, a `RoPE-GPT` relative-position control, and `v13`'s unmodified `TinyTransformerLM`) confirmed no training-loop bugs—at `700–900` multi-template active/passive variable-distance passages, ~250k Transformers sit on the induction-head saddle (needing far more data/steps to grok `Val-Seen`, and still scoring `0.0%` on untrained OOD token embeddings), highlighting `v17`'s sample efficiency and zero-shot OOD role transfer. The next open reasoning frontier (`v18`) is cross-sentence anaphora/coreference (`"Mira arrived at dawn. She carries the jade mask."`) with zero repeated surface entity names.
 
+## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
+
+Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
+
+- **Exact Static Footprint**: **`255,148 B` (`249.17 KB`)** total static `const` model (`182.82 KB` aligned parallel sparse `W` + `52.89 KB` 256-bucket radix/key/row index + `5.69 KB` BPE-512 encoder/decoder + `5.64 KB` sparse `W_state` + `2.13 KB` POS/latches/bias) + **`10.21 KB`** `.text` code (`0 B` `.data`/`.bss`).
+- **Mutable Runtime RAM**: **`2,972 B` (`2.90 KB`)** total (`924 B` persistent context incl. `16 B` unsupervised discourse latches & `128`-token ring buffer + `2,048 B` stack scratch).
+- **Hard Audits**: **`0 / 4,042`** BPE-512 mismatches (`100.000%` bit-exact), **`0 / 2,066,432`** `Val-12KB` `int32` logit mismatches (`max_abs_diff = 0`), **`0`** floating-point instructions and **`0`** heap symbols (`-mno-sse -mno-sse2 -mno-mmx -msoft-float`), clean under `gcc -std=c99 -Werror`, `clang -std=c99 -Werror`, and `g++ -std=c++17 -Werror`.
+- **Bare-CPU Decode**: **`2.10 µs/tok` (`477,244 tok/s` / `1,294.9 KB/s`)** on 1 core (`122×` faster than Python `v12`, `1,498×–2,532×` faster than matched FP32/Ternary Gated-DeltaNet). See [`embedded_c99/README.md`](embedded_c99/README.md) and [`embedded_c99/esp32s3_benchmark/`](embedded_c99/esp32s3_benchmark/) for 1-command PlatformIO / Arduino IDE ESP32-S3 flashing.
+
 ## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
 
 ```text
