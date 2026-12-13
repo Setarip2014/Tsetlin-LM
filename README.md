@@ -233,7 +233,52 @@ Sample Autonomous v17 Zero-Float 2-Hop <thought> Traces (100% Unseen OOD Entitie
     -> <thought> jade scroll -> zera </thought> zera   [True: jade scroll -> zera]
 ```
 
-- *Neural Control Note & Open Frontier*: Dedicated diagnostics (Xavier + LM/8× answer weighting, `4,000`-passage scaling, a `RoPE-GPT` relative-position control, and `v13`'s unmodified `TinyTransformerLM`) confirmed no training-loop bugs—at `700–900` multi-template active/passive variable-distance passages, ~250k Transformers sit on the induction-head saddle (needing far more data/steps to grok `Val-Seen`, and still scoring `0.0%` on untrained OOD token embeddings), highlighting `v17`'s sample efficiency and zero-shot OOD role transfer. The next open reasoning frontier (`v18`) is cross-sentence anaphora/coreference (`"Mira arrived at dawn. She carries the jade mask."`) with zero repeated surface entity names.
+- *Neural Control Note*: Dedicated diagnostics (Xavier + LM/8× answer weighting, `4,000`-passage scaling, a `RoPE-GPT` relative-position control, and `v13`'s unmodified `TinyTransformerLM`) confirmed no training-loop bugs—at `700–900` multi-template active/passive variable-distance passages, ~250k Transformers sit on the induction-head saddle (needing far more data/steps to grok `Val-Seen`, and still scoring `0.0%` on untrained OOD token embeddings), highlighting `v17`'s sample efficiency and zero-shot OOD role transfer.
+
+## v18 Unsupervised Latch-CAM Coreference & Double-Anaphora Reasoning (`v18_anaphora_coref_reasoning.py`)
+
+Solves `v17`'s open cross-sentence anaphora frontier (**zero surface entity overlap** between the query entity and target fact sentence across intervening cross-gender / cross-animacy distractor sentences) by wiring `v12`-style unsupervised backward-PMI latches into a causal **Latch-Indexed Entity-Slot CAM (`64 B` SRAM)** ahead of `v17`'s `POPCNT` Span-Attention + 120-bit Dynamic Role-CAM + `<thought>` (**zero floats at inference, zero backpropagation, zero hardcoded English pronoun/gender/animacy lists**), saved verbatim in [`logs/v18_anaphora_coref.log`](logs/v18_anaphora_coref.log):
+
+- **100% Unsupervised Pronoun & Latch Discovery (`LatchCorefSpanAttentionCAM`)**: Auto-isolates anaphors (`she, he, her, him, it`) via passage-initial absence (`S_0` rate `~0%`), standalone boundary-slot distribution (`>=85%`), and 64-bit `POPCNT` syntactic Dice overlap with high-IDF `S_0` entities. Merges case variants (`{she, her}`, `{he, him}`, `{it}`) using an exact pure-integer **2×2 Pearson Chi-Square + Zero-Contradiction Test** (preventing distinct pronoun classes from merging even across shared genre words), then selects strictly contrastive Chi-Square-weighted antecedent triggers (`0` false triggers across all latches).
+- **Causal Latch-CAM (`64 B` SRAM)**: Streams completed sentences chronologically, resolving each anaphor from its active latch slot *before* updating slots with newly triggered subject entities — preserving older entities cleanly across intervening cross-gender and object distractor sentences while transferring 100% zero-shot to unseen OOD people, items, doors, places, and times.
+
+```text
+Auto-Discovered Unsupervised Coreference Latches on Probe B (ZERO Hardcoded Word Lists):
+  auto-anaphors=['she', 'he', 'her', 'him', 'it']
+    COREF_LATCH[0] anaphors=['she', 'her'] | triggers=['woman', 'girl', 'lady', 'sister', 'queen', 'kate', 'maiden'] (0 noise)
+    COREF_LATCH[1] anaphors=['he', 'him']  | triggers=['man', 'boy', 'lord', 'king', 'brother', 'knight', 'frank', 'paul', 'dave'] (0 noise)
+    COREF_LATCH[2] anaphors=['it']         | triggers=['inside', 'an', 'ancient', 'rare', 'was', 'carved', 'crafted', 'shaped', 'forged', 'talisman', ...] (0 noise)
+```
+
+### Probe A — 1-Hop Cross-Sentence Anaphora QA (Zero Surface Overlap + Intervening Cross-Gender Distractors)
+*(Antecedent→pronoun gap `2.0` sents in `Val-OOD`, extrapolated to `3.0` sents + 20-token clauses in `Val-OOD-Long`; `200` eval items per split.)*
+
+| Model (`logs/v18_anaphora_coref.log`) | Paradigm / Coreference | Val-Seen (`200`) | **Val-OOD (`200`)** | **Val-OOD-Long (`200`)** | Latency / Train Time |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `v13` Fixed-Offset CAM-WM (`[-4..+4]`) | Zero Floats / Fixed Offsets | `11.0%` | `0.0%` | `0.0%` | `11.6s` |
+| `v17` POPCNT-Attn (**NO Coref Latch-CAM**) | Zero Floats / No Coref | `11.0%` | `0.0%` | `0.0%` | `15.8s` |
+| `v18`-Ablation (**Naive Prev-Sent**, NO Latches) | Zero Floats / Recency Only | `18.5%` | `5.0%` | `0.0%` | `16.7s` |
+| FP32 CleanGPT (`280k`, 550 st) | AdamW Backprop / SDPA | `2.5%` | `0.0%` | `0.0%` | `112.5s` |
+| **`v18` Unified Unsup-Latch-CAM + POPCNT** | **Zero Backprop / Zero Floats** | **`100.0%`** | **`100.0%`** | **`100.0%`** | **`971 µs/tok`** (`17.4s`) |
+
+### Probe B & C — 2-Hop Double-Anaphora Multi-Sentence QA (`"it"` + `"she/he/her/him"` + `<thought>`)
+*(100% hard interleaved double-anaphora on every eval split: Hop 1 crosses object `"it"` across intervening person intros [`2.6–3.5` sent gap], Hop 2 crosses gender `"she/he/her/him"` across intervening distractors [`3.4–4.5` sent gap + 20-token clauses on `Val-OOD-Long`].)*
+
+| Model (`logs/v18_anaphora_coref.log`) | Paradigm / Footprint | Val-Seen (`200`) | **Val-OOD (`200`)** | **Val-OOD-Long (`200`)** | `<thought>` Loops |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `v17` POPCNT-Attn (**NO Coref Latch-CAM**) | Zero Floats / No Coref | `12.5%` | `0.5%` | `1.5%` | — |
+| `v18`-Ablation (**Naive Prev-Sent**, NO Latches) | Zero Floats / Recency Only | `8.5%` | `0.0%` | `0.0%` | — |
+| FP32 CleanGPT (`280k`, 550 st, `<thought>`) | AdamW Backprop + `<thought>` | `17.5%` | `0.0%` | `0.0%` | — |
+| `v18` Unified Direct (**No `<thought>`**) | Depth-Wall control | — | `0.0%` | — | — |
+| **`v18` Unified Unsup-Latch-CAM + `<thought>`** | **Zero Floats / `131.0 KB` (`64 B` Latch-CAM)** (`846 µs/tok`) | **`100.0%`** *(H1 `100%`)* | **`100.0%`** *(H1 `100%`)* | **`100.0%`** *(H1 `100%`)* | **`0 / 600`** |
+
+```text
+Sample Autonomous v18 Zero-Float 2-Hop DOUBLE-ANAPHORA Trace (Val-OOD-Long, 100% Unseen Entities):
+  [Val-OOD-Long #1] ... vey , the king from the salt marsh after crossing the broken arch at daybreak , rested before midnight . the onyx horn , an ancient charm from the western cliff after crossing the broken arch before midnight , was crafted since spring . zera , the sister ... . elara , the girl ... . the onyx horn , found near the broken arch before midnight after crossing the silver quay by twilight , was entrusted to him . it , found near the silver quay at daybreak after crossing the frozen pier before midnight , unlocks the basalt gate . she ... keeps the rust flute . who can open the basalt gate ?
+    -> <thought> onyx horn -> vey </thought> vey   [True: onyx horn -> vey]
+```
+
+- *Honest Scope & Next Frontier (`v19`)*: Training includes natural single-type passages (`60%` single-type / `40%` hard interleaved on train; `100%` hard interleaved on all eval splits) so unsupervised backward PMI has genuine marginal contrast matching natural prose. Two open frontiers remain for `v19`: (1) **same-latch Winograd ambiguity** (two active same-gender entities disambiguated only by verb-selectional/causal semantics rather than discourse recency), and (2) porting unsupervised Latch-CAM coreference directly onto open-domain `TinyStories` / Wikipedia prose.
 
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
@@ -362,7 +407,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all seventeen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all eighteen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -390,6 +435,7 @@ python3 benchmark_v15_controls.py --mode tf_wt103_4mb --steps 7200              
 python3 tsetlin_lm_v16_attention.py --scale wt2 --epochs 4 --budgets 4,8           # v16 4-Head Bitwise POPCNT Attention on WT2 + retrieval probe
 python3 tsetlin_lm_v16_attention.py --scale wt103_50m --epochs 4 --budgets 4,8,16  # v16 4-Head Bitwise POPCNT Attention on 50 MB WT103
 python3 v17_unified_qa_reasoning.py                                                # v17 Unified POPCNT Span-Attn + Dynamic Role-CAM + <thought> QA suite
+python3 v18_anaphora_coref_reasoning.py                                            # v18 Unsupervised Latch-CAM Coreference + Double-Anaphora 2-Hop QA suite
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
