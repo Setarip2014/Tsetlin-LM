@@ -1,0 +1,15 @@
+==================================================================================================================
+v20 UNIFIED MULTI-HOT + ERROR-SPLIT + 4-HEAD POPCNT ATTENTION ENGINE — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: budgets
+==================================================================================================================
+  Loaded cached v19 prep <- /tmp/v19_wt103_prep.npz in 25.3s | Stage1=427,897 | Stage2=1,045,878
+  Loaded frozen v19 Pass-1+2 weights <- /tmp/v19_wt103_pass1.npz, /tmp/v19_wt103_pass2.npz
+  Exact Static Overhead: 599.5 KB (v19=213.5 KB + v20 POPCNT=386.0 KB)
+  Loaded cached v20 POPCNT attention <- /tmp/v20_wt103_attn.npz in 0.0s
+  Loaded Pass-3 checkpoint <- /tmp/v20_wt103_pass3.npz
+
+--- [BUDGETS] Unified v20 Global Pruning + 2-Half Annealed Joint Sparse Recalib ([16.0] MB, overhead=599.5 KB) ---
+  Global prune pool prepared in 17.0s (top 8,300,556 weights)
+  [<= 16.0 MB int8 + Recalib (303.0s)] Exact=16.00 MB | Val-100KB BPB: 1.547 (nat96=1.558 | Cls=1.097 + Wrd=0.450) | Causal T1=31.55% T3=45.64% | LIVE=53.34 us/tok (18,748 tok/s) | Probe=7.480b | MH+Split+ACls=19.4% (mh1=99,213, p2c=222,297, mh2=732,761, p2w=20,727, acls=9,506)
+
+Total v20 wall time (budgets): 378.5s

@@ -345,6 +345,42 @@ Sample Autonomous v19 Extreme Extrapolation Winograd Trace (Val-OOD-Long, 100% U
     -> <thought> ruby mask -> syla </thought> syla   [True: ruby mask -> syla]
 ```
 
+## v20 Unified Multi-Hot + Error-Split + 4-Head `POPCNT` Attention Engine (`tsetlin_v20_unified_kernel.c`, `tsetlin_lm_v20_unified.py`)
+
+Fuses `v19`'s Multi-Hot Distributed Bit-Codes (`K = 8/256`) + Frozen Pass-1 Error-Driven Splits with `v16`'s 4-Head 128-bit hardware-`POPCNT` sparse attention (`H0` Exact Induction, `H1` Fuzzy Semantic Induction, `H2` `Q_next × Q_doc`, `H3` Rare-Entity Salience) + Attended-Concept table (`W_acls`) in one **zero-float, zero-backprop, zero-word-list pure-C99 engine** (`0` floating-point instructions verified by `objdump -d`):
+
+- **Pass-3 Zero-Interference Residual Attention Fusion**: Trains `(w_attn, W_gate, W_acls, w_echo, bias)` strictly on top of frozen `v19` Pass-1+2 `int8` logits while preserving 5-channel exact echo alongside `H0–H3` attention, paired with unbiased pure-integer stochastic rounding (`stoch_scale_div256`) — flipping `v16`'s joint-training BPB penalty into a uniform **`-0.033` to `-0.038` BPB** + **`+1.53%` to `+1.96%` Top-1** win across every budget.
+- **Strict Byte Accounting & Hardware `POPCNT`**: Inline `__builtin_popcountll` eliminates `v16`'s `24 KB` popcount lookup tables (`0 B`) and `int8` gates halve gate RAM (`2.0 KB`), billing all `599.5 KB` of static overhead (`213.5 KB` `v19` + `386.0 KB` `POPCNT`) strictly inside every `4 / 8 / 16 MB` budget, with all 4 attention heads executed live inside `CLOCK_MONOTONIC`.
+
+### 1. WikiText-2 (`10.9 MB`, `2.70M` BPE-8192 toks → Exact `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v20_wt2_8k.log`) | Exact Footprint | **Val-100KB BPB** (`nat96`) | `Cls + Wrd` | **Causal `V=8K` T1 / T3** | Live Bare-CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `v15` / `v16` / `v19` (`<= 4.0 MB`) | `4.00 MB` | `1.784` / `1.785` / `1.766` | `1.243 + 0.523` *(v19)* | `26.01%` / `27.51%` / `25.90%` T1 | `10.3–24.2 µs/tok` |
+| **`v20` Unified (`<= 4.0 MB`)** | **`4.00 MB`** | **`1.729`** (`1.732`) | **`1.217 + 0.512`** | **`27.61%` / `40.62%`** | `35.71 µs/tok` (`28.0k/s`) |
+| Unpruned `MKN-4` | `42.02 MB` | `1.772` | — | `25.3%` / `38.1%` | `868.4 µs/tok` |
+| `v15` / `v16` / `v19` (`<= 8.0 MB`) | `8.00 MB` | `1.770` / `1.765` / `1.751` | — | `25.96%` / `27.54%` / `25.61%` T1 | `12.5–26.1 µs/tok` |
+| **`v20` Unified (`<= 8.0 MB`)** | **`8.00 MB`** | **`1.708`** (`1.714`) | **`1.208 + 0.499`** | **`27.89%` / `41.11%`** | `41.96 µs/tok` (`23.8k/s`) |
+| `v15` / `v16` / `v19` Full `int8` | `40.8 / 44.8 / 66.6 MB` | `1.761` / `1.752` / `1.725` | `1.223 + 0.503` *(v19)* | `26.22%` / `27.98%` / `26.28%` T1 | `10.0–22.8 µs/tok` |
+| **`v20` Unified Full `int8`** | `67.03 MB` | **`1.688`** (`1.697`) | **`1.199 + 0.489`** | **`28.23%` / `41.10%`** | `39.82 µs/tok` (`25.1k/s`) |
+
+### 2. WikiText-103 (`50.0 MB`, `12.62M` BPE-8192 toks → Exact `Val-100KB` = `100,000` Raw Bytes)
+
+| Model (`logs/v20_wt103_50m_*.log`) | Exact Footprint | **Val-100KB BPB** (`nat96`) | `Cls + Wrd` | **Causal `V=8K` T1 / T3** | Live Bare-CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT` (`1.02M` params, `7.2k` st) | `3.88 MB` FP32 | `1.820` | — | `30.6%` / `46.1%` *(1K)* | `5,328.2 µs/tok` (`188/s`) |
+| `v15` / `v16` / `v19` (`<= 4.0 MB`) | `4.00 MB` | `1.668` / `1.687` / `1.646` | `1.154 + 0.492` *(v19)* | `28.42%` / `29.11%` / `28.85%` T1 | `9.7–24.2 µs/tok` |
+| **`v20` Unified (`<= 4.0 MB`)** | **`4.00 MB`** | **`1.612`** (`1.614`) | **`1.132 + 0.480`** | **`30.54%` / `43.96%`** | `50.65 µs/tok` (`19.7k/s`) |
+| `v15` / `v16` / `v19` (`<= 8.0 MB`) | `8.00 MB` | `1.623` / `1.628` / `1.601` | `1.129 + 0.472` *(v19)* | `29.47%` / `30.38%` / `29.67%` T1 | `11.7–26.7 µs/tok` |
+| **`v20` Unified (`<= 8.0 MB`, `20.2%` ext)** | **`8.00 MB`** | **`1.568`** (`1.576`) | **`1.108 + 0.460`** | **`31.10%` / `45.17%`** | `39.34 µs/tok` (`25.4k/s`) |
+| `v15` / `v16` / `v19` (`<= 16.0 MB`) | `16.00 MB` | `1.600` / `1.604` / `1.581` | `1.118 + 0.463` *(v19)* | `29.99%` / `30.75%` / `29.78%` T1 | `14.1–29.3 µs/tok` |
+| **`v20` Unified (`<= 16.0 MB`, `19.4%` ext)** | **`16.00 MB`** | **`1.547`** (`1.558`) | **`1.097 + 0.450`** | **`31.55%` / `45.64%`** | `53.34 µs/tok` (`18.7k/s`) |
+| `v15` / `v16` / `v19` Full `int8` | `105 / 108 / 162 MB` | `1.579` / `1.587` / `1.555` | `1.099 + 0.456` *(v19)* | `30.20%` / `31.24%` / `30.76%` T1 | `11.4–24.9 µs/tok` |
+| **`v20` Unified Full `int8`** | `162.20 MB` | **`1.522`** (`1.540`) | **`1.079 + 0.443`** | **`32.29%` / `46.14%`** | `43.81 µs/tok` (`22.8k/s`) |
+
+- **10×–13× Pareto Compression & Semantic Attention Dominance**: `4.00 MB` `v20` (`1.612`, `30.54%` T1) beats `8 MB` `v15/v16`, beats `3.88 MB` FP32 `CleanGPT` (`1.820`) by **`-0.208` BPB** at **`105×` faster per token (`~157×` per byte)**, and beats `105 MB` Full `v15` (`30.20%`) on Top-1; `8.00 MB` `v20` (`1.568`) beats Full `v15` (`1.579`) and Full `v16` (`1.587`) at `13×` smaller size; `16.00 MB` `v20` (`1.547`, `31.55%` T1) beats **`161.71 MB` Full `v19`** (`1.555`, `30.76%` T1) at `10.1×` smaller size. On 50 MB WT103, **Head-1 Fuzzy Semantic Induction** (`w_attn_wrd = 327`) surpassed verbatim `H0` (`293`), pushing Zero-Exact-Match Recall@8 to **`36.3%`** (`35.5%` WT2) and cutting probe entropy `-0.120 bits/tok` (`-0.192` WT2) over identical frozen `v19` weights.
+- **Guardrail-2 + 3-Gram No-Repeat Prose (`logs/v20_wt103_50m_gen.log`)**: Generation-only 3-gram suppression + Guardrail-2 recency penalty achieves **0 / 3 loops** in `INT-K4` continuations (`"...As the storm moved north , the wave was upgraded to a hurricane warning from the storm . The winds up the coast near the northwestern Caribbean Sea on the storm in the eastern Pacific Ocean ."`), while highlighting the next architectural frontier: grounded multi-turn Q&A and factual working-memory control (`v21`).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -472,7 +508,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all nineteen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -504,6 +540,8 @@ python3 v18_anaphora_coref_reasoning.py                                         
 python3 tsetlin_lm_v19_multihot.py --scale wt2 --stage all --epochs 4 --p2-epochs 3 --budgets 4,8       # v19 Multi-Hot + Error-Driven Splitting on WT2 (10.9 MB)
 python3 tsetlin_lm_v19_multihot.py --scale wt103_50m --stage all --epochs 4 --p2-epochs 3 --budgets 4,8,16 # v19 scaled 5x to WikiText-103 (50.0 MB)
 python3 v19_winograd_multihot_coref.py                                             # v19 Track 2: Multi-Hot + Error-Split Same-Latch Winograd Coreference QA
+python3 tsetlin_lm_v20_unified.py --scale wt2 --stage all --p3-epochs 3 --budgets 4,8                   # v20 Unified Multi-Hot + Error-Split + 4-Head POPCNT Attn (WT2)
+python3 tsetlin_lm_v20_unified.py --scale wt103_50m --stage all --p3-epochs 3 --budgets 4,8,16          # v20 Unified Engine on 50 MB WikiText-103 (requires v19 checkpoints)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

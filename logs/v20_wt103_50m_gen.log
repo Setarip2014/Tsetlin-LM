@@ -1,0 +1,22 @@
+==================================================================================================================
+v20 UNIFIED MULTI-HOT + ERROR-SPLIT + 4-HEAD POPCNT ATTENTION ENGINE — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: gen
+==================================================================================================================
+  Loaded cached v19 prep <- /tmp/v19_wt103_prep.npz in 90.9s | Stage1=427,897 | Stage2=1,045,878
+  Loaded frozen v19 Pass-1+2 weights <- /tmp/v19_wt103_pass1.npz, /tmp/v19_wt103_pass2.npz
+  Exact Static Overhead: 599.5 KB (v19=213.5 KB + v20 POPCNT=386.0 KB)
+  Loaded cached v20 POPCNT attention <- /tmp/v20_wt103_attn.npz in 0.0s
+  Loaded Pass-3 checkpoint <- /tmp/v20_wt103_pass3.npz
+
+--- Zero-Float Bit-Exact v20 Unified Prose Generation (Full int8, Guardrail-2 Recency Penalty) ---
+  Prompt #1 Live AttnMap: H0(Ind)=['Grand':99%] | H1(FuzzyInd)=['High':99%] | H2(Qnext*Qdoc)=['Fleet':29%, 'agement':14%, 'battle':12%] | H3(Rare)=['Fleet':26%, 'agement':13%, '1916':12%]
+    [FULL GREEDY]  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British Grand Fleet in May 1916 . During the engagement , the British Grand Fleet in May 1916 . During the engagement , the British Grand Fleet in May 1916 . During the engagement
+    [FULL INT-K4]  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British High Sevaua and German invasion of the Soviet forces in the British Phonographic Industry ( BS ) , which was the forces in German @-@ occupied territory of the British
+  Prompt #2 Live AttnMap: H2(Qnext*Qdoc)=['reached':29%, 'moved':14%, 'near':10%] | H3(Rare)=['reached':21%, 'storm':15%, 'peak':12%]
+    [FULL GREEDY]  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north , the storm moved ashore near the coast . As the storm moved ashore near the coast . As the storm moved ashore near the coast . As the storm moved ashore near
+    [FULL INT-K4]  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north , the wave was upgraded to a hurricane warning from the storm . The winds up the coast near the northwestern Caribbean Sea on the storm in the eastern Pacific Ocean . The wave
+  Prompt #3 Live AttnMap: H2(Qnext*Qdoc)=['released':99%] | H3(Rare)=['released':57%, 'album':42%]
+    [FULL GREEDY]  The album was released in the United Kingdom on the album , " A Girl " , " A Girl " , " A Girl " , " A Girl " , " A Girl " , " A Girl
+    [FULL INT-K4]  The album was released on December 19 , 2012 in North America , and the album was announced by Tijori , the country was the album 's first single , " Ten years after its release
+
+Total v20 wall time (gen): 110.0s

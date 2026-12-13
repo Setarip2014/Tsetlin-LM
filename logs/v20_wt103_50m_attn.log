@@ -1,0 +1,12 @@
+==================================================================================================================
+v20 UNIFIED MULTI-HOT + ERROR-SPLIT + 4-HEAD POPCNT ATTENTION ENGINE — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: attn_prep
+==================================================================================================================
+  Loaded cached v19 prep <- /tmp/v19_wt103_prep.npz in 26.2s | Stage1=427,897 | Stage2=1,045,878
+  Loaded frozen v19 Pass-1+2 weights <- /tmp/v19_wt103_pass1.npz, /tmp/v19_wt103_pass2.npz
+  Exact Static Overhead: 599.5 KB (v19=213.5 KB + v20 POPCNT=386.0 KB)
+  v20 128-bit POPCNT Signatures built in 6.9s (384.0 KB total, 0 B popcount tables)
+  Extracted 4-Head POPCNT Attention (train: 12,620,111 toks) in 201.5s (62,631 tok/s)
+  Extracted 4-Head POPCNT Attention (val: 25,443 toks) in 0.4s (65,911 tok/s)
+  [Zero-Exact-Match Retrieval Probe] n=3,455 recurring non-bigram toks | H1(FuzzyInd)=4.5% | H2(Qnext*Qdoc)=30.5% | H3(RareEnt)=12.7% | Union(H1-3)=36.3%
+  Cached v20 POPCNT attention -> /tmp/v20_wt103_attn.npz

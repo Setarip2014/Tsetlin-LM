@@ -1,0 +1,18 @@
+==================================================================================================================
+v20 UNIFIED MULTI-HOT + ERROR-SPLIT + 4-HEAD POPCNT ATTENTION ENGINE — WikiText-103 (50.0 MB, BPE-8192)
+Train: 12,620,111 toks (50,000,000 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: pass3_b
+==================================================================================================================
+  Loaded cached v19 prep <- /tmp/v19_wt103_prep.npz in 22.2s | Stage1=427,897 | Stage2=1,045,878
+  Loaded frozen v19 Pass-1+2 weights <- /tmp/v19_wt103_pass1.npz, /tmp/v19_wt103_pass2.npz
+  Exact Static Overhead: 599.5 KB (v19=213.5 KB + v20 POPCNT=386.0 KB)
+  Loaded cached v20 POPCNT attention <- /tmp/v20_wt103_attn.npz in 1.5s
+
+--- [PASS 3 (pass3_b)] Zero-Interference 4-Head POPCNT Attention Fusion on Frozen v19 Pass-1+2 ---
+  Resumed Pass-3 mid checkpoint <- /tmp/v20_wt103_pass3_mid.npz (running epochs 2..3)
+  Pass-3 Epoch 2/3 (attn=3, acls=2, echo=1) done in 190.4s (66,268 tok/s) | w_attn_cls=[267, 214, 71, 2] w_attn_wrd=[288, 314, 88, 26]
+  Pass-3 Epoch 3/3 (attn=1, acls=1, echo=1) done in 189.7s (66,521 tok/s) | w_attn_cls=[294, 256, 106, 59] w_attn_wrd=[293, 327, 67, 29]
+  [v20 UNIFIED FULL int8] 162.20 MB | Val-100KB BPB: 1.522 (nat96=1.540 | Cls=1.079 + Wrd=0.443) | Causal T1=32.29% T3=46.14% (ClsT1=36.09%) | LIVE Attn+Decode=43.81 us/tok (22,825 tok/s)
+  [Direct Ablation vs v19 (No POPCNT Attn)] BPB: 1.555 -> 1.522 (-0.033) | Top-1: 30.76% -> 32.29% (+1.53%) | Zero-Exact-Match Probe: 7.501 -> 7.381 (-0.120 bits/tok)
+    Learned w_echo_cls=[62, 95, 38, 47, 18] | w_echo_wrd=[143, 121, 59, 105, 150]
+    Learned w_attn_cls=[294, 256, 106, 59] | w_attn_wrd=[293, 327, 67, 29]
+  Saved Pass-3 checkpoint -> /tmp/v20_wt103_pass3.npz

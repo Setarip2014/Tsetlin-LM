@@ -1,0 +1,40 @@
+==================================================================================================================
+v20 UNIFIED MULTI-HOT + ERROR-SPLIT + 4-HEAD POPCNT ATTENTION ENGINE — WikiText-2 (10.9 MB, BPE-8192)
+Train: 2,698,410 toks (10,892,990 B) | Val-100KB: 25,443 toks (100,000 B) | Stage: all
+==================================================================================================================
+  Rebuilt v19 deterministic prep in 19.8s | Stage1=215,555 | Stage2=524,103
+  Loaded frozen v19 Pass-1+2 weights <- /tmp/v19_wt2_pass1.npz, /tmp/v19_wt2_pass2.npz
+  Exact Static Overhead: 599.5 KB (v19=213.5 KB + v20 POPCNT=386.0 KB)
+  v20 128-bit POPCNT Signatures built in 2.7s (384.0 KB total, 0 B popcount tables)
+  Extracted 4-Head POPCNT Attention (train: 2,698,410 toks) in 44.0s (61,316 tok/s)
+  Extracted 4-Head POPCNT Attention (val: 25,443 toks) in 0.4s (65,401 tok/s)
+  [Zero-Exact-Match Retrieval Probe] n=3,450 recurring non-bigram toks | H1(FuzzyInd)=3.0% | H2(Qnext*Qdoc)=30.1% | H3(RareEnt)=11.7% | Union(H1-3)=35.5%
+  Cached v20 POPCNT attention -> /tmp/v20_wt2_attn.npz
+
+--- [PASS 3] Zero-Interference 4-Head POPCNT Attention Fusion on Frozen v19 Pass-1+2 ---
+  Pass-3 Epoch 1/3 (attn=6, acls=5, echo=2) done in 37.9s (71,174 tok/s) | w_attn_cls=[209, 103, 96, 20] w_attn_wrd=[200, 178, 65, 7]
+  Pass-3 Epoch 2/3 (attn=3, acls=2, echo=1) done in 38.1s (70,893 tok/s) | w_attn_cls=[233, 77, 129, 34] w_attn_wrd=[257, 237, 82, 15]
+  Pass-3 Epoch 3/3 (attn=1, acls=1, echo=1) done in 37.6s (71,792 tok/s) | w_attn_cls=[225, 124, 95, 61] w_attn_wrd=[243, 204, 72, 8]
+  [v20 UNIFIED FULL int8]  67.03 MB | Val-100KB BPB: 1.688 (nat96=1.697 | Cls=1.199 + Wrd=0.489) | Causal T1=28.23% T3=41.10% (ClsT1=30.90%) | LIVE Attn+Decode=39.82 us/tok (25,111 tok/s)
+  [Direct Ablation vs v19 (No POPCNT Attn)] BPB: 1.725 -> 1.688 (-0.038) | Top-1: 26.28% -> 28.23% (+1.96%) | Zero-Exact-Match Probe: 8.337 -> 8.146 (-0.192 bits/tok)
+    Learned w_echo_cls=[67, 65, 24, 44, 43] | w_echo_wrd=[186, 118, 43, 88, 161]
+    Learned w_attn_cls=[225, 124, 95, 61] | w_attn_wrd=[243, 204, 72, 8]
+  Saved Pass-3 checkpoint -> /tmp/v20_wt2_pass3.npz
+
+--- [BUDGETS] Unified v20 Global Pruning + 2-Half Annealed Joint Sparse Recalib ([4.0, 8.0] MB, overhead=599.5 KB) ---
+  Global prune pool prepared in 16.3s (top 4,107,947 weights)
+  [<=  4.0 MB int8 + Recalib (44.7s)] Exact=4.00 MB | Val-100KB BPB: 1.729 (nat96=1.732 | Cls=1.217 + Wrd=0.512) | Causal T1=27.61% T3=40.62% | LIVE=35.71 us/tok (28,004 tok/s) | Probe=8.365b
+  [<=  8.0 MB int8 + Recalib (57.4s)] Exact=8.00 MB | Val-100KB BPB: 1.708 (nat96=1.714 | Cls=1.208 + Wrd=0.499) | Causal T1=27.89% T3=41.11% | LIVE=41.96 us/tok (23,830 tok/s) | Probe=8.262b
+
+--- Zero-Float Bit-Exact v20 Unified Prose Generation (Full int8, Guardrail-2 Recency Penalty) ---
+  Prompt #1 Live AttnMap: H0(Ind)=['Grand':99%] | H2(Qnext*Qdoc)=['British':19%, 'battle':16%, 'Fleet':15%] | H3(Rare)=['British':17%, 'Fleet':16%, 'agement':12%]
+    [FULL GREEDY]  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British Army , and the German and Ottoman force was in the British fleet was to take off the British fleet was to take off the British fleet was to take off the British fleet was to
+    [FULL INT-K4]  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British Army and the German battlecruiser Sutland , the British Army and the German battlecruiser Sutland , the British Army and the German battlecruiser Sutland
+  Prompt #2 Live AttnMap: H2(Qnext*Qdoc)=['moved':18%, 'reached':15%, 'September':14%] | H3(Rare)=['moved':16%, 'September':14%, 'reached':14%]
+    [FULL GREEDY]  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north , it was reported that the northwestern Caribbean Sea near the coast . The storm moved northward , the tropical storm warning was issued near the coast . The storm moved northward ,
+    [FULL INT-K4]  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north , with the exception of the storm near the coast . The system moved to the coast . The system moved to the coast of Northampton .  /  The storm moved to Florida Atlantic
+  Prompt #3 Live AttnMap: H2(Qnext*Qdoc)=['released':99%] | H3(Rare)=['album':50%, 'released':48%]
+    [FULL GREEDY]  The album was released in 1997 , and in 1997 , and in 1997 , and in 1997 , and in 1997 , and in 1997 , and in 1997 , and in 1997 , and in 1997 , and
+    [FULL INT-K4]  The album was released on November 22 , 2011 on April 20 , 2003 , 2011 on November 22 , 2010 , in which she would not be released until April 1 , 2003 , 2010 , November 2011 
+
+Total v20 wall time (all): 322.1s
