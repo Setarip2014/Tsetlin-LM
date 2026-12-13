@@ -83,6 +83,32 @@ Sample Autonomous 2-Hop <thought> Traces on 100% Unseen Entities (v13 CAM-WM, ZE
 
 - **Depth vs. Scratchpad Confirmed**: Direct 1-step 2-hop (`[3A]`) collapses to `5.5% / 0.0%` even with 100%-accurate 1-hop `CAM-WM`, proving Depth-2 boolean logic cannot compose 2 hops in one forward pass — while horizontal `<thought>` steps (`[3B]`) turn the shallow boolean engine into a multi-step state machine hitting **`100.0%` Val-Seen / `100.0%` Val-OOD** (and `59.0%` OOD for noisy 1024-bit holographic XOR superposition).
 
+## v14 Wall-1 Probe: Open-Domain Data-Scaling & Semantic Diversity Crossover (WikiText-2, BPE-1024)
+
+Strictly apples-to-apples on real mixed-case open-domain Wikipedia prose (`Salesforce/wikitext` `wikitext-2-raw-v1`, **`10.9 MB` train / `76,616` unique word types / `4,085,904` lossless `WordBoundaryBPE-1024` tokens** via `wt2_bpe1024.py`), evaluated on the exact same held-out **`Val-100KB` (`100,000` bytes = `38,109` tokens)** across three data scales (`1.0 MB → 4.0 MB → 10.9 MB Full`). Pure-integer Tsetlin training and bit-exact `int8` sparse inference are accelerated by the zero-float pure-C99 kernel [`tsetlin_v14_kernel.c`](tsetlin_v14_kernel.c) (`gcc -O3 -march=native`), with verbatim logs in [`logs/v14_*.log`](logs/):
+
+### Matched `4.0 MB` Budget Scaling Curve (`Val-100KB` True Lossless BPB)
+
+| Train Data Scale | `4.0 MB` MKN-4 | **`3.88 MB` FP32 `CleanGPT` (`1.02M` params)** | **`4.0 MB int8` `v12_flat` Tsetlin** | **`4.0 MB int8` `v14_semantic` Tsetlin** | Full Unpruned `int8` Tsetlin (`v12` / `v14`) | Unpruned MKN-4 Ceiling |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`1.0 MB`** (`374k` toks) | `2.349` (`22.9%` T1) | `2.278` (`18.6%` T1) | `2.238` (`26.0%` T1) | **`2.219`** (`26.7%` T1) | `2.240` / `2.221` | `2.138` (`5.17 MB`) |
+| **`4.0 MB`** (`1.50M` toks) | `2.060` (`27.8%` T1) | `2.165` (`20.5%` T1) | **`2.014`** (`30.1%` T1) | **`2.014`** (`30.5%` T1) | `2.007` / `2.000` | `1.895` (`15.39 MB`) |
+| **`10.9 MB`** (`4.09M` toks) | `2.068` (`28.8%` T1) *(stalled)* | **`1.912`** (`28.1%` T1, `43.8%` T3) *(crossed over)* | `1.944` (**`32.6%` T1**, `47.7%` T3) | `1.959` (**`32.7%` T1**, **`47.8%` T3**) | `1.924` / `1.929` | `1.782` (`32.37 MB`) |
+
+### Full `10.9 MB` WikiText-2 Breakdown (`2.0 MB` / `4.0 MB` Budgets & Bare-CPU Single-Token Latency)
+
+| Model (`10.9 MB Full` Train, Matched `~2.7–3.0` Ep) | Footprint | Val-100KB BPB | Top-1 | Top-3 | Single-Tok CPU Decode | Speedup vs. `CleanGPT` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT` (`1.02M` params, 4L/4H, `7,200` steps) | `3.88 MB` FP32 (`0.97 MB` int8) | **`1.912`** | `28.1%` | `43.8%` | `4,903 µs/tok` (`204 tok/s`) | `1×` |
+| **`v12_flat` Tsetlin (`4.0 MB` + 1-Ep Recalib)** | **`4.00 MB` (`4,096 KB`) int8** | `1.944` | `32.6%` | `47.7%` | **`5.8 µs/tok` (`173,207 tok/s`)** | **`845×`** |
+| **`v14_semantic` Tsetlin (`4.0 MB` + 1-Ep Recalib)** | **`4.00 MB` (`4,096 KB`) int8** | `1.959` | **`32.7%`** | **`47.8%`** | **`6.4 µs/tok` (`155,759 tok/s`)** | **`766×`** |
+| **`v12_flat` Tsetlin (`2.0 MB` + 1-Ep Recalib)** | **`2.00 MB` (`2,048 KB`) int8** | `1.975` | `32.2%` | `47.0%` | **`4.7 µs/tok` (`212,372 tok/s`)** | **`1,043×`** |
+| Pruned MKN-4 (`4.0 MB` / `2.0 MB`) | `4.00 MB` / `2.00 MB` float | `2.068` / `2.388` | `28.8%` / `26.1%` | `42.6%` / `38.1%` | `146 µs` / `112 µs` | `34×–44×` |
+
+- **Beyond N-Gram Memorization**: At a fixed `4.0 MB` cap, exact Modified Kneser-Ney stalls (`2.060 → 2.068 BPB`), while pure-integer Tsetlin-LM keeps scaling (`2.238 → 2.014 → 1.944 BPB`, beating `4.0 MB` MKN-4 by `-0.124 BPB` and `+3.8%` Top-1, and even beating `4.0 MB` MKN-4 at `2.0 MB`).
+- **Empirical Neural Scaling Crossover (`~10 MB`)**: Up through `4.0 MB`, Tsetlin leads `CleanGPT` (`2.014` vs. `2.165 BPB`). At `10.9 MB` (matched `~2.7–3.0` epochs), continuous `CleanGPT` crosses past on BPB (`1.912` vs. `1.944`, `-0.032 BPB`), while Tsetlin holds **`+4.5%` Top-1 (`32.6%` vs. `28.1%`)** and **`845×` bare-CPU decode speed (`173k` vs. `204 tok/s`)**.
+- **Wall-1 Subword Bottleneck**: `v14_semantic` improved `1.0 MB` BPB (`2.219` vs. `2.238`) and full `10.9 MB` Top-1/Top-3 (`32.9%` / `48.2%`), but at `V = 1,024` most tokens are short subword fragments (`'ent'`, `'ion'`, `'ary'`) rather than whole words, limiting unsupervised semantic clustering under a strict `4.0 MB` weight cap.
+
 ## Highlight Output (v12 — 100% Unsupervised 16B Latches + Native Compact `251.6 KB`, `1.333` BPB @ 251KB / `1.296` Full)
 
 ```text
@@ -201,12 +227,12 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all thirteen iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all fourteen iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
 ```bash
-pip install torch datasets
+pip install torch datasets numpy
 python3 tsetlin_lm_v5_quadratic.py        # 6-phrase byte-level corpus
 python3 tsetlin_lm_v7_tinystories.py      # 120k TinyStories (byte-level coalesced TM)
 python3 tsetlin_lm_v8_recurrent.py        # 120k TinyStories (byte-level recurrent state + story echo)
@@ -216,6 +242,11 @@ python3 tsetlin_lm_v11_boltzmann.py       # 620k TinyStories (pure-integer Q16 B
 python3 tsetlin_lm_v12_unsupervised_latches.py --mode compact251  # 620k TinyStories (ZERO-heuristic 16B latches, native 251.6 KB)
 python3 tsetlin_lm_v12_unsupervised_latches.py --mode full        # 620k TinyStories (ZERO-heuristic 16B latches, full + 442/1024 KB)
 python3 v13_reasoning_binding_probe.py --probe all                # Walls 2 & 3 probes: Dyck-2, 1-hop binding, 2-hop <thought> (or --probe 1|2|3a|3b)
+python3 wt2_bpe1024.py                                            # Build & cache lossless WikiText-2 BPE-1024 scaling splits (1MB / 4MB / 10.9MB)
+python3 benchmark_wt2_controls.py --mode mkn                      # WikiText-2 Modified Kneser-Ney 4-gram control (unpruned & 2MB/4MB pruned)
+python3 benchmark_wt2_controls.py --mode tf_full_4mb              # WikiText-2 CleanGPT FP32 Causal Transformer control (3.88 MB, 1.02M params)
+python3 tsetlin_lm_v14_semantic_scale.py --arch v12_flat --scale full      # WikiText-2 C99 zero-float Boltzmann Tsetlin (1m|4m|full)
+python3 tsetlin_lm_v14_semantic_scale.py --arch v14_semantic --scale full  # WikiText-2 C99 Hierarchical Semantic Tsetlin (1m|4m|full)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

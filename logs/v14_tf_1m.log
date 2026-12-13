@@ -1,0 +1,5 @@
+
+--- FP32 Causal Transformer (CleanGPT) [1.0 MB / 4MB-FP32] | 1,016,352 params (3.88 MB FP32 / 0.97 MB int8) | Train: 373,645 toks | Steps: 1..2400/2400 (batch=12x128=1,536/st) ---
+  Step  800/2400 (1.23M toks, lr=0.0028) | TrLoss: 4.376 | Val-100KB BPB:  2.483 | Top-1:  12.7% | Top-3:  25.3% | Decode: 4871.0 us/tok | 166.8s
+  Step 1600/2400 (2.46M toks, lr=0.0011) | TrLoss: 3.810 | Val-100KB BPB:  2.337 | Top-1:  17.0% | Top-3:  30.4% | Decode: 4901.2 us/tok | 335.5s
+  Step 2400/2400 (3.69M toks, lr=0.0002) | TrLoss: 3.740 | Val-100KB BPB:  2.278 | Top-1:  18.6% | Top-3:  32.4% | Decode: 5048.0 us/tok | 503.5s

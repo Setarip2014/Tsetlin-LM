@@ -1,0 +1,21 @@
+================================================================================================
+WIKITEXT-2 BPE-1024 DATA-SCALING CONTROL: MODIFIED KNESER-NEY 4-GRAM (VAL-100KB)
+================================================================================================
+
+Scale: 1.0 MB (373,645 train tokens)
+  MKN-4 [Unpruned      ] | Footprint:   5170.5 KB (  537,477 ents) | Val-100KB BPB:  2.138 | Top-1:  26.4% | Top-3:  40.4% |  108.9 us/tok
+  MKN-4 [Pruned<=2MB   ] | Footprint:   1144.5 KB (  124,518 ents) | Val-100KB BPB:  2.349 | Top-1:  22.9% | Top-3:  36.2% |   70.6 us/tok
+  MKN-4 [Pruned<=4MB   ] | Footprint:   1144.5 KB (  124,518 ents) | Val-100KB BPB:  2.349 | Top-1:  22.9% | Top-3:  36.2% |   70.2 us/tok
+  (Finished 1.0 MB MKN-4 sweep in 22.5s)
+
+Scale: 4.0 MB (1,498,814 train tokens)
+  MKN-4 [Unpruned      ] | Footprint:  15394.1 KB (1,689,489 ents) | Val-100KB BPB:  1.895 | Top-1:  31.3% | Top-3:  46.0% |  173.7 us/tok
+  MKN-4 [Pruned<=2MB   ] | Footprint:   2048.0 KB (  235,237 ents) | Val-100KB BPB:  2.218 | Top-1:  25.3% | Top-3:  39.0% |  103.9 us/tok
+  MKN-4 [Pruned<=4MB   ] | Footprint:   3858.3 KB (  436,382 ents) | Val-100KB BPB:  2.060 | Top-1:  27.8% | Top-3:  42.4% |  124.4 us/tok
+  (Finished 4.0 MB MKN-4 sweep in 63.9s)
+
+Scale: 10.9 MB Full (4,085,904 train tokens)
+  MKN-4 [Unpruned      ] | Footprint:  32374.0 KB (3,708,825 ents) | Val-100KB BPB:  1.782 | Top-1:  33.3% | Top-3:  49.0% |  276.1 us/tok
+  MKN-4 [Pruned<=2MB   ] | Footprint:   2048.0 KB (  244,097 ents) | Val-100KB BPB:  2.388 | Top-1:  26.1% | Top-3:  38.1% |  112.4 us/tok
+  MKN-4 [Pruned<=4MB   ] | Footprint:   4096.0 KB (  495,958 ents) | Val-100KB BPB:  2.068 | Top-1:  28.8% | Top-3:  42.6% |  146.0 us/tok
+  (Finished 10.9 MB Full MKN-4 sweep in 105.9s)

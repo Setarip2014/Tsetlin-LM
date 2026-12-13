@@ -1,0 +1,28 @@
+==================================================================================================
+TSETLIN-LM [V14_SEMANTIC] | WikiText-2 BPE-1024 | Scale: 1.0 MB (373,645 toks, 1,000,000 B)
+==================================================================================================
+  Auto-discovered parity tokens: ["' ='", '\' "\''] | Rare cache vocab: 778/1024
+  Sample Layer-1 Popcount-POS clusters (syntax, ±1):
+    POS[ 0]: [' the', ' of', ' to', ' in', ' a', ' "', ' The', ' with', ' that']
+    POS[ 1]: ['en']
+    POS[ 2]: ['t', 'g', 'b', 'm', 'at', 'v', 'em', 'ag']
+    POS[ 3]: ['le']
+    POS[ 4]: [' S', ' M', ' P', ' B', ' C', ' A', ' F', ' R', ' T']
+  Sample Layer-2 Popcount-SEM_COARSE domains (semantics, ±2..±8, len>=3):
+    SEM[ 0]: [' The', ' for', ' that', 'ent', 'ation', 'ion', ' were', ' his', 'ers']
+    SEM[10]: [' Chr', 'son', 'ank', 'ich', 'ton']
+    SEM[23]: ['ary', ' 200', ' 201', 'ember', 'ock', ' season', ' 199', 'ick', 'orn']
+    SEM[30]: [' been', 'ally', ' them', 'ious']
+    SEM[41]: [' @-@', ' with', 'ish', ' into', 'ered', ' lar']
+  Prep complete in 4.4s | Clauses: 113,961 (K_max=13, avg active=10.0/tok) | State bits: 56
+  Ep 1/3 (step= 8, L1=2) | Val-100KB BPB:  2.353 (tau=96, @96= 2.353) | Top-1:  24.0% | Top-3:  36.9% | nz=2,674,444 | echo=[332, 320, 240, 136, 120] | C-Decode:  27.9 us/tok |  10.2s
+  Ep 2/3 (step= 4, L1=1) | Val-100KB BPB:  2.269 (tau=96, @96= 2.269) | Top-1:  25.9% | Top-3:  39.2% | nz=3,786,817 | echo=[366, 314, 240, 130, 114] | C-Decode:   3.1 us/tok |   7.3s
+  Ep 3/3 (step= 2, L1=0) | Val-100KB BPB:  2.221 (tau=96, @96= 2.221) | Top-1:  26.6% | Top-3:  40.5% | nz=4,694,758 | echo=[369, 300, 240, 123, 114] | C-Decode:   3.1 us/tok |   7.0s
+
+  Full Bit-Exact int8 @  14290.1 KB (113,952 cl, 4,694,758 W + 26,275 W_st) | Val-100KB BPB:  2.221 | Top-1:  26.6% | Top-3:  40.5% | C-Decode:   3.1 us/tok
+  Pruned int8 <= 4 MB @  4096.0 KB (92,558 cl, 1,248,893 W + 21,068 W_st) | Val-100KB:  2.230 (T1  26.5%, T3  40.2%) | C-Decode:  5.4 us/tok
+    + 1-Ep Recalib @  4096.0 KB | Val-100KB BPB:  2.219 (tau=112, @96= 2.227) | Top-1:  26.7% | Top-3:  40.6% | C-Decode:  5.3 us/tok (188,139 tok/s) | 17.5s
+  Pruned int8 <= 2 MB @  2048.0 KB (80,043 cl, 566,528 W + 21,068 W_st) | Val-100KB:  2.245 (T1  26.3%, T3  40.0%) | C-Decode:  4.7 us/tok
+    + 1-Ep Recalib @  2048.0 KB | Val-100KB BPB:  2.233 (tau=112, @96= 2.244) | Top-1:  26.5% | Top-3:  40.5% | C-Decode:  4.7 us/tok (214,423 tok/s) | 15.3s
+Total runtime [v14_semantic / 1m]: 62.0s
+

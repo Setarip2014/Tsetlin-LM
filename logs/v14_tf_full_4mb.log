@@ -1,0 +1,15 @@
+
+--- FP32 Causal Transformer (CleanGPT) [10.9 MB Full / 4MB-FP32] | 1,016,352 params (3.88 MB FP32 / 0.97 MB int8) | Train: 4,085,904 toks | Steps: 1..2400/4800 (batch=12x128=1,536/st) ---
+  Step  800/4800 (1.23M toks, lr=0.0033) | TrLoss: 4.456 | Val-100KB BPB:  2.422 | Top-1:  13.6% | Top-3:  26.3% | Decode: 4880.0 us/tok | 161.1s
+  Step 1600/4800 (2.46M toks, lr=0.0027) | TrLoss: 4.287 | Val-100KB BPB:  2.223 | Top-1:  18.3% | Top-3:  32.7% | Decode: 4982.8 us/tok | 321.1s
+  Step 2400/4800 (3.69M toks, lr=0.0019) | TrLoss: 3.900 | Val-100KB BPB:  2.102 | Top-1:  22.1% | Top-3:  36.6% | Decode: 4965.2 us/tok | 479.7s
+
+--- FP32 Causal Transformer (CleanGPT) [10.9 MB Full / 4MB-FP32] | 1,016,352 params (3.88 MB FP32 / 0.97 MB int8) | Train: 4,085,904 toks | Steps: 2401..4800/4800 (batch=12x128=1,536/st) ---
+  Step 3200/4800 (4.92M toks, lr=0.0010) | TrLoss: 3.725 | Val-100KB BPB:  2.022 | Top-1:  24.8% | Top-3:  39.8% | Decode: 4829.8 us/tok | 160.3s
+  Step 4000/4800 (6.14M toks, lr=0.0004) | TrLoss: 3.708 | Val-100KB BPB:  1.978 | Top-1:  26.2% | Top-3:  41.7% | Decode: 4783.7 us/tok | 322.2s
+  Step 4800/4800 (7.37M toks, lr=0.0002) | TrLoss: 3.611 | Val-100KB BPB:  1.951 | Top-1:  27.0% | Top-3:  42.6% | Decode: 5046.4 us/tok | 482.8s
+
+--- FP32 Causal Transformer (CleanGPT) [10.9 MB Full / 4MB-FP32] | 1,016,352 params (3.88 MB FP32 / 0.97 MB int8) | Train: 4,085,904 toks | Steps: 4801..7200/7200 (batch=12x128=1,536/st) ---
+  Step 5600/7200 (8.60M toks, lr=0.0006) | TrLoss: 3.548 | Val-100KB BPB:  1.951 | Top-1:  27.1% | Top-3:  42.6% | Decode: 4736.0 us/tok | 162.6s
+  Step 6400/7200 (9.83M toks, lr=0.0003) | TrLoss: 3.426 | Val-100KB BPB:  1.930 | Top-1:  27.8% | Top-3:  43.2% | Decode: 4968.4 us/tok | 325.6s
+  Step 7200/7200 (11.06M toks, lr=0.0002) | TrLoss: 3.516 | Val-100KB BPB:  1.912 | Top-1:  28.1% | Top-3:  43.8% | Decode: 4903.4 us/tok | 488.3s
