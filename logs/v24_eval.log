@@ -1,0 +1,69 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: eval)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 5 — FULL WALL #4 FALSIFICATION DIAGNOSTIC SUITE (COMPOSITIONAL / HIJACKING / PARAPHRASE / ROLLOUTS)
+==================================================================================================================
+  Loaded cached WT2 v24 prep <- /tmp/v24_wt2_prep.npz in 4.6s
+
+--- [DIAG 1] Overall Val-100KB Equal-Byte Comparison (25,443 toks / 100,000 B) ---
+  Flat L1 Base (4.00 MB)               | 4.00 MB | CalBPB=1.769 (nat96=1.769 | Cls=1.246 + Wrd=0.523) | T1=25.68% T3=38.86% | 28.29 us/tok
+  Flat L1 Pass-1 Only (8.00 MB)        | 8.00 MB | CalBPB=1.745 (nat96=1.749 | Cls=1.235 + Wrd=0.510) | T1=26.09% T3=39.34% | 25.11 us/tok
+  Flat L1 Joint v19 (8.00 MB)          | 8.00 MB | CalBPB=1.744 (nat96=1.751 | Cls=1.232 + Wrd=0.512) | T1=25.68% T3=39.46% | 25.37 us/tok
+  Flat Surface-Residual (4+4 MB)       | 8.00 MB | CalBPB=1.743 (nat96=1.743 | Cls=1.230 + Wrd=0.512) | T1=26.38% T3=39.81% | 43.58 us/tok
+  Stacked L1->L2 Same-Step E0 (<=8M)   | 7.39 MB | CalBPB=1.745 (nat96=1.754 | Cls=1.234 + Wrd=0.511) | T1=25.74% T3=38.97% | 33.51 us/tok
+  Stacked L1->L2 Vertical (4+4 MB)     | 8.00 MB | CalBPB=1.743 (nat96=1.755 | Cls=1.233 + Wrd=0.510) | T1=25.73% T3=39.00% | 57.17 us/tok
+
+--- [DIAG 2 & 3] Compositional Novelty & Local-Prior Hijacking Slices (Exact Calibrated BPB) ---
+  Slice                                  |   Toks | Flat4M | Flat8M | Surf4+4 |  StkE0 |   StkF | d(E0-F8) |  d(F-F8)
+  -------------------------------------------------------------------------------------------------------------------
+  Seen Surface Trigrams (cnt>=5)         |   6078 |  1.644 |  1.606 |   1.610 |  1.608 |  1.604 |   +0.002 |   -0.002
+  Unseen Surface Trigrams (cnt==0)       |  13775 |  1.836 |  1.817 |   1.811 |  1.816 |  1.815 |   -0.001 |   -0.003
+  Unseen/Rare Surface Bigrams (cnt<=2)   |   6172 |  1.889 |  1.870 |   1.869 |  1.875 |  1.872 |   +0.005 |   +0.002
+  Local-Hijack: Top-10 Freq Prev Tok     |   5658 |  1.705 |  1.696 |   1.684 |  1.686 |  1.683 |   -0.009 |   -0.013
+  Local-Hijack: L1 Local-vs-Ctx Clash    |   5616 |  1.834 |  1.808 |   1.808 |  1.820 |  1.817 |   +0.012 |   +0.009
+  Post-Surprise Recovery (rank>=4)       |  12868 |  1.810 |  1.784 |   1.786 |  1.791 |  1.790 |   +0.006 |   +0.006
+
+--- [DIAG 4] Unsupervised Paraphrase Substitution Stability Probe (200 Real WT2 Val Contexts, Zero Word Lists) ---
+  Evaluated 200 unseen-bigram paraphrase swaps | Samples: 'into'->'becomes' before 'pl' (y='ank'), 'ank'->'erm' before 'ton' (y='ic'), 'ton'->'ley' before 'ic' (y='lar'), 'caught'->'produced' before 'using' (y='lob'), 'British'->'German' before 'Is' (y='les')
+  Flat L1 Joint (8.00 MB)         : Orig BPB=1.789 -> Para BPB=1.875 (degrad=+0.086)
+  Stacked L1->L2 Same-Step (E0)   : Orig BPB=1.806 -> Para BPB=1.917 (degrad=+0.111) | Para Advantage=+0.042 BPB
+  Stacked L1->L2 Vertical (4+4 MB): Orig BPB=1.794 -> Para BPB=1.906 (degrad=+0.111) | Para Advantage=+0.030 BPB
+
+--- [DIAG 5] 50 Held-Out 80-Token Live Causal Rollouts (Flat 8.00 MB vs Stacked 4+4 MB, ZERO Cherry-Picking!) ---
+  [Flat L1 Joint 8.00 MB (K=1 Greedy)  ] 4g-Loop=100.0% | Dist2/3=19.9/20.7% | TopicRet Early/Late=23.6%/16.4% (drift= -7.2%)
+  [Stacked L1->L2 E0 SameStep (K=1)    ] 4g-Loop=100.0% | Dist2/3=22.9/24.2% | TopicRet Early/Late=22.9%/18.4% (drift= -4.5%)
+  [Stacked L1->L2 F Full 4+4M (K=1)    ] 4g-Loop=100.0% | Dist2/3=24.4/26.1% | TopicRet Early/Late=23.7%/18.4% (drift= -5.4%)
+  [Flat L1 Joint 8.00 MB (K=4 Int-Sharp)] 4g-Loop= 52.0% | Dist2/3=83.9/94.6% | TopicRet Early/Late=44.2%/38.8% (drift= -5.4%)
+  [Stacked L1->L2 E0 SameStep (K=4)    ] 4g-Loop= 60.0% | Dist2/3=82.4/94.1% | TopicRet Early/Late=41.3%/39.0% (drift= -2.3%)
+  [Stacked L1->L2 F Full 4+4M (K=4)    ] 4g-Loop= 36.0% | Dist2/3=85.6/96.8% | TopicRet Early/Late=42.9%/38.1% (drift= -4.8%)
+
+--- Unfiltered Fixed-Index Verbatim 80-Token Rollouts (Indices #0, #10, #25, K=4) ---
+  [Rollout #0] Prompt :  gammarus , known as the European lobster or common lobster , is a species of clawed lob
+    Flat 8.00 MB  : bying a common name for the tenth @-@ mast ( 3 @.@ 0 in ) and the tongue , and a number of species have been used to measurements of the tibia and the ride , is a species of clawest , and the common starling may be common in nursery rhymes and other species . A. fragmented the country , and that the
+    Stacked E0    : bied for the first time , and the common starling , and is often considered the same as " the most part of the same name . "  /  The list of the first season in the world , and a grazer and the first of the world in his first season as an actor and $ 5 @.@ 0 in ) and his wife 's daughter , Kerry .  /  =
+    Stacked F 4+4 : ster and arenas , and is the only one component of his family . The tabernacle , the tip of Bant Magazine , who are not known , but the foliage , but also is an enormous species , and the " tip of a " fogt .  /  The Circus , is the only one component of the tip
+  [Rollout #10] Prompt :  Air included Air Commodore Plans from October 1957 to January 1959 , and Director General Plans and Policy
+    Flat 8.00 MB  :  = = =  /  The British Hans Mole ( pigs ) in their first two ships were produced by the colony .  /  = = History = =  /  Wheeler 's new ships of the line @-@ up , and the British Isles and Sacred College , the British Empire and British Honda and Pakistan 's newcomers . The first two ships were produced
+    Stacked E0    :  . He was elected to New York , where it was included in the early 1970s , he was the only state of Eccocystidia in early May . In the United States , " Man Down " and " New Year 's Day @-@ like " , while the Minto and Pleasure , he had a state @-@ owned , with the Moon ( r . 1091
+    Stacked F 4+4 :  , and had to be the most part and a number of other number , number of number one on their list of the " I Am Not a " Dick of the United States . The song was the album 's second list , the United States on August 26 , 2011 . In the song 's second single . In December 2011 , it was also a week of the song was written and produced by the
+  [Rollout #25] Prompt :  , and Union Hotel was built in 1908 . Union Hotel was listed on the National Register of Historic Places in
+    Flat 8.00 MB  :  the area .  /  In the United Kingdom in the late 1960s , after the end of the war , the war . The warned the Roman Empire . The Roman Catholic , in the region in which the region .  /  The Romanian region of the Romanian War , the Roman cotton . The first of the king and the region 's pentlop , the king was the only king
+    Stacked E0    :  early 1902   sheed as a first @-@ class was built on the site .  /  = = = Taxonomy = =  /  The early 19th @-@ century 20th century was a unique in the early 19th century , and the first in the region , and was the first to be built in the 19th century in 1908 . The National Register of Historic Places in early
+    Stacked F 4+4 :  August .  /  = = = 1906 ) = = =  /  " Weev " , the " B "  /  Amanita (    , Union , and the " Ages of the " R & B / Hip @-@ Hop Singles London , where the state of the island of the National Register of Historic Places , the Lesse , and a
+
+--- [DIAG 6] objdump -d Zero-FP Instruction Audit ---
+  libtsetlin_v19.so: 0 FP instructions
+  libtsetlin_v24.so: 0 FP instructions
+
+==================================================================================================================
+WALL #4 VERDICT SUMMARY (STRICT EQUAL-BYTE 8.00 MB CAP):
+  Flat L1 Joint (8.00 MB)         : 1.744 BPB | T1=25.68%
+  Flat Surface-Residual (4+4 MB)  : 1.743 BPB | T1=26.38%
+  Stacked L1->L2 Same-Step (E0)   : 1.745 BPB | T1=25.74% | vs Flat-8M = +0.001 BPB | vs Surf-4+4 = +0.002 BPB
+  Stacked L1->L2 Vertical (4+4 MB): 1.743 BPB | T1=25.73% | vs Flat-8M = -0.001 BPB | vs Surf-4+4 = +0.001 BPB
+==================================================================================================================
+
+Total v24 wall time (eval): 40.8s

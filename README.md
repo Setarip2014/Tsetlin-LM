@@ -499,6 +499,34 @@ Tests **Wall #2 (Coherent Generative Synthesis & Instruction Following)** by fre
   - **What Passed**: Modular zero-forgetting generative SFT works cleanly (`-0.869` CalBPB & `+12.70%` Top-1 over frozen `v20` while keeping exact **`1.522` BPB / `+0.000` drift** on WT103 `Val-100KB`, vs. `CleanGPT-SFT`'s `+0.181` BPB forgetting); `4g-Loop` drops `6.0% → 0.0%–1.0%`; sentence closure jumps `4.0% → 80.5%`; zero-word-list `Google IFEval` lifts `29.7% → 48.3%`; and OOD structural/negative control hits `5/7` / `12/12` (`100%`) at `~189 µs/tok` with `0` FP instructions.
   - **What Did NOT Pass Yet**: Free-form 50–100 token answers still drift syntactically and hallucinate facts (`"founded in 1882"`, `"Requo is a type of biodiversity"`, `"save water" → "save money"`). Additive shallow clause voting (`Pass-4E` over local `n`-grams + bag-of-prompt salience) can control *format*, *closure*, and *bans*, and steer *topic keywords*, but cannot yet maintain multi-clause compositional propositions or grounded paraphrase synthesis without deeper hierarchical representations (**Wall #4: Stacked Boolean Depth**) and iterative planning (**Wall #5: Variable-Length `<thought>` Verifier RL**).
 
+## v24 Wall-4 Falsification Test: Stacked Boolean Depth (`L1 → L2`) vs. Equal-Byte Flat L1 (`tsetlin_v24_depth_kernel.c`, `tsetlin_lm_v24_stacked_depth.py`)
+
+Strict equal-byte (`<= 8.00 MB` exact, all overhead billed), equal-data (`WikiText-2` `BPE-8192`, `2,698,410` train toks, `Val-100KB` = `25,443` toks / `100,000 B`) head-to-head falsification test of **true vertical boolean depth** — where Layer 2 strictly reads Layer 1's emitted `128`-bit `K`-hot latent codes (`2.75 KB` unsupervised Popcount codebooks), discrete L1 winners (`p1/p2/q1/w1/w2`), local-vs-contextual conflict dynamics, and 48-step rolling latent state `Z_roll` with **zero raw surface tokens**, **zero floats at inference (`0` FP instructions on both `libtsetlin_v19.so` and `libtsetlin_v24.so` via `objdump -d`)**, **zero backpropagation**, and **zero hardcoded word lists** (verbatim logs in [`logs/v24_*.log`](logs/)).
+
+### 1. Strict Equal-Byte (`<= 8.00 MB`) & Asymptotic Ceiling Comparison (`Val-100KB`, `logs/v24_*.log`)
+
+| Model / Control (`<= 8.00 MB` Cap) | Exact Size | **Cal BPB** | `nat96` BPB | Stage-1 `Cls` | Stage-2 `Wrd` | **Top-1** | **Top-3** | CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Flat L1 Base (`v19` P1+P2, Frozen L1) | `4.00 MB` | `1.769` | `1.769` | `1.246` | `0.523` | `25.68%` | `38.86%` | `20.2–28.3 µs/tok` |
+| Flat L1 Pass-1 Only | `8.00 MB` | `1.745` | `1.749` | `1.235` | `0.510` | `26.09%` | `39.34%` | `23.1–25.1 µs/tok` |
+| **Flat L1 Joint `v19` (Primary Baseline)** | **`8.00 MB`** | **`1.744`** | `1.751` | `1.232` | `0.512` | `25.68%` | `39.46%` | `23.4–25.4 µs/tok` |
+| **Flat Surface-Residual Ctrl (`4+4 MB`, Same Engine)** | **`8.00 MB`** | **`1.743`** | **`1.743`** | **`1.230`** | `0.512` | **`26.38%`** | **`39.81%`** | `40.3–43.6 µs/tok` |
+| Pure Vertical L2-Only (`4+4 MB`, NO L1 Logits) | `8.00 MB` | `2.046` | `2.065` | `1.322` | `0.725` | `18.52%` | `29.36%` | `24.2 µs/tok` |
+| Stacked L1 → L2 Same-Step Only (`E0`, Zero Surface) | `7.39 MB` | `1.745` | `1.754` | `1.234` | `0.511` | `25.74%` | `38.97%` | `33.5–38.4 µs/tok` |
+| **Stacked L1 → L2 Temporal Depth (`E1`, Zero Surface)** | **`8.00 MB`** | **`1.742`** | `1.753` | **`1.230`** | `0.512` | `25.88%` | `39.27%` | `54.8 µs/tok` |
+| **Stacked L1 → L2 Full Vertical (`F`, +`Z_roll`)** | **`8.00 MB`** | **`1.743`** | `1.755` | `1.233` | **`0.510`** | `25.73%` | `39.00%` | `57.2–58.9 µs/tok` |
+| *Asymptotic Ceiling:* Full Unpruned L1 Standalone | `103.79 MB` | `1.725` | `1.733` | `1.223` | `0.503` | `26.28%` | `39.72%` | `18.9 µs/tok` |
+| *Asymptotic Ceiling:* Full Unpruned L1 + Vertical L2 | `125.44 MB` | `1.725` | `1.752` | `1.227` | **`0.498`** | `26.07%` | `39.35%` | `43.1 µs/tok` |
+
+### 2. Compositional, Hijacking, Paraphrase & 50-Article Rollout Diagnostics (`logs/v24_eval.log`)
+
+- **Compositional & Hijacking Slices (`Val-100KB`, Cal BPB)**: `Stacked F (4+4 MB)` edged `Flat L1 Joint (8.00 MB)` on Top-10 Freq Prev-Tok Hijacking (`1.683` vs `1.696`, `-0.013` BPB) and Unseen Trigrams (`1.815` vs `1.817`, `-0.003`), but `Flat Surface-Residual (4+4 MB)` matched/beat it (`1.684` and `1.811`), while `Stacked F` lost to `Flat 8M` on Local-vs-Ctx Clash (`1.817` vs `1.808`), Post-Surprise Recovery (`1.790` vs `1.784`), and Unseen Bigrams (`1.872` vs `1.870`).
+- **200-Context Unsupervised Paraphrase Swap Probe (Unseen Surface Bigrams)**: `Flat 8M` degraded `+0.086` (`1.789 → 1.875`), whereas `Stacked E0` (`+0.111`, `1.806 → 1.917`) and `Stacked F` (`+0.111`, `1.794 → 1.906`, `+0.030` BPB worse) degraded **more** — hard discrete L1 winner codes (`p1/p2/q1`, `zA0`) flip discontinuously under synonym swaps.
+- **50 Held-Out 80-Token Live Causal Rollouts (`K=4` Int-Sharp)**: `Stacked F` cut `4g-Loop` (`52.0% → 36.0%`), raised diversity (`Dist2/3: 83.9/94.6% → 85.6/96.8%`), and trimmed topic drift (`-5.4% → -4.8%`), but unfiltered verbatim rollouts (`#0, #10, #25`) still broke down syntactically after ~10–15 tokens.
+- **Honest Wall #4 Verdict — NO-GO (Informative Falsification)**:
+  - **What Failed**: Frozen unsupervised Popcount L1 latents tied equal-byte `Flat Surface-Residual (4+4 MB)` on BPB (`1.742–1.743` vs `1.743`), trailed it on Top-1 (`25.73%–25.88%` vs `26.38%`), yielded `0.000` net BPB on unpruned `103.79 MB` L1 (`1.725 → 1.725`), degraded paraphrase stability (`+0.111` vs `+0.086`), and failed to eliminate free-form rollout drift. Without a top-down local credit-assignment signal, frozen L1 allocates its latent bits to reconstruct frequent local co-activations rather than structural/syntactic state needed by L2.
+  - **What Worked**: Non-linear Stage-2 gating over competing candidates (`w1 ∧ w2`, `w1 ∧ dyn1`) beat even unpruned `103.79 MB` L1 (`Wrd: 0.503 → 0.498`, `-0.005` BPB), and `Z_roll` reduced `K=4` repetition loops by `-16%`. This directly motivates testing **L2-error-driven local credit assignment into non-frozen multi-hot L1** (`v25`).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):

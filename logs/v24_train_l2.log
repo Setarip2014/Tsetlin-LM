@@ -1,0 +1,19 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: train_l2)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 3 — TRAINING VERTICAL STACKED BOOLEAN DEPTH ABLATION LADDER (STRICTLY PURE-LATENT L2, <= 8.00 MB)
+==================================================================================================================
+  Loaded cached WT2 v24 prep <- /tmp/v24_wt2_prep.npz in 4.3s
+  [Stacked L1->L2 Same-Step Only (E0)     | FULL int8] Res= 7.45 MB (C1=26,577, C2=30,000) | BPB=1.743 (nat96=1.753 | Cls=1.232 + Wrd=0.511) | T1=25.71% T3=39.05% | 30.96 us/tok | 45.1s
+  [Stacked L1->L2 Same-Step Only (E0)     | 4.00 MB CSR] Total=7.39 MB (Res=3.39 MB | nnz=[25662, 752257, 494283, 353940]) | BPB=1.745 (nat96=1.754 | Cls=1.234 + Wrd=0.511) | T1=25.74% T3=38.97% | 38.37 us/tok | +31.0s
+    Saved sparse CSR checkpoint -> /tmp/v24_l2_e0_4mb.npz
+  [Stacked L1->L2 Temporal Depth (E1)     | FULL int8] Res=20.03 MB (C1=50,856, C2=94,000) | BPB=1.744 (nat96=1.754 | Cls=1.232 + Wrd=0.512) | T1=25.82% T3=39.21% | 54.91 us/tok | 132.2s
+  [Stacked L1->L2 Temporal Depth (E1)     | 4.00 MB CSR] Total=8.00 MB (Res=4.00 MB | nnz=[78932, 566629, 839329, 277765]) | BPB=1.742 (nat96=1.753 | Cls=1.230 + Wrd=0.512) | T1=25.88% T3=39.27% | 54.79 us/tok | +80.3s
+  [Stacked L1->L2 FULL Vertical (F)       | FULL int8] Res=23.08 MB (C1=54,175, C2=128,000) | BPB=1.742 (nat96=1.754 | Cls=1.233 + Wrd=0.509) | T1=25.62% T3=39.13% | 43.23 us/tok | 151.8s
+  [Stacked L1->L2 FULL Vertical (F)       | 4.00 MB CSR] Total=8.00 MB (Res=4.00 MB | nnz=[84733, 504926, 912058, 238535]) | BPB=1.743 (nat96=1.755 | Cls=1.233 + Wrd=0.510) | T1=25.73% T3=39.00% | 58.85 us/tok | +94.0s
+    Saved sparse CSR checkpoint -> /tmp/v24_l2_4mb.npz
+
+Total v24 wall time (train_l2): 545.7s

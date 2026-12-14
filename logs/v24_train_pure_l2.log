@@ -1,0 +1,13 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: train_pure_l2)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 3A — DIAGNOSTIC: PURE VERTICAL L2-ONLY (4.00 MB L1-ENC + 4.00 MB PURE-L2, ZERO L1 OUTPUT LOGITS)
+==================================================================================================================
+  Loaded cached WT2 v24 prep <- /tmp/v24_wt2_prep.npz in 2.2s
+  [Pure Vertical L2-Only (NO L1 Logits)   | FULL int8] Res=23.48 MB (C1=54,175, C2=80,000) | BPB=2.043 (nat96=2.067 | Cls=1.320 + Wrd=0.723) | T1=18.71% T3=29.07% | 12.30 us/tok | 185.9s
+  [Pure Vertical L2-Only (NO L1 Logits)   | 4.00 MB CSR] Total=8.00 MB (Res=4.00 MB | nnz=[66973, 508731, 956994, 224290]) | BPB=2.046 (nat96=2.065 | Cls=1.322 + Wrd=0.725) | T1=18.52% T3=29.36% | 24.21 us/tok | +84.0s
+
+Total v24 wall time (train_pure_l2): 278.7s

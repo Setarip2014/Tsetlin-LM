@@ -1,0 +1,18 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: latents)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 2 — EXTRACTING FROZEN 4.00 MB L1 CAUSAL PASS & 128-BIT K-HOT LATENT STREAM (ZERO FLOATS)
+==================================================================================================================
+  Loaded cached WT2 v24 prep <- /tmp/v24_wt2_prep.npz in 4.3s
+  Frozen 4.00 MB L1 Pass [Train]: 2,698,410 toks in 72.5s (37,209 tok/s) | Mean Surp: S1=4.54b, S2=1.70b
+  Frozen 4.00 MB L1 Pass [Val  ]: 25,443 toks in 0.5s (50,042 tok/s) | Mean Surp: S1=4.86b, S2=2.06b
+  [BIT-EXACT CHECK] Frozen 4.00 MB L1 Cached Val BPB = 1.769 (nat96=1.769 | Cls=1.246 + Wrd=0.523 | ClsT1=28.54%)
+  Built 2.75 KB Popcount Latent Codebooks & Encoded 2.72M toks in 9.0s:
+    Active Prototypes: Subspace-A=25/32 | Subspace-B=32/32 | Pass2-Split-D=15/16 | Macro-Role=12/16
+    L1 Dynamics: Local-vs-Ctx Conflict=24.9% | Pass-2 Split Active=98.1% | Avg Rolling Z_roll Bits=6.00/6
+  Saved L1 latent stream & codebooks -> /tmp/v24_latents_4mb.npz
+
+Total v24 wall time (latents): 88.6s

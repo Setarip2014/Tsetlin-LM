@@ -1,0 +1,14 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: flat_ctrl)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 4 — SYMMETRIC FLAT SURFACE-RESIDUAL CONTROL (4.00 MB FROZEN L1 + 4.00 MB SURFACE = 8.00 MB)
+==================================================================================================================
+  Loaded cached WT2 v24 prep <- /tmp/v24_wt2_prep.npz in 4.6s
+  [Flat Surface-Residual Ctrl (4+4 MB)    | FULL int8] Res=32.11 MB (C1=158,779, C2=139,668) | BPB=1.741 (nat96=1.741 | Cls=1.230 + Wrd=0.511) | T1=26.45% T3=39.64% | 35.00 us/tok | 114.8s
+  [Flat Surface-Residual Ctrl (4+4 MB)    | 4.00 MB CSR] Total=8.00 MB (Res=4.00 MB | nnz=[126628, 365683, 1022580, 91209]) | BPB=1.743 (nat96=1.743 | Cls=1.230 + Wrd=0.512) | T1=26.38% T3=39.81% | 40.34 us/tok | +60.3s
+    Saved sparse CSR checkpoint -> /tmp/v24_flat_ctrl_4mb.npz
+
+Total v24 wall time (flat_ctrl): 186.3s

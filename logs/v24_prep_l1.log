@@ -1,0 +1,14 @@
+==================================================================================================================
+v24 WALL #4 FALSIFICATION TEST — STACKED BOOLEAN DEPTH (L1 -> L2) vs EQUAL-BYTE FLAT L1 (Stage: prep_l1)
+Dataset: WikiText-2 (BPE-8192) | Train=2,698,410 toks | Val-100KB=25,443 toks (100,000 B)
+==================================================================================================================
+
+==================================================================================================================
+STAGE 1 — BUILDING & VERIFYING EQUAL-BYTE FLAT L1 BASELINES (4.00 MB FROZEN L1, 8.00 MB FLAT P1 & P1+P2)
+==================================================================================================================
+  Built & cached WT2 v24 prep -> /tmp/v24_wt2_prep.npz in 61.9s (overhead=213.5 KB)
+  [Flat L1 Base (v19 P1+P2, 4.00 MB) ] Exact=4.00 MB (4096.0 KB) | Val-100KB BPB=1.769 (nat96=1.769 | Cls=1.246 + Wrd=0.523) | T1=25.68% T3=38.86% | 20.24 us/tok | 63.9s
+  [Flat L1 Pass-1 Only (8.00 MB)     ] Exact=8.00 MB (8192.0 KB) | Val-100KB BPB=1.745 (nat96=1.749 | Cls=1.235 + Wrd=0.510) | T1=26.09% T3=39.34% | 23.11 us/tok | 68.8s
+  [Flat L1 Joint v19 (P1+P2, 8.00 MB)] Exact=8.00 MB (8192.0 KB) | Val-100KB BPB=1.744 (nat96=1.751 | Cls=1.232 + Wrd=0.512) | T1=25.68% T3=39.46% | 23.37 us/tok | 74.1s
+
+Total v24 wall time (prep_l1): 284.2s
