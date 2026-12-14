@@ -1,0 +1,39 @@
+# v28 Wall #3 Scaling-Law Stack (Pure-Integer Streaming CMS + Warp-Per-Document CUDA)
+CC        ?= gcc
+NVCC      ?= nvcc
+PYTHON    ?= python3
+CUDA_ARCH ?= native
+
+CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
+NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
+
+.PHONY: all cpu cuda audit-fp test-cpu test-gpu clean
+
+all: cpu
+
+cpu: libv28_prefilter.so
+
+libv28_prefilter.so: v28_stream_prefilter.c v28_integer_math.h
+	$(CC) $(CFLAGS) -o $@ v28_stream_prefilter.c
+
+cuda: libv28_cuda.so
+
+libv28_cuda.so: v28_cuda_trainer.cu v28_integer_math.h
+	$(NVCC) $(NVCCFLAGS) -o $@ v28_cuda_trainer.cu
+
+# Verify ZERO floating-point instructions in compiled C99 pre-filter binary
+audit-fp: libv28_prefilter.so
+	@echo "[v28] Auditing libv28_prefilter.so for floating-point instructions..."
+	@FP_CNT=$$(objdump -d libv28_prefilter.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]{2}[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt)[ps][sd]|f(add|sub|mul|div|ld|st|com|chs|abs))/) c++ } END { print c+0 }'); \
+	echo "  FP instruction count = $$FP_CNT"; \
+	test "$$FP_CNT" -eq 0
+
+test-cpu: cpu audit-fp
+	$(PYTHON) v28_scaling_law_suite.py --mode verify_math
+	$(PYTHON) v28_scaling_law_suite.py --mode verify_cms
+
+test-gpu: cpu cuda
+	$(PYTHON) v28_scaling_law_suite.py --mode verify_gpu --cuda-arch $(CUDA_ARCH)
+
+clean:
+	rm -f libv28_prefilter.so libv28_cuda.so

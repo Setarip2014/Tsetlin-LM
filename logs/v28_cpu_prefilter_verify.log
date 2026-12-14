@@ -1,0 +1,37 @@
+make: Entering directory '/home/antigravity/Setarip2014/Tsetlin-LM/v28_scaling'
+[v28] Auditing libv28_prefilter.so for floating-point instructions...
+  FP instruction count = 0
+python3 v28_scaling_law_suite.py --mode verify_math
+============================================================================
+[v28] MODE: verify_math (C99 v28_integer_math.h vs Python Exact Reference)
+============================================================================
+  Tested 65,535 signed int32 inputs [-32767..+32767]:
+    v28_int_tanh_q8 max_abs_diff = 0
+    v28_shr_trunc   max_abs_diff = 0
+    v28_shr4_round  max_abs_diff = 0
+    v28_q6_to_i8    max_abs_diff = 0
+  [PASS] All v28_integer_math.h primitives 100% bit-exact!
+
+python3 v28_scaling_law_suite.py --mode verify_cms
+============================================================================
+[v28] MODE: verify_cms (Streaming CMS Bit-Exact Parity + Neural Smoke Test)
+============================================================================
+  [1/2] Matched-size neural control architecture & byte-cap audit:
+    transformer | cap=16 MB (bf16) | params= 8,359,360 | bf16=15.94 MB | fp32= 31.89 MB
+    transformer | cap=64 MB (bf16) | params=33,368,576 | bf16=63.65 MB | fp32=127.29 MB
+    transformer | cap=16 MB (int8) | params=16,718,208 | int8=15.94 MB | fp32= 63.77 MB
+    transformer | cap=64 MB (int8) | params=66,944,640 | int8=63.84 MB | fp32=255.37 MB
+    deltanet    | cap=16 MB (bf16) | params= 8,345,904 | bf16=15.92 MB | fp32= 31.84 MB
+    deltanet    | cap=64 MB (bf16) | params=33,122,040 | bf16=63.18 MB | fp32=126.35 MB
+    deltanet    | cap=16 MB (int8) | params=16,643,008 | int8=15.87 MB | fp32= 63.49 MB
+    deltanet    | cap=64 MB (int8) | params=66,626,160 | int8=63.54 MB | fp32=254.16 MB
+    [Smoke] transformer: loss=9.062, grad_norm=37.58, int8_loss=9.063
+    [Smoke] deltanet   : loss=9.066, grad_norm=98.33, int8_loss=9.064
+
+  [2/2] Streaming CMS vs exact np.unique parity on WikiText-2 (10.9 MB):
+    CMS Stage-1: 287,745 clauses | emitted=37,102,109 -> cands=784,360 | 4.24s (0.64M tok/s)
+    Stage-1 exact parity across all 14 tiers: missed_above_tie=0, exact_cnt_diff=0
+    O(1) Stage-1 Mapper (50,000 toks): 10.4 ms (4.82M tok/s)
+  [PASS] Streaming CMS front-end + O(1) mapper + neural matched controls ALL VERIFIED!
+
+make: Leaving directory '/home/antigravity/Setarip2014/Tsetlin-LM/v28_scaling'

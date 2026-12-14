@@ -1,0 +1,5 @@
+*.so
+*.o
+v28_data/
+v28_results/
+__pycache__/
