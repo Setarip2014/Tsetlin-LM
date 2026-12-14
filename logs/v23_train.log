@@ -1,0 +1,27 @@
+==================================================================================================================
+v23 COHERENT GENERATIVE SYNTHESIS & INSTRUCTION FOLLOWING ON FROZEN 50 MB WT103 v20 (Stage: train)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators: '\n', '.'(up=76%,ld=92%) | Top-16 Punct Channels: .,-)><'(*"/]@;~|
+  Loaded cached v23 SFT datasets in 0.5s | Train=14,892 | Val-BPB=800 | Val-Synth=200 | IFEval-ZS=208
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 22.1s (write=False enforced)
+  Loaded memmapped Frozen-v20 exact int16 caches: Train=1,420,380 toks, Val=80,263 toks
+
+==================================================================================================================
+STAGE 3 — TRAINING PASS-4E GENERATIVE SFT OVERLAY + ABLATION LADDER (ZERO FLOATS, ZERO BACKPROP)
+==================================================================================================================
+  Trained Data-Discovered Pass-4E-Scope/Ban/Mode in 0.6s (ZERO hardcoded words!):
+    Scope-CAM tau_forbid=360 | Mode Acc=87.4% | Target-Items Acc=87.0% | Target-Sents Acc=58.1%
+    Auto-Discovered Active Global Bans: none
+  Built Pass-4E-A Clause Tables in 3.4s: S1=38,000 rows, S2=48,000 ragged rows (2,375,350 weights)
+  [0. Frozen v20 Alone (0-Shot, NO Pass-4E)    ] BPB@96=2.956 | CalBPB=2.617(192/160) | T1=18.63% | T3=28.87% |  30.4 us/tok
+  [1. Pass-4E-A Alone (NO Frozen v20)          ] BPB@96=1.947 | CalBPB=1.926(112/96) | T1=25.69% | T3=39.37% |  14.8 us/tok (77.2s)
+      Learned Prompt XAttn+POPCNT Weights: w_xcls=[75, 127, 36, 69] | w_xwrd(inst,ctx,para_i,para_c)=[302, 351, 33, 86]
+  [2. v23 Pass-4E-A Local (NO Struct/NO XAttn) ] BPB@96=1.806 | CalBPB=1.765(128/112) | T1=29.81% | T3=43.44% |  37.9 us/tok (46.0s)
+  [3. v23 Pass-4E-A Full (+Struct +XAttn +POP) ] BPB@96=1.837 | CalBPB=1.760(144/112) | T1=30.90% | T3=44.75% |  48.6 us/tok (80.3s)
+      Learned Prompt XAttn+POPCNT Weights: w_xcls=[60, 101, -15, 63] | w_xwrd(inst,ctx,para_i,para_c)=[190, 322, 83, 51]
+  [4. v23 UNIFIED Full int8 (+Pass-4E-B Splits)] BPB@96=1.817 | CalBPB=1.748(128/112) | T1=31.33% | T3=45.25% |  52.0 us/tok | 21.75 MB (45.1s)
+  [5. v23 UNIFIED 4.00 MB CSR + Recalib        ] BPB@96=1.836 | CalBPB=1.770(128/112) | T1=31.00% | T3=44.63% |  48.2 us/tok | 3.64 MB (thr=113)
+  [6. v23 UNIFIED 8.00 MB CSR + Recalib        ] BPB@96=1.829 | CalBPB=1.756(128/112) | T1=31.20% | T3=44.98% |  59.3 us/tok | 7.63 MB (thr=37)
+  Saved v23 Pass-4E checkpoint -> /tmp/v23_pass4e_ckpt.npz
+
+Total v23 wall time (train): 383.8s

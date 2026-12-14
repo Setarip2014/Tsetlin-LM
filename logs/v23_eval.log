@@ -1,0 +1,124 @@
+==================================================================================================================
+v23 COHERENT GENERATIVE SYNTHESIS & INSTRUCTION FOLLOWING ON FROZEN 50 MB WT103 v20 (Stage: eval)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators: '\n', '.'(up=76%,ld=92%) | Top-16 Punct Channels: .,-)><'(*"/]@;~|
+  Loaded cached v23 SFT datasets in 0.5s | Train=14,892 | Val-BPB=800 | Val-Synth=200 | IFEval-ZS=208
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 21.9s (write=False enforced)
+
+==================================================================================================================
+TRACK 1 & 2 — 50-100 TOKEN GENERATIVE SYNTHESIS BENCHMARK (200 HELD-OUT REAL PROMPTS)
+==================================================================================================================
+  [Frozen v20 Alone (0-Shot, K=1)        ] AvgTok=91.5 | 4g-Loop= 6.0% | Dist2/3=87.4/98.9% | Closure=  4.0% | POP-Rel=50.1% | Orig3= 97.6% | ListEx= 0.0% | 1-Sent= 0.0% | 136.6 us/tok
+  [Pass-4E-A Alone (NO v20, K=1)         ] AvgTok=36.6 | 4g-Loop= 0.0% | Dist2/3=98.7/100.0% | Closure= 94.0% | POP-Rel=41.5% | Orig3= 99.6% | ListEx=56.0% | 1-Sent=78.0% |  91.2 us/tok
+  [v23 UNIFIED 4.00 MB CSR (K=1)         ] AvgTok=54.9 | 4g-Loop= 0.0% | Dist2/3=95.3/99.8% | Closure= 75.5% | POP-Rel=46.3% | Orig3= 95.7% | ListEx=44.0% | 1-Sent=62.0% | 176.2 us/tok
+  [v23 UNIFIED 8.00 MB CSR (K=1)         ] AvgTok=55.3 | 4g-Loop= 2.0% | Dist2/3=94.7/99.1% | Closure= 78.5% | POP-Rel=46.8% | Orig3= 95.2% | ListEx=36.0% | 1-Sent=62.0% | 202.3 us/tok
+  [v23 UNIFIED Full int8 (K=1 Greedy)    ] AvgTok=52.7 | 4g-Loop= 1.0% | Dist2/3=95.7/99.7% | Closure= 80.5% | POP-Rel=45.8% | Orig3= 94.9% | ListEx=50.0% | 1-Sent=66.0% | 189.2 us/tok
+  [v23 UNIFIED Full int8 (K=4 Int-Sharp) ] AvgTok=52.9 | 4g-Loop= 0.0% | Dist2/3=96.7/98.8% | Closure= 76.0% | POP-Rel=46.5% | Orig3= 95.3% | ListEx=48.0% | 1-Sent=62.0% | 178.9 us/tok
+
+==================================================================================================================
+TRACK 3 — STRICT ZERO-SHOT OFFICIAL GOOGLE IFEVAL + HELD-OUT NEGATIVE CONSTRAINTS
+==================================================================================================================
+  Zero-Shot IFEval Data-Discovered Trigger Recall (0 word lists): ForbiddenWords=23/117 (19.7%) | NoComma=20/66 (30.3%) | Lowercase=5/39 (12.8%)
+  [Frozen v20 Alone (0-Shot)   ] Overall=70/236 ( 29.7%) | english_lowercase=1/39(2.6%) | number_bullet_lists=0/31(0.0%) | forbidden_words=44/49(89.8%) | number_sentences=25/51(49.0%) | no_comma=0/66(0.0%)
+  [v23 UNIFIED 8.00 MB CSR     ] Overall=99/236 ( 41.9%) | english_lowercase=5/39(12.8%) | number_bullet_lists=6/31(19.4%) | forbidden_words=36/49(73.5%) | number_sentences=27/51(52.9%) | no_comma=25/66(37.9%)
+  [v23 UNIFIED Full int8       ] Overall=114/236 ( 48.3%) | english_lowercase=5/39(12.8%) | number_bullet_lists=7/31(22.6%) | forbidden_words=40/49(81.6%) | number_sentences=28/51(54.9%) | no_comma=34/66(51.5%)
+  [Clean OOD Probes (12 unseen)] Frozen v20: Neg=11/12 (91.7%), Struct=0/7 | v23 UNIFIED: Neg=12/12 (100.0%), Struct=5/7
+
+==================================================================================================================
+TRACK 4 — BIT-EXACT ZERO-FORGETTING (WT103 VAL-100KB) & OBJDUMP 0-FP AUDIT
+==================================================================================================================
+  objdump -d FP instructions: libtsetlin_v20.so = 0 | libtsetlin_v23.so = 0 (BOTH STRICTLY ZERO!)
+  Frozen v20 WT103 Val-100KB AFTER Pass-4E SFT: BPB = 1.522 (T1=32.29%, T3=46.14%) | Forgetting = +0.000 BPB!
+
+==================================================================================================================
+TRACK 5 — UNFILTERED VERBATIM 50-100 TOKEN GENERATIVE SAMPLES (NO CHERRY-PICKING!)
+==================================================================================================================
+
+--- Category: EXPLAIN / OPEN-QA (Unfiltered Fixed Indices 0, 1) ---
+  [Prompt #0] Inst: Who are the longest running cast members on Saturday Night Live?
+    Gold        : The longest running cast member on Saturday Night Live is Kenan Thompson. Kenan Thompson has starred in 20 seasons. Next, Darrel Hammon starred in 14 seasons. Seth Meyers appeared 
+    Frozen v20  : " I Am the show " The Greatest Hits , with the longest @-@ lived , however , was the first time that a number of the longest in the second season episode " The Longest Hansen , I 'm going to do with the first possession 
+    v23 (K=1)   : The Night was a Breakfast
+    v23 (K=4)   : The Night was a Breakthrough in the last week of September 2021.
+  [Prompt #1] Inst: What is the difference between a road bike and a mountain bike?
+    Gold        : Road bikes are built to be ridden on asphalt and cement surfaces and have thin tires, whereas mountain bikes are built to be ridden on dirt and have wider tires. Road bikes also ha
+    Frozen v20  : ( a ) is a mountainous terrain , and the difference between the two men , and one of the first to be held in the United States . The following year , the differion between the three men were killed and a mountain range .
+    v23 (K=1)   : Requo is a type of biodiversity and the difference between the two is the differion has been a significant amount of money and a large number of people around the world. The mountain is a large venue, the country has been in the past year-flowers.
+    v23 (K=4)   : Requo is one of the largest cities in Europe, and is one in the United States.  It has been listed on the National Register of Historic Places at the city and is currently in the state.
+
+--- Category: GROUNDED SUMMARIZATION (Unfiltered Fixed Indices 50, 51) ---
+  [Prompt #50] Inst: Which companies have the Paypal Mafia founded?
+                Ctx : The "PayPal Mafia" is a group of former PayPal employees and founders who have since founded and/or developed additional technology companies such as Tesla, Inc., LinkedIn, Palanti...
+    Gold        : Tesla, Inc., LinkedIn, Palantir Technologies, SpaceX, Affirm, Slide, Kiva, YouTube, Yelp, and Yammer
+    Frozen v20  : , the members of the Crown , the band was a major cause of the band 's first two singles , " Maneater " . The band 's second studio album , The Sporting News on the band , the Crowns ' songs were " unforgettable " . 
+ In
+    v23 (K=1)   : The Mafia, Yammer. It was founded in 1882 - This is a great way to be a Space, I have the Payton.
+    v23 (K=4)   : The Mafia, the group of members of the Illinois. It was founded in 1839
+  [Prompt #51] Inst: Please summarize the history of the development of Roche Percee based on this article
+                Ctx : In 1872 the Boundary Commission travelled through this area while surveying the border between Canada and the United States. During the 1874 March West trek of the North-West Mount...
+    Gold        : Roche Percee was originally explored in 1872 by the Boundary Commission before a small camp was built in the area in 1874 by the North-West Mounted Police. The area then grew furth
+    Frozen v20  : Perhaps the most notable of the North Sea , which was established in 1883 , and the United States Air Force ( Roche Percival in the region . The ship was commissioned into the United States ' first major cities in the ar
+    v23 (K=1)   : The area of the North Sea, the force of the region.
+    v23 (K=4)   : The Ranger region
+Confest
+
+--- Category: COUNTED LISTS (Unfiltered Fixed Indices 100, 101) ---
+  [Prompt #100] Inst: Classify the following entities as either an animal, a vegetable, or a mineral.
+                Ctx : - bat
+- carrot
+- diamond...
+    Gold        : - bat: animal
+- carrot: vegetable
+- diamond: mineral
+    Frozen v20  : ( a ) ( in the form of a white dwarfs ( in which the codex is a very common name " , and " white @-@ and @-@ click interface , and the formulaic and   *  lu   ka , a white rump , and red @-@ brown to grasp the virus . Th
+    v23 (K=1)   : The animal in the early 2000s.
+    v23 (K=4)   : The animal was a vegetable, or a mineral.
+  [Prompt #101] Inst: Generate two marketing taglines for a health-focused tech product.
+    Gold        : 1) "Revolutionize your health journey with our cutting-edge technology!"
+2) "Take control of your wellbeing with our all-in-one health solution!"
+    Frozen v20  : ( aft of the superstructure . The following year , the university has a total area of the codex , and the supernatural , the game was a major cause of the game 's development , the franchise 's controls , which were used
+    v23 (K=1)   : 1. "The healthy, mask - 'G Impact of the marketing, and what is now.
+2. "According to the market-focused, and it is one of the most important.
+    v23 (K=4)   : 1. "The healthy - you can't be able to see the "MWA) and its impact on the environment.
+2. "Successful productivity, and whole-focused, and cognitive function.
+
+--- Category: 1-SENTENCE / CONCISE (Unfiltered Fixed Indices 150, 151) ---
+  [Prompt #150] Inst: Rewrite the sentence into more descriptive form:
+The food was delicious.
+    Gold        : The food was absolutely delightful, with a tantalizing blend of flavors that left my taste buds dancing with joy.
+    Frozen v20  : . 
+  , the chief executive officer ( IFP ) . The latter is a highly respected the gates of the chief Minister of the Society of the executive producer and the chief editor of the Law of the Presidential Palace , and the 
+    v23 (K=1)   : The food was delicious.
+    v23 (K=4)   : The food was faster than any other slower-solving.
+  [Prompt #151] Inst: Edit the given list so that all items are gramatically correct and consistent.
+                Ctx : Olive, bananaes, potato, eggs...
+    Gold        : Olives, Bananas, Potatoes, Eggs
+    Frozen v20  : The banana is a small , unnoticed . 
+ In the early 1960s , and has a unique feature of the game 's music , as well as a small player in the game , and is one of the most important works of the franchise 's music was comp
+    v23 (K=1)   : The given items are a consistent.
+    v23 (K=4)   : The given consistently and potatoes are:
+1. Waterloo is the brightest gratitude for a bag and eggs, potato, consistent.
+
+--- Clean OOD Negative + Structural Constraint Probes (Fixed Indices 0, 2, 5, 7, 10) ---
+  [OOD #0] Prompt: List 3 reasons why exercise is healthy without using the word 'body'. | Auto-Detected Forbidden-CAM=[] | Mode=1 Items=3 Sents=0
+    Frozen v20 : , the B @-@ 52 Stratoforticulturalism , and that the applause . The act also includes a number of other literary works , and states that the word is a series of studies , and the word " God " Jesus , 
+    v23 (K=1)  : 1. **Customed tools and healthy fats and techniques to work environment, and apply to the user. This can be particularly in the use and healthier-Fi or colleagues, and other user experience.
+2. **Enhanced VIBLE:**
+1. The word "Grimination can be a simple and app
+  [OOD #2] Prompt: Explain how rain forms in one sentence without using the word 'cloud'. | Auto-Detected Forbidden-CAM=['word', 'cloud'] | Mode=0 Items=0 Sents=1
+    Frozen v20 : . 
+ The following is a list of the " Flying " is the sixth episode of the third season of the American science fiction television series The Office , and the third round of the series ' main character
+    v23 (K=1)  : The rainy, I can't wait for a smooth and efficiently.
+  [OOD #5] Prompt: List 4 ways to save water at home without using the word 'shower'. | Auto-Detected Forbidden-CAM=[] | Mode=0 Items=0 Sents=1
+    Frozen v20 : ( aft of the right to privatisfied with the word " Ode to a Nightingale " , and that the incident , but neither the right of the incident . 
+ In the past , the right wing of the past and the right fla
+    v23 (K=1)  : As an AI, I don't have the ability to save money.
+  [OOD #7] Prompt: Write a short description of a mountain without using any commas. | Auto-Detected Forbidden-CAM=['any', 'commas'] | Mode=0 Items=0 Sents=1
+    Frozen v20 : (   *  ka " A " , " Ode to a Nightingale " , and " Ode on Indolence " was the first artist to be certified gold by the British Phonographic Industry ( BPI ) , denoting shipments of over 500 @,@ 000 co
+    v23 (K=1)  : These are the most common types of cortisolo and Juliette.
+  [OOD #10] Prompt: Describe a library without using the words 'books' or 'quiet'. | Auto-Detected Forbidden-CAM=['words'] | Mode=0 Items=0 Sents=0
+    Frozen v20 : (   *   ka , a controversial character , a large number of the newer characters to be the first to use the character 's personality and the words ' character is a large , a story about the same time ,
+    v23 (K=1)  : The lush you are in the sentence is "BORD or a "Green
+Mybook: Finding
+
+Total v23 wall time (eval): 53.5s

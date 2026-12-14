@@ -1,0 +1,35 @@
+==================================================================================================================
+v23 COHERENT GENERATIVE SYNTHESIS & INSTRUCTION FOLLOWING ON FROZEN 50 MB WT103 v20 (Stage: neural_ctrl)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators: '\n', '.'(up=76%,ld=92%) | Top-16 Punct Channels: .,-)><'(*"/]@;~|
+  Loaded cached v23 SFT datasets in 0.5s | Train=14,892 | Val-BPB=800 | Val-Synth=200 | IFEval-ZS=208
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 23.6s (write=False enforced)
+
+==================================================================================================================
+STAGE 5 — MATCHED FP32 CleanGPT PRETRAIN -> GENERATIVE SFT CONTROL (BPE-8192)
+==================================================================================================================
+  CleanGPT (BPE-8192): 1,734,912 params (6.62 MB FP32, max_len=224)
+    Pretrain step 120/360 | loss=6.958 | elapsed=52.9s
+    Pretrain step 240/360 | loss=6.365 | elapsed=99.2s
+    Pretrain step 360/360 | loss=6.160 | elapsed=144.1s
+  [CleanGPT Pre-SFT (360 st, 148.3s)] WT103 Val-100KB BPB = 2.256 (T1=12.35%, T3=21.27%) | 10766 us/tok
+    SFT step 120/360 | loss=6.305 | elapsed=45.9s
+    SFT step 240/360 | loss=5.860 | elapsed=93.1s
+    SFT step 360/360 | loss=6.266 | elapsed=139.3s
+  [CleanGPT Post-SFT (360 st, 143.5s)] WT103 Val-100KB BPB = 2.437 (T1=8.27%, T3=14.28%) | CATASTROPHIC FORGETTING = +0.181 BPB!
+  [CleanGPT Post-SFT Val-BPB] Response BPB =  2.454 | T1 = 11.59% | T3 = 20.20%
+  [CleanGPT-SFT Val-Synth (200)] AvgTok=14.9 | 4g-Loop=19.5% | Dist2/3=48.0/49.6% | Closure= 48.5% | POP-Rel=10.1% | Orig3=  0.0% | ListEx= 0.0% | 1-Sent=76.0% | 4455.7 us/tok
+  [CleanGPT-SFT Google IFEval] Overall=12/236 (  5.1%) | english_lowercase=0/39(0.0%) | number_bullet_lists=0/31(0.0%) | forbidden_words=4/49(8.2%) | number_sentences=1/51(2.0%) | no_comma=7/66(10.6%)
+
+  --- CleanGPT-SFT Unfiltered Verbatim Samples (Same Fixed Indices 0, 50, 100, 150) ---
+    [Prompt #0] Who are the longest running cast members on Saturday Night Live?
+      CleanGPT-SFT: The is a first is a first is a first is a first is a first is a first is the "The is a first is a first is a first is the "The is a first is a first is a first is the "The is a "
+    [Prompt #50] Which companies have the Paypal Mafia founded?
+      CleanGPT-SFT: 
+    [Prompt #100] Classify the following entities as either an animal, a vegetable, or a mineral.
+      CleanGPT-SFT: The is a other of the world.
+    [Prompt #150] Rewrite the sentence into more descriptive form:
+The food was delicious.
+      CleanGPT-SFT: The is a other of the world.
+
+Total v23 wall time (neural_ctrl): 357.3s

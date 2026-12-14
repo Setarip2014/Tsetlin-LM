@@ -1,0 +1,11 @@
+==================================================================================================================
+v23 COHERENT GENERATIVE SYNTHESIS & INSTRUCTION FOLLOWING ON FROZEN 50 MB WT103 v20 (Stage: prep)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators: '\n', '.'(up=76%,ld=92%) | Top-16 Punct Channels: .,-)><'(*"/]@;~|
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+  Built & cached strictly disjoint v23 Real SFT Corpus in 26.9s:
+    Train: 14,892 pairs (1,420,380 resp toks) | Mix={'dolly': 6500, 'tulu_if': 2892, 'alpaca': 5500}
+    Val-BPB: 800 pairs (80,263 resp toks / 278,378 B)
+    Val-Synth: 200 prompts (50 Explain/QA + 50 Summarize + 50 Counted-List + 50 1-Sent)
+    Tulu-IF Exclude Val: 30 pairs | Zero-Shot Google IFEval: 208 prompts {'punctuation:no_comma': 66, 'change_case:english_lowercase': 39, 'detectable_format:number_bullet_lists': 31, 'keywords:forbidden_words': 49, 'length_constraints:number_sentences': 51}
+Total v23 wall time (prep): 30.0s

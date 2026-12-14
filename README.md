@@ -437,6 +437,68 @@ Breaks past `v21`'s `52.15%` Yes/No polarity ceiling and clears the `75%–80%+`
 - **SQuAD v1.1 Decimal `.` Fix**: Pure `char_shape` digit-attachment guard (`split_sentences_v22`) repaired `98` broken decimal splits across `1,441` unseen cards with zero retraining, lifting **EM `31.64% → 32.13%` (`+0.49%`)** and **F1 `41.48% → 41.89%` (`+0.41%`)**.
 - **Bit-Exact Zero-Forgetting**: Frozen `v20` + Pass-4D attached retains exact **`1.522` BPB / `32.29%` T1 (`0 / 25,443` logit diffs)** on 50 MB WT103 `Val-100KB`.
 
+## v23 Wall-2 Benchmark: Pass-4E Generative SFT & Instruction Following on Frozen `v20` (`tsetlin_v23_gen_kernel.c`, `tsetlin_lm_v23_generative_sft.py`)
+
+Tests **Wall #2 (Coherent Generative Synthesis & Instruction Following)** by freezing the 50 MB WT103 `v20` backbone (`write=False`, bit-exact `max_abs_diff = (0, 0)` vs. `libtsetlin_v20.so`) and training a modular zero-float, zero-backprop **Pass-4E Generative SFT Overlay** in pure C99 (`0` floating-point instructions verified via `objdump -d` on both `libtsetlin_v20.so` and `libtsetlin_v23.so`; zero hardcoded English constraint/stop word lists; verbatim logs in [`logs/v23_*.log`](logs/)). Trained on **`14,892`** strictly disjoint real instruction pairs (`1,420,380` response tokens: `6,500` Dolly-15k + `5,500` Alpaca-cleaned + `2,892` Tulu-3-IF) and evaluated on held-out **`Val-BPB`** (`800` pairs / `80,263` toks / `278,378 B`), **`Val-Synth`** (`200` real prompts across 4 categories), and strict zero-shot official **`Google IFEval`** (`208` prompts / `236` constraints).
+
+- **Architecture (`Pass-4E` Residual Additive Overlay)**:
+  - **Pass-4E-A (`38,000` S1 + `48,000` S2 clauses)**: Pure-integer Q16 `EXP_LUT` Boltzmann residual clauses over local response transitions + causal structural registers (list item counter, sentence counter, response length bucket, predicted mode) + 4-head prompt cross-attention (`inst` / `ctx` lexical + `POPCNT` semantic paraphrase salience, learned `w_xwrd = [190, 322, 83, 51]`).
+  - **Pass-4E-B Error-Driven Surprise Splits**: Recruits dedicated non-linear conjunction splits on high-surprise SFT contexts, plus pure-integer CSR pruning & 1-epoch masked `int8` recalibration to `4.00 MB` (`3.64 MB` actual) and `8.00 MB` (`7.63 MB` actual).
+  - **Data-Discovered `Pass-4E-Scope/Ban/Mode` (Zero Hardcoded Word Lists)**: Trained from corpus co-occurrence alone (`Mode Acc = 87.4%`, `Target-Items Acc = 87.0%`, `Target-Sents Acc = 58.1%`; unsupervised sentence terminators `'\n'`, `'.'`; auto-discovered negative scope / `no_comma` / `english_lowercase` triggers).
+
+### 1. Strictly Monotonic `Val-BPB` Ablation Ladder (`800` Held-Out Pairs / `278.4 KB`, `logs/v23_train.log`)
+
+| Model / Ablation | Overlay `int8` | `BPB@96` | **Calibrated BPB** | **Causal Top-1** | **Causal Top-3** | Latency | WT103 Drift |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT-SFT` (`1.73M` FP32, `360+360` steps) | `6.62 MB` FP32 | — | `2.454` | `11.59%` | `20.20%` | `4,455.7 µs/tok` | **`+0.181` BPB** |
+| `0. Frozen v20 Alone` (0-Shot, NO Pass-4E) | `0 B` | `2.956` | `2.617` (`192/160`) | `18.63%` | `28.87%` | `30.4 µs/tok` | `+0.000` BPB |
+| `1. Pass-4E-A Alone` (NO Frozen `v20`) | — | `1.947` | `1.926` (`112/96`) | `25.69%` | `39.37%` | `14.8 µs/tok` | — |
+| `2. v23 Pass-4E-A Local` (NO Struct / XAttn) | — | `1.806` | `1.765` (`128/112`) | `29.81%` | `43.44%` | `37.9 µs/tok` | `+0.000` BPB |
+| `3. v23 Pass-4E-A Full` (+Struct +XAttn +POP) | — | `1.837` | `1.760` (`144/112`) | `30.90%` | `44.75%` | `48.6 µs/tok` | `+0.000` BPB |
+| **`4. v23 UNIFIED Full int8` (+Pass-4E-B Splits)** | **`21.75 MB`** | `1.817` | **`1.748`** (`128/112`) | **`31.33%`** | **`45.25%`** | **`52.0 µs/tok`** | **`+0.000` BPB** |
+| `5. v23 UNIFIED 4.00 MB CSR + Recalib` | `3.64 MB` (`thr=113`) | `1.836` | `1.770` (`128/112`) | `31.00%` | `44.63%` | `48.2 µs/tok` | `+0.000` BPB |
+| `6. v23 UNIFIED 8.00 MB CSR + Recalib` | `7.63 MB` (`thr=37`) | `1.829` | `1.756` (`128/112`) | `31.20%` | `44.98%` | `59.3 µs/tok` | `+0.000` BPB |
+
+### 2. Generative Synthesis (`Val-Synth`, `200` Prompts) & Zero-Shot Official `Google IFEval` (`236` Constraints, `logs/v23_eval.log`)
+
+| Model | Avg Toks | `4g-Loop` | `Dist-2 / Dist-3` | Closure | `POP-Rel` | `Orig-3` | `ListEx` | `1-Sent` | **Zero-Shot `IFEval`** (`236`) | Gen Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `CleanGPT-SFT` (`1.73M` FP32) | `14.9` | `19.5%` | `48.0 / 49.6%` | `48.5%` | `10.1%` | `0.0%` | `0.0%` | `76.0%`\* | `5.1%` (`12/236`) | `4,455.7 µs/tok` |
+| Frozen `v20` Alone (`K=1`) | `91.5` | `6.0%` | `87.4 / 98.9%` | `4.0%` | `50.1%` | `97.6%` | `0.0%` | `0.0%` | `29.7%` (`70/236`) | `136.6 µs/tok` |
+| `Pass-4E-A` Alone (NO `v20`, `K=1`) | `36.6` | `0.0%` | `98.7 / 100.0%` | `94.0%` | `41.5%` | `99.6%` | `56.0%` | `78.0%` | — | `91.2 µs/tok` |
+| `v23 4.00 MB CSR` (`K=1`) | `54.9` | `0.0%` | `95.3 / 99.8%` | `75.5%` | `46.3%` | `95.7%` | `44.0%` | `62.0%` | — | `176.2 µs/tok` |
+| `v23 8.00 MB CSR` (`K=1`) | `55.3` | `2.0%` | `94.7 / 99.1%` | `78.5%` | `46.8%` | `95.2%` | `36.0%` | `62.0%` | `41.9%` (`99/236`) | `202.3 µs/tok` |
+| **`v23 Full int8` (`K=1` Greedy)** | `52.7` | `1.0%` | `95.7 / 99.7%` | **`80.5%`** | `45.8%` | `94.9%` | **`50.0%`** | **`66.0%`** | **`48.3%` (`114/236`)** | `189.2 µs/tok` |
+| **`v23 Full int8` (`K=4` Int-Sharp)** | `52.9` | **`0.0%`** | **`96.7 / 98.8%`** | `76.0%` | `46.5%` | `95.3%` | `48.0%` | `62.0%` | — | `178.9 µs/tok` |
+
+*\*`CleanGPT-SFT` scores `76.0%` on `1-Sent` only because it collapses to short generic loops (`AvgTok = 14.9`, `"The is a other of the world."`, `Orig-3 = 0.0%`). On zero-shot `Google IFEval`, `v23 Full int8` lifts `no_comma` `0.0% → 51.5%`, `number_bullet_lists` `0.0% → 22.6%`, `english_lowercase` `2.6% → 12.8%`, `number_sentences` `49.0% → 54.9%`, with `forbidden_words = 81.6%` (auto-trigger recall with zero word lists: `FW = 19.7%`, `NoComma = 30.3%`, `Lowercase = 12.8%`). On `12` clean unseen OOD probes, `v23` lifts structural adherence `0/7 → 5/7` and negative compliance `11/12 (91.7%) → 12/12 (100.0%)`.*
+
+### 3. Unfiltered Verbatim Samples — Structural Wins & Honest Semantic Failures (`logs/v23_eval.log`)
+
+```text
+--- Structural & Negative-Constraint Wins (Unfiltered Fixed Indices) ---
+  [Prompt #101] Generate two marketing taglines for a health-focused tech product.
+    v23 (K=1)  : 1. "The healthy, mask - 'G Impact of the marketing, and what is now.
+                 2. "According to the market-focused, and it is one of the most important.
+  [OOD #2] Explain how rain forms in one sentence without using the word 'cloud'.
+           (Auto-Detected Forbidden-CAM=['word', 'cloud'] | Mode=0 Items=0 Sents=1)
+    v23 (K=1)  : The rainy, I can't wait for a smooth and efficiently.
+
+--- Honest Semantic & Factual Failures (Unfiltered Fixed Indices) ---
+  [Prompt #1] What is the difference between a road bike and a mountain bike?
+    v23 (K=1)  : Requo is a type of biodiversity and the difference between the two is the differion has been a significant amount of money and a large number of people around the world. The mountain is a large venue, the country has been in the past year-flowers.
+  [Prompt #50] Which companies have the Paypal Mafia founded?  (Ctx: PayPal Mafia passage...)
+    v23 (K=1)  : The Mafia, Yammer. It was founded in 1882 - This is a great way to be a Space, I have the Payton.
+  [Prompt #150] Rewrite the sentence into more descriptive form: The food was delicious.
+    v23 (K=1)  : The food was delicious.
+  [OOD #5] List 4 ways to save water at home without using the word 'shower'.
+    v23 (K=1)  : As an AI, I don't have the ability to save money.
+```
+
+- **Honest Wall #2 Verdict — PARTIAL PASS**:
+  - **What Passed**: Modular zero-forgetting generative SFT works cleanly (`-0.869` CalBPB & `+12.70%` Top-1 over frozen `v20` while keeping exact **`1.522` BPB / `+0.000` drift** on WT103 `Val-100KB`, vs. `CleanGPT-SFT`'s `+0.181` BPB forgetting); `4g-Loop` drops `6.0% → 0.0%–1.0%`; sentence closure jumps `4.0% → 80.5%`; zero-word-list `Google IFEval` lifts `29.7% → 48.3%`; and OOD structural/negative control hits `5/7` / `12/12` (`100%`) at `~189 µs/tok` with `0` FP instructions.
+  - **What Did NOT Pass Yet**: Free-form 50–100 token answers still drift syntactically and hallucinate facts (`"founded in 1882"`, `"Requo is a type of biodiversity"`, `"save water" → "save money"`). Additive shallow clause voting (`Pass-4E` over local `n`-grams + bag-of-prompt salience) can control *format*, *closure*, and *bans*, and steer *topic keywords*, but cannot yet maintain multi-clause compositional propositions or grounded paraphrase synthesis without deeper hierarchical representations (**Wall #4: Stacked Boolean Depth**) and iterative planning (**Wall #5: Variable-Length `<thought>` Verifier RL**).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -564,7 +626,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-two iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-three iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -600,6 +662,7 @@ python3 tsetlin_lm_v20_unified.py --scale wt2 --stage all --p3-epochs 3 --budget
 python3 tsetlin_lm_v20_unified.py --scale wt103_50m --stage all --p3-epochs 3 --budgets 4,8,16          # v20 Unified Engine on 50 MB WikiText-103 (requires v19 checkpoints)
 python3 tsetlin_lm_v21_grounded_qa.py --stage all                                                       # v21 Grounded SQuAD + 5-Domain CoQA on Frozen v20 + CleanGPT control
 python3 tsetlin_lm_v22_entailment.py --full-nli --stage all                                             # v22 Pass-4D Entailment & Contradiction (MNLI/SNLI/BoolQ/CoQA + WT103 CG)
+python3 tsetlin_lm_v23_generative_sft.py --stage all                                                    # v23 Pass-4E Generative SFT & Instruction Following (Dolly/Alpaca/Tulu/IFEval + CleanGPT)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

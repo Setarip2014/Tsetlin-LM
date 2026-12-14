@@ -1,0 +1,10 @@
+==================================================================================================================
+v23 COHERENT GENERATIVE SYNTHESIS & INSTRUCTION FOLLOWING ON FROZEN 50 MB WT103 v20 (Stage: v20_cache)
+==================================================================================================================
+  Auto-Discovered Sentence Terminators: '\n', '.'(up=76%,ld=92%) | Top-16 Punct Channels: .,-)><'(*"/]@;~|
+  Loaded cached v23 SFT datasets in 0.5s | Train=14,892 | Val-BPB=800 | Val-Synth=200 | IFEval-ZS=208
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 24.2s (write=False enforced)
+  [BIT-EXACT VERIFIED] libtsetlin_v23 inline Frozen v20 vs libtsetlin_v20: max_abs_diff = (0, 0)
+  Cached Frozen-v20 isolated-pair exact int16 [Train]: 1,420,380 resp toks (801.9 MB) in 36.5s (38,869 tok/s)
+  Cached Frozen-v20 isolated-pair exact int16 [Val  ]: 80,263 resp toks (45.3 MB) in 1.5s (55,309 tok/s)
+Total v23 wall time (v20_cache): 65.0s
