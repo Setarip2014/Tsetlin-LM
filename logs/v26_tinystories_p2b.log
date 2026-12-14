@@ -1,0 +1,22 @@
+
+============================================================================================================================
+TRACK 2 — TINYSTORIES PROSE CHECK [part=2b] (Exact v12 606k BPE-512 Split, Val-12KB = 4,036 toks / 11,985 B)
+Standalone v25 (1L / 6a / 6b-Skip) Pure-Integer Recurrent Boolean LM vs. Fused v12 + v25 vs. DeltaNet (1.443) & MKN-4/5 (1.285)
+============================================================================================================================
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Vocab=BPE-512 (2.97 B/tok) | Train=213,128 toks | Val-12KB=4,036 toks (11,985 B)
+
+  [Part 2B] Equal-Byte <= 251.6 KB Residual Fusion (v12 150 KB Base + v25 vs v12 251.6 KB = 1.333 BPB):
+  Loaded cached v12 150 KB base (150.0 KB) from /tmp/v26_ts_v12_150k.npz
+  v12 Trimmed Base (150.0 KB)             | Val-12KB BPB=1.393 (nat96=1.393) | T1=40.1% T3=56.7%
+  E. Fused v12(150K)+1L(H=64,MH,bd=0)      |  223.2 KB | Val-12KB BPB=1.344 (nat96=1.352, tau=104) | T1= 41.4% T3= 57.7% |  7.78 us/tok | 79.4s
+  F. Fused v12(150K)+6b-Skip(64+32,MH)     |  241.3 KB | Val-12KB BPB=1.337 (nat96=1.344, tau=104) | T1= 40.9% T3= 57.3% |  9.88 us/tok | 59.6s
+  G. Fused v12(150K)+6a(H=64,MH,bd=0)      |  227.4 KB | Val-12KB BPB=1.357 (nat96=1.368, tau=104) | T1= 40.8% T3= 56.6% |  8.32 us/tok | 51.8s
+  H. Fused v12(150K)+6a(H=64,MH,bd=7)      |  227.4 KB | Val-12KB BPB=1.345 (nat96=1.371, tau=114) | T1= 40.6% T3= 57.5% |  8.14 us/tok | 51.1s
+
+--- [0-FP AUDIT] Strict Mnemonic-Column objdump -d Audit ---
+  libtsetlin_v26.so   : 0 FP instructions
+  libtsetlin_v20.so   : 0 FP instructions
+  libtsetlin_v19.so   : 0 FP instructions
+
+Total v26 wall time (tinystories): 259.7s

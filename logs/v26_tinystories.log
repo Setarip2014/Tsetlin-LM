@@ -1,0 +1,25 @@
+
+============================================================================================================================
+TRACK 2 — TINYSTORIES PROSE CHECK (Exact v12 606k BPE-512 Split, Val-12KB = 4,036 toks / 11,985 B)
+Standalone v25 (6a) Pure-Integer Recurrent Boolean LM vs. Fused v12 + v25 (6a) vs. FP32 Gated-DeltaNet (1.443) & MKN-4/5 (1.285)
+============================================================================================================================
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Vocab=BPE-512 (2.97 B/tok) | Train=213,128 toks | Val-12KB=4,036 toks (11,985 B)
+
+  [Part 1] Standalone Pure-Integer Recurrent Boolean LMs (ZERO n-gram table, ZERO floats, ZERO BPTT):
+  A. Standalone v25 6a Frozen-L1 (H=128)   |  241.8 KB | Val-12KB BPB=2.322 (nat96=2.324, tau=90) | T1= 12.0% T3= 22.0% | 28.10 us/tok | 86.1s
+  B. Standalone v25 1L Int-TP (H=128)      |  225.5 KB | Val-12KB BPB=1.501 (nat96=1.517, tau=84) | T1= 35.2% T3= 51.5% | 15.53 us/tok | 128.2s
+  C. Standalone v25 6a Int-TP (H=128, 1H)  |  241.8 KB | Val-12KB BPB=1.619 (nat96=1.625, tau=90) | T1= 29.9% T3= 45.4% | 19.34 us/tok | 149.3s
+  D. Standalone v25 6a Int-TP (H=128, MH)  |  177.8 KB | Val-12KB BPB=1.642 (nat96=1.647, tau=90) | T1= 30.0% T3= 45.8% | 19.76 us/tok | 171.5s
+
+  --- Live Pure-Integer TinyStories Rollouts (B. Standalone v25 1L Int-TP (H=128), ZERO n-gram table, ZERO floats!) ---
+    Prompt 'once upon a time, there was a little boy named max.'
+      [INT-K4] -> once upon a time, there was a little boy named max. timmy was very sad. she wanted to go home. he loved to eat her. the little girl named lily. she was very sad. she had a big, "thank you."
+    Prompt 'once upon a time, there was a little girl named lily.'
+      [INT-K4] -> once upon a time, there was a little girl named lily. timmy loved to play. she loved to play with the fama. one day, timmy's mom asked him to go. she saw her mommy. she saw that her mommy said. they were so proud of the prener and the briphnered. they were very happy to play with her friends. she wanted to go
+    Prompt 'once upon a time, there was a little dragon named zorb.'
+      [INT-K4] -> once upon a time, there was a little dragon named zorb. she had a big box. it was a big pap. he was very happy. /  / once upon a time, there was a boy named timmy. timmy loved to play with a big box in a big house. one day, timmy saw a big, and saw a big bob and said, "you're a p
+    Prompt 'lily and max went to the park.'
+      [INT-K4] -> lily and max went to the park. /  / once upon a time, there was a little girl named lily. she loved to play with the pacy and her mommy and daddy. he was very excited to the park and the bird cuped and she could go home.
+
+  [Part 2] Equal-Byte <= 251.6 KB Residual Fusion (v12 150 KB Base + v25 6a H=64 vs v12 251.6 KB = 1.333 BPB):

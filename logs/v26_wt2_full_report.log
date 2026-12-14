@@ -1,0 +1,110 @@
+
+============================================================================================================================
+TRACK 1 — WIKITEXT-2 OPEN-DOMAIN PROSE BRIDGE [stage=diag, bd=0, only=ALL] (`v20 Unified + v25 1L/6a/6b-Skip`, V = 8,192)
+Stage-1 Residual (V_c=256) fed v19/v20 K=8/256 Multi-Hot Bit-Codes (N_in=256) | Strict Equal-Byte 4.00 MB & 8.00 MB + Full
+============================================================================================================================
+  Loaded cached WT2 v19+v20 checkpoints in 9.3s | Static Overhead=599.5 KB
+  WT2 Train=2,698,410 toks (21,082 chunks, avg len=128.0) | Val-100KB=25,443 toks (100,000 B)
+  Exact Stage-1 footprints (N_in=256 MH, V_c=256): 6a(64)=60.9 KB | 6b-Skip(96+64)=113.0 KB | 1L(128)=129.0 KB | 6a(128)=145.2 KB
+
+--- [PROBE 0] Standalone v25 Stage-1 Probe on WT2 (256 classes, ZERO n-gram table, ZERO floats) ---
+  Standalone v25 1L Int-TP (H=128)       | 129.0 KB | Stage-1 Cls BPB=1.401 (nat96=1.403) | Cls T1=20.09% T3=34.58% | 11.78 us/tok |  0.0s
+  Standalone v25 6b-Skip (H1=96, H2=64)  | 113.0 KB | Stage-1 Cls BPB=1.441 (nat96=1.441) | Cls T1=17.57% T3=32.01% | 12.03 us/tok |  0.0s
+  Standalone v25 6a Int-TP (H=128)       | 145.2 KB | Stage-1 Cls BPB=1.440 (nat96=1.440) | Cls T1=17.73% T3=32.06% | 16.40 us/tok |  0.0s
+
+--- [STAGE A] Strict Equal-Byte 4.00 MB Head-to-Head (v20 4.00 MB vs v20 3.86 MB + v25 <= 0.14 MB, bd=0) ---
+    [4M + 6a(H=64) (cached)] CalBPB=1.714 (nat96=1.714 | Cls=1.201 + Wrd=0.513) | T1=28.61% T3=41.32% (ClsT1=31.56%) | |delta|_std=0.80 nats
+    [4M + 1L(H=128) (cached)] CalBPB=1.708 (nat96=1.708 | Cls=1.195 + Wrd=0.513) | T1=29.01% T3=41.62% (ClsT1=32.03%) | |delta|_std=0.82 nats
+    [4M + 6b-Skip(96+64) (cached)] CalBPB=1.714 (nat96=1.714 | Cls=1.201 + Wrd=0.513) | T1=28.50% T3=41.42% (ClsT1=31.45%) | |delta|_std=0.87 nats
+    [4M + 6a(H=128) (cached)] CalBPB=1.715 (nat96=1.715 | Cls=1.202 + Wrd=0.513) | T1=28.60% T3=41.40% (ClsT1=31.59%) | |delta|_std=0.82 nats
+
+--- [STAGE B] Strict Equal-Byte 8.00 MB Head-to-Head + Ablations (Frozen-L1 vs 1L vs 6b-Skip vs 6a, bd=0) ---
+    [8M + Frozen-L1(128) (cached)] CalBPB=1.702 (nat96=1.708 | Cls=1.203 + Wrd=0.498) | T1=28.19% T3=41.25% (ClsT1=30.99%) | |delta|_std=0.57 nats
+    [8M + 1L Int-TP(128) (cached)] CalBPB=1.687 (nat96=1.693 | Cls=1.189 + Wrd=0.498) | T1=29.12% T3=41.97% (ClsT1=31.87%) | |delta|_std=0.96 nats
+    [8M + 6b-Skip(96+64) (cached)] CalBPB=1.694 (nat96=1.700 | Cls=1.195 + Wrd=0.498) | T1=28.89% T3=41.76% (ClsT1=31.68%) | |delta|_std=1.03 nats
+    [8M + 6a Int-TP(128) (cached)] CalBPB=1.694 (nat96=1.699 | Cls=1.195 + Wrd=0.498) | T1=28.83% T3=41.71% (ClsT1=31.48%) | |delta|_std=0.84 nats
+
+--- [STAGE C] Asymptotic Ceiling (Full Unpruned v20 67.03 MB + v25 <= 0.14 MB, bd=0) ---
+    [Full + 1L Int-TP(128) (cached)] CalBPB=1.675 (nat96=1.684 | Cls=1.185 + Wrd=0.489) | T1=29.20% T3=41.93% (ClsT1=31.92%) | |delta|_std=0.99 nats
+    [Full + 6b-Skip(96+64) (cached)] CalBPB=1.679 (nat96=1.690 | Cls=1.190 + Wrd=0.489) | T1=28.92% T3=41.62% (ClsT1=31.61%) | |delta|_std=1.09 nats
+    [Full + 6a Int-TP(128) (cached)] CalBPB=1.679 (nat96=1.688 | Cls=1.190 + Wrd=0.489) | T1=28.77% T3=41.61% (ClsT1=31.52%) | |delta|_std=0.84 nats
+
+  >> Selected Best Equal-Byte 8.00 MB Residual Variant for Deep Probes & 50 Rollouts: 1L(128) (CalBPB=1.687)
+
+============================================================================================================================
+[DIAG 1] OVERALL VAL-100KB EQUAL-BYTE COMPARISON (25,443 toks / 100,000 B, ZERO FLOATS, ZERO BPTT)
+============================================================================================================================
+  v20 Unified Baseline (4.00 MB)           |  4.00 MB | CalBPB=1.729 (nat96=1.732 | Cls=1.217 + Wrd=0.512) | T1=27.61% T3=40.62% (ClsT1=30.45%) | 43.45 us/tok
+  v20(3.86M) + v25 6a H=64  (<=4.00 MB)    |  3.92 MB | CalBPB=1.714 (nat96=1.714 | Cls=1.201 + Wrd=0.513) | T1=28.61% T3=41.32% (ClsT1=31.56%) | 47.80 us/tok
+  v20(3.86M) + v25 1L H=128 (<=4.00 MB)    |  3.98 MB | CalBPB=1.708 (nat96=1.708 | Cls=1.195 + Wrd=0.513) | T1=29.01% T3=41.62% (ClsT1=32.03%) | 53.86 us/tok
+  v20(3.86M) + v25 6b-Skip  (<=4.00 MB)    |  3.97 MB | CalBPB=1.714 (nat96=1.714 | Cls=1.201 + Wrd=0.513) | T1=28.50% T3=41.42% (ClsT1=31.45%) | 53.02 us/tok
+  v20(3.86M) + v25 6a H=128 (4.00 MB)      |  4.00 MB | CalBPB=1.715 (nat96=1.715 | Cls=1.202 + Wrd=0.513) | T1=28.60% T3=41.40% (ClsT1=31.59%) | 56.57 us/tok
+  v20 Unified Baseline (8.00 MB)           |  8.00 MB | CalBPB=1.709 (nat96=1.715 | Cls=1.211 + Wrd=0.498) | T1=27.80% T3=40.71% (ClsT1=30.47%) | 47.66 us/tok
+  v20(7.86M) + Frozen-L1 H=128 (8.00M)     |  8.00 MB | CalBPB=1.702 (nat96=1.708 | Cls=1.203 + Wrd=0.498) | T1=28.19% T3=41.25% (ClsT1=30.99%) | 56.85 us/tok
+  v20(7.86M) + v25 1L H=128 (<=8.00M)      |  7.98 MB | CalBPB=1.687 (nat96=1.693 | Cls=1.189 + Wrd=0.498) | T1=29.12% T3=41.97% (ClsT1=31.87%) | 53.87 us/tok
+  v20(7.86M) + v25 6b-Skip  (<=8.00M)      |  7.97 MB | CalBPB=1.694 (nat96=1.700 | Cls=1.195 + Wrd=0.498) | T1=28.89% T3=41.76% (ClsT1=31.68%) | 55.09 us/tok
+  v20(7.86M) + v25 6a H=128 (8.00 MB)      |  8.00 MB | CalBPB=1.694 (nat96=1.699 | Cls=1.195 + Wrd=0.498) | T1=28.83% T3=41.71% (ClsT1=31.48%) | 58.18 us/tok
+  v20 Unified Full Ceiling (67.03 MB)      | 67.03 MB | CalBPB=1.688 (nat96=1.697 | Cls=1.199 + Wrd=0.489) | T1=28.23% T3=41.10% (ClsT1=30.90%) | 37.06 us/tok
+  v20 Full + v25 1L H=128   (67.16 MB)     | 67.15 MB | CalBPB=1.675 (nat96=1.684 | Cls=1.185 + Wrd=0.489) | T1=29.20% T3=41.93% (ClsT1=31.92%) | 48.19 us/tok
+  v20 Full + v25 6b-Skip    (67.14 MB)     | 67.14 MB | CalBPB=1.679 (nat96=1.690 | Cls=1.190 + Wrd=0.489) | T1=28.92% T3=41.62% (ClsT1=31.61%) | 48.28 us/tok
+  v20 Full + v25 6a H=128   (67.17 MB)     | 67.17 MB | CalBPB=1.679 (nat96=1.688 | Cls=1.190 + Wrd=0.489) | T1=28.77% T3=41.61% (ClsT1=31.52%) | 51.80 us/tok
+
+--- [DIAG 2] Compositional Novelty & Local-Prior Hijacking Slices (Strict 8.00 MB Equal-Byte) ---
+  Slice                                  |   Toks | v20-8M |  FrzL1 |    +1L |  +Skip |    +6a | d(Bst-v20) | d(Bst-Frz)
+  --------------------------------------------------------------------------------------------------------------------
+  Seen Surface Trigrams (cnt>=5)         |   6078 |  1.590 |  1.583 |  1.570 |  1.576 |  1.577 |     -0.020 |     -0.013
+  Unseen Surface Trigrams (cnt==0)       |  13775 |  1.768 |  1.761 |  1.746 |  1.753 |  1.752 |     -0.022 |     -0.015
+  Unseen/Rare Surface Bigrams (cnt<=2)   |   6172 |  1.815 |  1.810 |  1.790 |  1.797 |  1.798 |     -0.025 |     -0.020
+  Local-Hijack: Top-10 Freq Prev Tok     |   5658 |  1.686 |  1.675 |  1.667 |  1.673 |  1.675 |     -0.018 |     -0.008
+  Post-Surprise Recovery (prev>=6b)      |  12607 |  1.786 |  1.782 |  1.767 |  1.773 |  1.772 |     -0.019 |     -0.015
+  Zero-Exact-Match Recurring Probe       |   3450 |  1.987 |  1.980 |  1.966 |  1.975 |  1.974 |     -0.020 |     -0.014
+
+--- [DIAG 3] 200-Context Unsupervised Paraphrase-Swap Stability Probe (Strict 8.00 MB Equal-Byte) ---
+  Evaluated 200 unseen-bigram paraphrase swaps | Samples: 'into'->'becomes' before 'pl' (y='ank'), 'ank'->'erm' before 'ton' (y='ic'), 'ton'->'ley' before 'ic' (y='lar'), 'caught'->'produced' before 'using' (y='lob'), 'British'->'German' before 'Is' (y='les')
+  v20 Unified Baseline (8.00 MB)       : Orig=1.806 -> Para=1.888 (degrad=+0.082)
+  v20(7.86M) + Frozen-L1 H=128 (8.00M) : Orig=1.812 -> Para=1.885 (degrad=+0.074 | H1-Sim=90.5% | vs v20=-0.003)
+  v20(7.86M) + v25 1L H=128   (<=8.00M): Orig=1.778 -> Para=1.854 (degrad=+0.076 | H1-Sim=95.8% | vs v20=-0.034)
+  v20(7.86M) + v25 6b-Skip    (<=8.00M): Orig=1.795 -> Para=1.871 (degrad=+0.075 | H1-Sim=95.7% | vs v20=-0.017)
+  v20(7.86M) + v25 6a H=128   (8.00 MB): Orig=1.795 -> Para=1.864 (degrad=+0.069 | H1-Sim=96.7% | vs v20=-0.024)
+
+--- [DIAG 4] 50 Held-Out 80-Token Live Causal Rollouts (Strict 8.00 MB, v20 vs v20+1L(128), ZERO Cherry-Picking!) ---
+  [v20 Unified 8.00 MB (K=1 Greedy)      ] 4g-Loop= 98.0% | Dist2/3=62.9/80.8% | TopicRet=42.3%/37.9% ( -4.3%) | ParenBal=  88% QuoteBal=  90% DblFunc=0.59% | 4.3s
+  [v20+1L(128) 8.00 MB (K=1 Greedy)      ] 4g-Loop= 96.0% | Dist2/3=58.8/76.9% | TopicRet=36.9%/33.3% ( -3.5%) | ParenBal=  92% QuoteBal=  92% DblFunc=0.03% | 8.2s
+  [v20 Unified 8.00 MB (K=4 Int-Sharp)   ] 4g-Loop= 62.0% | Dist2/3=82.5/93.9% | TopicRet=45.1%/42.5% ( -2.6%) | ParenBal=  66% QuoteBal=  88% DblFunc=0.48% | 4.3s
+  [v20+1L(128) 8.00 MB (K=4 Sharp)       ] 4g-Loop= 64.0% | Dist2/3=81.3/94.0% | TopicRet=45.7%/38.0% ( -7.7%) | ParenBal=  94% QuoteBal=  96% DblFunc=0.30% | 8.2s
+
+--- Unfiltered Fixed-Index Verbatim 80-Token Rollouts (Indices #0, #10, #25, K=4, Strict 8.00 MB, v20 vs v20+1L(128)) ---
+  [Rollout #0] Prompt :  gammarus , known as the European lobster or common lobster , is a species of clawed lob
+    v20 (8.00 MB)                : by @-@ de @-@ camp , and that the European Union ( and the French Open , and that the British had been in the European Army .  /  The common starling is a relatively small boys has been in all other European Union , and the British flags , and the Irish Sea . The common sections of Scotland . The European Union ( and the German Open , and the Soviet Army , and the
+    v20+1L(128)      (8.00 MB) : bying for the project , and that the project , he has the common in chrometing . The following year , the Hospitallies , such as the Irish Parliament had a common mycologist , the names of the Huka Propaganda ( 2008 )   with a year later , the common starling is similar to those of the names of the same .
+  [Rollout #10] Prompt :  Air included Air Commodore Plans from October 1957 to January 1959 , and Director General Plans and Policy
+    v20 (8.00 MB)                :  = =  /  In October , a CD @-@ shaped film was a commercial success in the United States and Europe . He was the final film of the Year in October 1979 , and the Netherlands , and the final volume of the State , the first of a series of surveys . On October 23 , 2011 , in which he was a significant part in the October United States .  /  In 2007 ,
+    v20+1L(128)      (8.00 MB) :  , and the first part of the National League ( NL ) , and Tabbi , which was released as part of the main League , and the second @-@ placed the first of the series to the third season .  /  The second @-@ highest League ( MVP Awards and TLC ) released in North America . The second @-@ fifth season , the first of the game was a
+  [Rollout #25] Prompt :  , and Union Hotel was built in 1908 . Union Hotel was listed on the National Register of Historic Places in
+    v20 (8.00 MB)                :  1905 , but the National Hurricane Center ( NHSOM . Regarding the country . Its main armored cruisers to the National Reg Scotland .  /  Its main centers , the Jewish community in the early 1970s , and that it was a " welcomed the country . Regrying the main centers , the National Wee . Its trio of The New York
+    v20+1L(128)      (8.00 MB) :  September , after the Second World War , and the National Weister of new Register .  /  In the United States Navy , who was in charge of the National Hurricaneister of telecommunications for the country . In the late 19th century , after the first place , only one company on the island , and was the most common starlings , including the first move is the 19th century . The
+
+--- Classic v20 Wikipedia Prompts (48 Tokens, K=4, Strict 8.00 MB, v20 vs v20+1L(128)) ---
+  [Classic #1]  = Battle of Jutland =  /  The naval battle was fought between the British Grand Fleet and the German High Seas Fleet in May 1916 . During the engagement , the British
+    v20 (8.00 MB)               ->  and French , German and Austria .  /  The Royal Navy was ordered by the German , Austrian and British soldiers . The French , Royal Navy was established between the German and British archaeria . During the French , Austh and German
+    v20+1L(128)      (8.00 MB) ->  Army , the German Light , the French , Austrian and British Royal Australian Army , the Italian German and Ottoman soldiers were killed . British Royal Av Army had been ordered to withdraw from German soldiers and British soldiers killed and French , Ottoman , Italian
+  [Classic #2]  = Pacific Hurricane =  /  The tropical cyclone formed over warm waters in September 1998 and reached peak winds near the coast . As the storm moved north ,
+    v20 (8.00 MB)               ->  with a stronger , and reached a hurricane . The system formed over the northwestern and dissipated the coast . Later that day , the system was upgraded to a tropical storm later . On September 13 , the wind and dissipated the north ,
+    v20+1L(128)      (8.00 MB) ->  a stronger formed over the coast . Most of the storm entered the north , the day before the end of the year , the storm began to take the hurricane . As the day , he moved to a strongle tropical cyclone , the year
+  [Classic #3]  The album was released
+    v20 (8.00 MB)               ->  on September 10 as well as the novel 's first single , the album was nominated for release in September , the song reached the top of the album was started by the novel , the singles chart and the song 's release in the album was "
+    v20+1L(128)      (8.00 MB) ->  by the United Nations and the other five @-@ year run in the 2003   2007 .  /  A third @-@ United States on June 22 , 2003 , the 2010 FIFA World Cups and the those who had been in the United
+
+============================================================================================================================
+v26 WIKITEXT-2 BRIDGE SUMMARY (STRICT EQUAL-BYTE):
+  4.00 MB Cap : v20=1.729 (Cls=1.217, T1=27.61%) -> Best v20+v25=1.708 (Cls=1.195, T1=29.01%) | Delta=-0.021 BPB (Cls -0.022)
+  8.00 MB Cap : v20=1.709 (Cls=1.211, T1=27.80%) -> v20+1L(128)=1.687 (Cls=1.189, T1=29.12%) | Delta=-0.022 BPB (Cls -0.022) | vs Frozen-L1=-0.015
+  Full Ceiling: v20=1.688 (Cls=1.199, T1=28.23%) -> Best Full+v25=1.675 (Cls=1.185, T1=29.20%) | Delta=-0.013 BPB (Cls -0.013)
+============================================================================================================================
+
+--- [0-FP AUDIT] Strict Mnemonic-Column objdump -d Audit ---
+  libtsetlin_v26.so   : 0 FP instructions
+  libtsetlin_v20.so   : 0 FP instructions
+  libtsetlin_v19.so   : 0 FP instructions
+
+Total v26 wall time (wt2): 90.7s

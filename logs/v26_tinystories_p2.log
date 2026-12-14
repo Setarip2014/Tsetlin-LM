@@ -1,0 +1,18 @@
+
+============================================================================================================================
+TRACK 2 — TINYSTORIES PROSE CHECK [part=2] (Exact v12 606k BPE-512 Split, Val-12KB = 4,036 toks / 11,985 B)
+Standalone v25 (1L / 6a / 6b-Skip) Pure-Integer Recurrent Boolean LM vs. Fused v12 + v25 vs. DeltaNet (1.443) & MKN-4/5 (1.285)
+============================================================================================================================
+Loaded 620,000 chars from local file: /tmp/tinystories_620k.txt
+Vocab=BPE-512 (2.97 B/tok) | Train=213,128 toks | Val-12KB=4,036 toks (11,985 B)
+
+  [Part 2A] 6b-Skip Dual-Path Readout (`Rec L1 -> [s1 || FF L2] -> Readout`) Standalone Check:
+  D2. Standalone v25 6b-Skip (96+64, 1H)   |  201.5 KB | Val-12KB BPB=1.590 (nat96=1.599, tau=84) | T1= 30.5% T3= 47.1% | 17.67 us/tok | 123.6s
+
+  [Part 2B] Equal-Byte <= 251.6 KB Residual Fusion (v12 150 KB Base + v25 vs v12 251.6 KB = 1.333 BPB):
+    v12 prep ep 1/3 done (100.7s)
+    v12 prep ep 2/3 done (177.8s)
+    v12 prep ep 3/3 done (255.6s)
+  Cached v12 150 KB base (150.0 KB, prep 365.6s) -> /tmp/v26_ts_v12_150k.npz
+  v12 Trimmed Base (150.0 KB)             | Val-12KB BPB=1.393 (nat96=1.393) | T1=40.1% T3=56.7%
+  E. Fused v12(150K)+1L(H=64,MH,bd=0)      |  223.2 KB | Val-12KB BPB=1.344 (nat96=1.352, tau=104) | T1= 41.4% T3= 57.7% |  6.78 us/tok | 47.4s
