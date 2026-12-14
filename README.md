@@ -653,6 +653,66 @@ Tests whether `v25`'s pure-integer, backprop-free recurrent boolean latches (`In
   - **8.4× Pareto Leap & Zero-N-Gram TinyStories Parity**: On WT2, `7.98 MB` `v20 + v25 1L (129 KB)` beats the `67.03 MB` full unpruned `v20` ceiling on every metric (`1.687` vs `1.688` CalBPB, `1.693` vs `1.697` `nat96`, `1.189` vs `1.199` Stage-1 Cls, `29.12%` vs `28.23%` Top-1, `41.97%` vs `41.10%` Top-3), and on TinyStories standalone `225.5 KB` `v25 1L` (zero n-gram tables) matches backprop-trained Ternary Gated-DeltaNet (`1.501` vs `1.494` BPB, `35.2%` vs `34.7%` Top-1) at **`342×` higher CPU speed**.
   - **Syntactic Closure Solved, Stage-2 Entity Drift Exposed**: On 50 live 80-token WT2 rollouts (`K=4`), `ParenBal` jumped `66% → 94%` (`+28%`), `QuoteBal` jumped `88% → 96%` (`+8%`), and greedy double-function-word glitches dropped `20×` (`0.59% → 0.03%`). However, open-domain **entity/topic coherence** still drifts past ~15–20 tokens (`TopicRet` late-half `42.5% → 38.0%`) because `v25` was attached strictly to Stage-1 (`V_c = 256`), leaving **Stage-2 (`Wrd = 0.498`, within-class word/entity selection)** completely untouched and blind to recurrent state — motivating `v27` (joint Stage-1 + Stage-2 recurrent entity steering).
 
+## v27 Joint Stage-1 + Stage-2 Recurrent Entity Steering (`tsetlin_v27_entity_kernel.c`, `tsetlin_lm_v27_stage2_steering.py`)
+
+Closes the Stage-2 within-class entity drift gap exposed in `v26` while maintaining **zero floats at training & inference** (`0` FP instructions audited across `libtsetlin_v27.so`, `libtsetlin_v26.so`, `libtsetlin_v20.so`, and `libtsetlin_v19.so`), **zero BPTT**, **zero hardcoded dictionaries**, and **strict equal-byte billing** (`<= 4.00 MB` and `<= 8.00 MB`, verbatim report in [`logs/v27_wt2_full_report.log`](logs/v27_wt2_full_report.log)):
+
+- **Block-Diagonal Multi-Timescale Recurrent Banks (`H1 = 256`, `G = 4` banks × `64` bipolar latches)**: Doubles recurrent bit capacity (`128 → 256`) at identical recurrent compute (`4 × 64² = 16,384` ops = `128²`) and `16 KB/matrix` recurrent footprint across fast local syntax (Bank 0), clause/bracket scope (Bank 1), sentence/discourse (Bank 2), and multi-timescale entity/topic persistence (Bank 3).
+- **Factorized Joint Stage-1 + Stage-2 Readout & Credit (`W_out_cls [256, 256]` + `W_out_wrd [H_s2, 8192]`)**:
+  - `W_out_wrd` sits in class-contiguous slot order reading Bank 3 (`s1[H1 - H_s2 .. H1 - 1]`), running factorized Stage-2 Boltzmann softmax over only `Mc <= 80` candidate words in true class `y_c` during training (~1% compute overhead) and Top-6/Top-8 classes during live causal decode (`+2.7–5.5 µs/tok`).
+  - **Sparse Class-Triggered Pure-Integer L1-Adam**: Only updates `W_out_wrd` columns for classes visited in each mini-batch, preventing phantom weight decay on rare entity classes.
+  - **Joint Stage-1 + Stage-2 `Int-TP` Credit + Q12 `Int-eProp`**: Drives Bank 3 latches with both Stage-1 syntactic error (`err_c`) and direct Stage-2 within-class entity error (`err_w`).
+- **Zero-Table 2-Hash Non-Glue Lexical Entity Bloom (`N_in = 512`, `K = 10` = `8` MH + `2` deterministic lexical hashes)**: Tested head-to-head against Pure Multi-Hot (`N_in = 256`, `K = 8`) at identical byte caps.
+
+### WikiText-2 (`V = 8,192`, `Val-100KB = 25,443` toks / `100,000 B`, Strict Equal-Byte & Ablations)
+
+| Model (`2.70M` Train Toks, `0` FP, `0` BPTT) | Size | `CalBPB` | `nat96` | `Stage-1 Cls` | **`Stage-2 Wrd`** | `Causal T1` | `Causal T3` | `LIVE µs/tok` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v20 Unified Baseline (4.00 MB)` | `4.00 MB` | `1.729` | `1.732` | `1.217` | `0.512` | `27.61%` | `40.62%` | `37.20` |
+| `v26 Winner: 1L (128, S1-only) <=4M` | `3.98 MB` | `1.708` | `1.708` | `1.195` | `0.513` | `29.01%` | `41.62%` | `57.78` |
+| `v27-Compact S1+S2 (256, H_s2=32, MH)` | `4.00 MB` | `1.699` | `1.699` | `1.199` | `0.499` | `28.90%` | `41.55%` | `59.50` |
+| **`v27-Compact S1+S2 (256, H_s2=32, MH+Lex)`** | **`4.00 MB`** | **`1.695`** | **`1.696`** | **`1.197`** | **`0.498`** | `28.80%` | `41.56%` | `60.70` |
+| `v20 Unified Baseline (8.00 MB)` | `8.00 MB` | `1.709` | `1.715` | `1.211` | `0.498` | `27.80%` | `40.71%` | `51.68` |
+| `v27-A Frozen-L1 (256, S1+S2, MH)` *(ablation)* | `8.00 MB` | `1.706` | `1.711` | `1.206` | `0.501` | `28.22%` | `40.97%` | `77.21` |
+| `v27-B S1-Only Scale (256, H_s2=0, MH)` *(ablation)* | `8.00 MB` | `1.689` | `1.695` | `1.191` | `0.499` | `28.87%` | `41.82%` | `71.21` |
+| `v26 Winner: 1L (128, S1-only) <=8M` | `7.98 MB` | `1.687` | `1.693` | `1.189` | `0.498` | `29.12%` | `41.97%` | `68.49` |
+| `v27-C Joint S1+S2 (256, H_s2=64, MH)` | `8.00 MB` | `1.677` | `1.682` | `1.190` | `0.487` | **`29.11%`** | `41.84%` | `70.00` |
+| **`v27-D Joint S1+S2 (256, H_s2=64, MH+Lex)`** | **`8.00 MB`** | **`1.674`** | **`1.679`** | **`1.188`** | **`0.486`** | `29.08%` | `41.85%` | `77.07` |
+| `v20 Unified Full Ceiling (67.03 MB)` | `67.03 MB` | `1.688` | `1.697` | `1.199` | `0.489` | `28.23%` | `41.10%` | `37.65` |
+| `v26 Full + 1L (128, S1-only)` | `67.15 MB` | `1.675` | `1.684` | `1.185` | `0.489` | `29.20%` | `41.93%` | `48.98` |
+| `v27 Full + Joint S1+S2 (256, MH)` | `67.76 MB` | `1.668` | `1.678` | `1.185` | `0.484` | **`29.27%`** | `41.87%` | `62.84` |
+| **`v27 Full + Joint S1+S2 (256, MH+Lex)`** | **`67.89 MB`** | **`1.666`** | **`1.676`** | **`1.184`** | **`0.482`** | `29.25%` | `41.89%` | `61.72` |
+
+```text
+[DIAG 2] Compositional Novelty & Recurring Entity Slices (Strict 8.00 MB Equal-Byte):
+  All 6 slices beat v26 (-0.011 to -0.033 BPB), led by long-range entity recurrence:
+    Zero-Exact-Match Recurring Probe (3,450 toks): 1.987 (v20) | 1.966 (v26 & S1-256) -> 1.933 (v27-D, -0.033 vs v26)
+    Unseen/Rare Surface Bigrams (cnt<=2)         : 1.815 (v20) | 1.790 (v26)          -> 1.772 (v27-D, -0.017 vs v26)
+    Unseen Surface Trigrams (cnt==0)             : 1.768 (v20) | 1.746 (v26)          -> 1.731 (v27-D, -0.015 vs v26)
+
+[DIAG 3] 200-Context Unseen-Bigram Paraphrase-Swap Stability Probe (Strict 8.00 MB Equal-Byte):
+  v20 Unified Baseline (8.00 MB)       : Orig=1.806 -> Para=1.888 (degrad=+0.082)
+  v26 Winner 1L(128, S1-only) (7.98 MB): Orig=1.778 -> Para=1.854 (degrad=+0.076 | H1-Sim=95.8% | vs v20=-0.034)
+  v27-C Joint S1+S2 Pure-MH   (8.00 MB): Orig=1.754 -> Para=1.826 (degrad=+0.073 | H1-Sim=94.5% | vs v20=-0.062)
+  v27-D Joint S1+S2 MH+Lex    (8.00 MB): Orig=1.754 -> Para=1.814 (degrad=+0.061 | H1-Sim=93.9% | vs v20=-0.074)
+
+[DIAG 4] 50 Held-Out 80-Token Live Causal Rollouts (Strict 8.00 MB Equal-Byte, K=4 Int-Sharp):
+  v20 Unified (8.00 MB)         : 4g-Loop=62.0% | Dist2/3=82.5/93.9% | TopicRet=45.1%/42.5% | Paren=66% Quote=88% DblFunc=0.48%
+  v26 1L(128) S1-Only (7.98 MB) : 4g-Loop=64.0% | Dist2/3=81.3/94.0% | TopicRet=45.7%/38.0% | Paren=94% Quote=96% DblFunc=0.30%
+  v27-D Joint MH+Lex  (8.00 MB) : 4g-Loop=84.0% | Dist2/3=73.4/90.1% | TopicRet=48.8%/41.4% | Paren=90% Quote=94% DblFunc=0.16%
+
+Classic Prompt #3 (' The album was released', 48 toks, K=4, Strict 8.00 MB):
+  v26 (7.98 MB)   -> by the United Nations and the other five @-@ year run in the 2003 2007 . / A third @-@ United States on June 22 , 2003 , the 2010 FIFA World Cups ...
+  v27-D (8.00 MB) -> in Japan in Germany , and was the first time an album of the soundtrack , and the song was written by series creator and executive producer . The album features a single song in Germany , and was the third release of the album , and that
+[0-FP AUDIT] libtsetlin_v27.so: 0 | libtsetlin_v26.so: 0 | libtsetlin_v20.so: 0 | libtsetlin_v19.so: 0 FP instructions
+```
+
+- **Key Takeaways & Candid Limits**:
+  - **Causal Proof of Joint Stage-2 Credit**: `v27-A Frozen-L1` (`train_l1=0`) fails to steer Stage 2 (`Wrd = 0.501`, worse than `0.499` base), and `v27-B S1-Only Scale` (`H1=256`, `H_s2=0`) stalls at `1.689` (`Wrd = 0.499`). Enabling Joint Stage-1+2 `Int-eProp + Int-TP` slashes `Wrd` to `0.487` (`Pure-MH`) and **`0.486` (`MH+Lex`)**, cutting `-0.032 BPB` vs Frozen-L1 and `-0.015 BPB` vs S1-Only at equal bytes.
+  - **8.4×–16.8× Pareto Jump**: `4.00 MB` `v27-Compact` (`1.695`, `nat96=1.696`) beats `8.00 MB` `v20` (`1.709`) at half the size and edges `67.03 MB` Full `v20` on `nat96`/`Cls`/`T1`/`T3` at `16.8×` smaller size; `8.00 MB` `v27-D` (`1.674`, `nat96=1.679`) beats `67.15 MB` Full `v26` (`1.675`, `nat96=1.684`) at `8.4×` smaller size; and `Full + v27` hits **`1.666` CalBPB** (`Wrd = 0.482`, `29.25%` T1, `61.7 µs/tok`).
+  - **Entity Recovery + Paraphrase Buffering**: `v27-D` recovered `TopicRet` by `+3.1% / +3.4%` (`48.8% / 41.4%` vs `v26`'s `45.7% / 38.0%`) while preserving `ParenBal = 90%`, `QuoteBal = 94%`, cutting `DblFunc` to `0.16%`, and achieving the lowest paraphrase degradation (`+0.061` vs `v20`'s `+0.082`).
+  - **Honest Limits**: Under the matched `K=4` `p²` sharp sampler (`12`-token content-only recency window), sharper 256-latch slow-gate recurrence raised `4g-Loop` from `64% → 84%` (`Dist2/3 = 73.4/90.1%`), and on unfiltered rare-entity prompts (`"gammarus"`, `"Air Commodore Plans"`) the `2.7M`-token WT2 Bank-3 latches still drift toward frequent corpus topics (`song`, `storm`, `year`) — highlighting dynamic read/write working memory and larger pretraining corpora as the next frontiers.
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -780,7 +840,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-six iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-seven iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -820,6 +880,7 @@ python3 tsetlin_lm_v23_generative_sft.py --stage all                            
 python3 tsetlin_lm_v24_stacked_depth.py --stage all                                                     # v24 Wall #4 Falsification: Frozen Stacked L1->L2 vs Equal-Byte Flat (WT2)
 python3 tsetlin_lm_v25_credit_assignment.py --task all --epochs 16                                      # v25 Option-A Kill-Test: Pure-Integer Int-eProp + Int-TP/Int-DFA (Nested-SVA & Dyck-2)
 python3 tsetlin_lm_v26_prose_bridge.py --track all --wt2-epochs 2 --ts-epochs 12                        # v26 Open-Domain Prose Bridge: v20 + v25 Int-eProp + Int-TP (WT2 + TinyStories)
+python3 tsetlin_lm_v27_stage2_steering.py --stage all --epochs 2                                        # v27 Joint Stage-1 + Stage-2 Recurrent Entity Steering (WT2 4M / 8M / Full)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
