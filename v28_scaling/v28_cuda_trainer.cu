@@ -176,13 +176,13 @@ __global__ void v28_cuda_4head_popcnt_attn_kernel(
     if (t >= N) return;
 
     uint8_t *cnt_out = out_acnts + (size_t)t * V28_N_HEADS;
-    if (t < 3) {
-        out_acls[t] = 255u;
+    if (t == 0) {
+        out_acls[0] = 255u;
         for (int h = 0; h < V28_N_HEADS; h++) cnt_out[h] = 0u;
         return;
     }
 
-    /* Causal rolling Q_doc from last 16 non-glue content tokens before t (exact match to v20!) */
+    /* Causal rolling Q_doc from last 16 non-glue content tokens in ids[0..t-1] (exact match to CPU v20!) */
     uint8_t bit_cnt[128];
     for (int b = 0; b < 128; b++) bit_cnt[b] = 0u;
     int32_t r_fill = 0;
@@ -195,79 +195,129 @@ __global__ void v28_cuda_4head_popcnt_attn_kernel(
         while (pd0) { int b = v28_ctz64(pd0); pd0 &= pd0 - 1ULL; bit_cnt[b]++; }
         while (pd1) { int b = v28_ctz64(pd1); pd1 &= pd1 - 1ULL; bit_cnt[64 + b]++; }
     }
-    uint8_t thresh = (r_fill >= 4) ? 2u : 1u;
     uint64_t qdoc0 = 0ULL, qdoc1 = 0ULL;
-    for (int b = 0; b < 64; b++) {
-        if (bit_cnt[b] >= thresh)      qdoc0 |= (1ULL << b);
-        if (bit_cnt[64 + b] >= thresh) qdoc1 |= (1ULL << b);
+    int32_t  qdoc_pop = 0;
+    if (r_fill > 0) {
+        uint8_t thresh = (r_fill >= 4) ? 2u : 1u;
+        for (int b = 0; b < 64; b++) {
+            if (bit_cnt[b] >= thresh)      qdoc0 |= (1ULL << b);
+            if (bit_cnt[64 + b] >= thresh) qdoc1 |= (1ULL << b);
+        }
+        qdoc_pop = v28_pop128(qdoc0, qdoc1);
     }
-    int32_t qdoc_pop = v28_pop128(qdoc0, qdoc1);
-
-    uint16_t t1 = ids[t - 1], t2 = ids[t - 2];
-    uint64_t t1_s0 = sig_syn[(size_t)t1 * 2u], t1_s1 = sig_syn[(size_t)t1 * 2u + 1u];
-    int32_t  t1_sp = v28_pop128(t1_s0, t1_s1);
-    uint64_t t2_s0 = sig_syn[(size_t)t2 * 2u], t2_s1 = sig_syn[(size_t)t2 * 2u + 1u];
-    int32_t  t2_sp = v28_pop128(t2_s0, t2_s1);
-    uint64_t qn0 = q_next[(size_t)t1 * 2u], qn1 = q_next[(size_t)t1 * 2u + 1u];
-    int32_t  qn_p = v28_pop128(qn0, qn1);
-
-    int32_t lo = t - V28_ATTN_WIN;
-    if (lo < 1) lo = 1;
 
     uint16_t h_tok[V28_N_HEADS][V28_ATTN_K];
-    int32_t  h_sc[V28_N_HEADS][V28_ATTN_K];
+    int32_t  h_log[V28_N_HEADS][V28_ATTN_K];
     int32_t  h_cnt[V28_N_HEADS] = {0, 0, 0, 0};
 
-    for (int32_t j = t - 2; j >= lo; j--) {
-        int32_t dist = t - j;
-        int32_t rec = (dist <= 32) ? 24 : ((dist <= 96) ? 16 : ((dist <= 192) ? 8 : 0));
-        uint16_t tok_j = ids[j];
-        uint16_t nxt_j = ids[j + 1];
+    uint16_t t1 = ids[t - 1];
+    uint16_t t2 = (t >= 2) ? ids[t - 2] : 65535u;
+    uint16_t t3 = (t >= 3) ? ids[t - 3] : 65535u;
+    uint8_t  c1 = tok_to_cls[t1];
+    uint8_t  c2 = (t >= 2) ? tok_to_cls[t2] : 255u;
 
-        if (tok_j == t1) {
-            int32_t sc0 = 100 + rec;
-            if (j >= 1 && ids[j - 1] == t2) sc0 += 48;
-            insert_top8_dev(h_tok[0], h_sc[0], &h_cnt[0], nxt_j, sc0);
-        }
-        if (tok_j != t1 && t1_sp > 0) {
-            uint64_t js0 = sig_syn[(size_t)tok_j * 2u], js1 = sig_syn[(size_t)tok_j * 2u + 1u];
-            int32_t d1 = v28_dice128_q8(t1_s0, t1_s1, t1_sp, js0, js1, v28_pop128(js0, js1));
-            if (d1 >= 34) {
-                int32_t sc1 = d1 + (rec >> 1);
-                if (j >= 1 && t2_sp > 0) {
-                    uint16_t pj = ids[j - 1];
-                    if (pj == t2) sc1 += 40;
-                    else {
-                        uint64_t p0 = sig_syn[(size_t)pj * 2u], p1 = sig_syn[(size_t)pj * 2u + 1u];
-                        sc1 += v28_dice128_q8(t2_s0, t2_s1, t2_sp, p0, p1, v28_pop128(p0, p1)) >> 1;
+    uint64_t t1_s0 = sig_syn[(size_t)t1 * 2u], t1_s1 = sig_syn[(size_t)t1 * 2u + 1u];
+    int32_t  t1_sp = v28_pop128(t1_s0, t1_s1);
+    uint64_t t1_d0 = sig_doc[(size_t)t1 * 2u], t1_d1 = sig_doc[(size_t)t1 * 2u + 1u];
+    int32_t  t1_dp = v28_pop128(t1_d0, t1_d1);
+
+    uint64_t qn0 = q_next[(size_t)t1 * 2u], qn1 = q_next[(size_t)t1 * 2u + 1u];
+    int32_t  qnp = v28_pop128(qn0, qn1);
+
+    uint64_t t2_s0 = 0ULL, t2_s1 = 0ULL, t2_d0 = 0ULL, t2_d1 = 0ULL;
+    int32_t  t2_sp = 0, t2_dp = 0;
+    if (t >= 2) {
+        t2_s0 = sig_syn[(size_t)t2 * 2u]; t2_s1 = sig_syn[(size_t)t2 * 2u + 1u]; t2_sp = v28_pop128(t2_s0, t2_s1);
+        t2_d0 = sig_doc[(size_t)t2 * 2u]; t2_d1 = sig_doc[(size_t)t2 * 2u + 1u]; t2_dp = v28_pop128(t2_d0, t2_d1);
+    }
+
+    int32_t win_lo   = (t > V28_ATTN_WIN) ? (t - V28_ATTN_WIN) : 0;
+    int32_t win_long = (t > 512) ? (t - 512) : 0;
+
+    for (int32_t p = t - 1; p >= win_lo; p--) {
+        uint16_t wp = ids[p];
+        int32_t dist = (t - 1) - p;
+        int32_t rec = (dist < 16) ? 18 : ((dist < 64) ? 10 : ((dist < 144) ? 4 : 0));
+
+        uint64_t wp_s0 = sig_syn[(size_t)wp * 2u], wp_s1 = sig_syn[(size_t)wp * 2u + 1u];
+        int32_t  wp_sp = v28_pop128(wp_s0, wp_s1);
+        uint64_t wp_d0 = sig_doc[(size_t)wp * 2u], wp_d1 = sig_doc[(size_t)wp * 2u + 1u];
+        int32_t  wp_dp = v28_pop128(wp_d0, wp_d1);
+
+        /* HEAD 0 (Exact/Strong Induction) & HEAD 1 (Fuzzy Bitwise Semantic Induction) */
+        if (p <= t - 2) {
+            uint16_t v_next = ids[p + 1];
+            int exact1 = (wp == t1);
+            int32_t sim1 = 0;
+            if (exact1) {
+                sim1 = 148;
+            } else if (c1 >= 24u && tok_to_cls[wp] >= 24u) {
+                int32_t ss = v28_dice128_q8(wp_s0, wp_s1, wp_sp, t1_s0, t1_s1, t1_sp);
+                if (t1_dp > 0 && wp_dp > 0) {
+                    int32_t sd = v28_dice128_q8(wp_d0, wp_d1, wp_dp, t1_d0, t1_d1, t1_dp);
+                    sim1 = (sd * 2 + ss) / 3;
+                } else {
+                    sim1 = ss;
+                }
+            }
+
+            if (sim1 >= 44) {
+                int exact2 = (p >= 1 && t >= 2 && ids[p - 1] == t2);
+                int same_c2 = (p >= 1 && t >= 2 && tok_to_cls[ids[p - 1]] == c2);
+                int32_t sim2 = 0;
+                if (exact2) {
+                    sim2 = 148;
+                } else if (p >= 1 && t >= 2) {
+                    uint16_t wp2 = ids[p - 1];
+                    uint64_t w2s0 = sig_syn[(size_t)wp2 * 2u], w2s1 = sig_syn[(size_t)wp2 * 2u + 1u];
+                    int32_t ss2 = v28_dice128_q8(w2s0, w2s1, v28_pop128(w2s0, w2s1), t2_s0, t2_s1, t2_sp);
+                    uint64_t w2d0 = sig_doc[(size_t)wp2 * 2u], w2d1 = sig_doc[(size_t)wp2 * 2u + 1u];
+                    int32_t w2dp = v28_pop128(w2d0, w2d1);
+                    if (t2_dp > 0 && w2dp > 0) {
+                        int32_t sd2 = v28_dice128_q8(w2d0, w2d1, w2dp, t2_d0, t2_d1, t2_dp);
+                        sim2 = (ss2 + sd2) >> 1;
+                    } else {
+                        sim2 = ss2;
                     }
+                    if (same_c2 && sim2 < 56) sim2 = 56;
                 }
-                insert_top8_dev(h_tok[1], h_sc[1], &h_cnt[1], nxt_j, sc1);
+                int exact3 = (exact1 && exact2 && p >= 2 && t >= 3 && ids[p - 2] == t3);
+                int32_t a_ind = sim1 + sim2 + (exact3 ? 112 : 0) + rec;
+
+                if (exact1 && (exact2 || same_c2 || sim2 >= 36)) {
+                    insert_top8_dev(h_tok[0], h_log[0], &h_cnt[0], v_next, a_ind);
+                } else if ((!exact1 && sim1 >= 52 && (exact2 || sim2 >= 32)) || (exact1 && sim2 >= 20 && sim2 < 36)) {
+                    insert_top8_dev(h_tok[1], h_log[1], &h_cnt[1], v_next, a_ind);
+                }
             }
         }
-        if (tok_to_cls[tok_j] >= 24u && qn_p > 0) {
-            uint64_t js0 = sig_syn[(size_t)tok_j * 2u], js1 = sig_syn[(size_t)tok_j * 2u + 1u];
-            int32_t syn_m = v28_dice128_q8(qn0, qn1, qn_p, js0, js1, v28_pop128(js0, js1));
-            if (syn_m >= 18) {
-                int32_t doc_m = 0;
-                if (qdoc_pop > 0) {
-                    uint64_t jd0 = sig_doc[(size_t)tok_j * 2u], jd1 = sig_doc[(size_t)tok_j * 2u + 1u];
-                    doc_m = v28_dice128_q8(qdoc0, qdoc1, qdoc_pop, jd0, jd1, v28_pop128(jd0, jd1));
-                }
-                insert_top8_dev(h_tok[2], h_sc[2], &h_cnt[2], tok_j, syn_m + doc_m + (rec >> 1));
+
+        /* HEAD 2 (Syntactic-Slot Q_next x Document-Topic Q_doc) & HEAD 3 (Rare Entity) */
+        if (tok_to_cls[wp] >= 24u) {
+            int32_t syn_m = v28_dice128_q8(qn0, qn1, qnp, wp_s0, wp_s1, wp_sp);
+            int32_t doc_m = (wp_dp > 0 && qdoc_pop > 0) ? v28_dice128_q8(qdoc0, qdoc1, qdoc_pop, wp_d0, wp_d1, wp_dp) : 0;
+
+            if (syn_m >= 20 && (syn_m + doc_m) >= 48) {
+                insert_top8_dev(h_tok[2], h_log[2], &h_cnt[2], wp, syn_m + doc_m + rec);
+            }
+            if (rare_tok[wp]) {
+                insert_top8_dev(h_tok[3], h_log[3], &h_cnt[3], wp, 44 + doc_m + (syn_m >> 1) + rec);
             }
         }
-        if (rare_tok[tok_j] && qdoc_pop > 0) {
-            uint64_t jd0 = sig_doc[(size_t)tok_j * 2u], jd1 = sig_doc[(size_t)tok_j * 2u + 1u];
-            int32_t doc_m = v28_dice128_q8(qdoc0, qdoc1, qdoc_pop, jd0, jd1, v28_pop128(jd0, jd1));
-            if (doc_m >= 14) {
-                int32_t syn_b = 0;
-                if (qn_p > 0) {
-                    uint64_t js0 = sig_syn[(size_t)tok_j * 2u], js1 = sig_syn[(size_t)tok_j * 2u + 1u];
-                    syn_b = v28_dice128_q8(qn0, qn1, qn_p, js0, js1, v28_pop128(js0, js1)) >> 1;
-                }
-                insert_top8_dev(h_tok[3], h_sc[3], &h_cnt[3], tok_j, doc_m + syn_b + (rec >> 1));
-            }
+    }
+
+    /* Long-range 257..512 tail: exact 2/3-word induction (H0) & rare entities (H3) */
+    for (int32_t p = win_lo - 1; p >= win_long; p--) {
+        uint16_t wp = ids[p];
+        if (wp == t1 && p >= 1 && t >= 2 && ids[p - 1] == t2) {
+            int exact3 = (p >= 2 && t >= 3 && ids[p - 2] == t3);
+            insert_top8_dev(h_tok[0], h_log[0], &h_cnt[0], ids[p + 1], 296 + (exact3 ? 112 : 0));
+        }
+        if (rare_tok[wp]) {
+            uint64_t wd0 = sig_doc[(size_t)wp * 2u], wd1 = sig_doc[(size_t)wp * 2u + 1u];
+            int32_t wdp = v28_pop128(wd0, wd1);
+            int32_t doc_m = (wdp > 0 && qdoc_pop > 0) ? v28_dice128_q8(qdoc0, qdoc1, qdoc_pop, wd0, wd1, wdp) : 0;
+            insert_top8_dev(h_tok[3], h_log[3], &h_cnt[3], wp, 32 + doc_m);
         }
     }
 
@@ -276,11 +326,14 @@ __global__ void v28_cuda_4head_popcnt_attn_kernel(
     for (int h = 0; h < V28_N_HEADS; h++) {
         cnt_out[h] = (uint8_t)h_cnt[h];
         for (int i = 0; i < h_cnt[h]; i++) tok_out[h * V28_ATTN_K + i] = h_tok[h][i];
-        normalize_attn_q8_dev(h_cnt[h], h_sc[h], wt_out + h * V28_ATTN_K, attn_lut, attn_lut_len);
+        normalize_attn_q8_dev(h_cnt[h], h_log[h], wt_out + h * V28_ATTN_K, attn_lut, attn_lut_len);
     }
-    if (h_cnt[0] > 0)      out_acls[t] = tok_to_cls[h_tok[0][0]];
-    else if (h_cnt[1] > 0) out_acls[t] = tok_to_cls[h_tok[1][0]];
-    else                   out_acls[t] = 255u;
+
+    uint8_t acls = 255u;
+    if (h_cnt[1] > 0 && tok_to_cls[h_tok[1][0]] >= 24u)      acls = tok_to_cls[h_tok[1][0]];
+    else if (h_cnt[2] > 0)                                   acls = tok_to_cls[h_tok[2][0]];
+    else if (h_cnt[0] > 0 && tok_to_cls[h_tok[0][0]] >= 24u) acls = tok_to_cls[h_tok[0][0]];
+    out_acls[t] = acls;
 }
 
 /* -------------------------------------------------------------------------
