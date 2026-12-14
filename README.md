@@ -713,6 +713,17 @@ Classic Prompt #3 (' The album was released', 48 toks, K=4, Strict 8.00 MB):
   - **Entity Recovery + Paraphrase Buffering**: `v27-D` recovered `TopicRet` by `+3.1% / +3.4%` (`48.8% / 41.4%` vs `v26`'s `45.7% / 38.0%`) while preserving `ParenBal = 90%`, `QuoteBal = 94%`, cutting `DblFunc` to `0.16%`, and achieving the lowest paraphrase degradation (`+0.061` vs `v20`'s `+0.082`).
   - **Honest Limits**: Under the matched `K=4` `p²` sharp sampler (`12`-token content-only recency window), sharper 256-latch slow-gate recurrence raised `4g-Loop` from `64% → 84%` (`Dist2/3 = 73.4/90.1%`), and on unfiltered rare-entity prompts (`"gammarus"`, `"Air Commodore Plans"`) the `2.7M`-token WT2 Bank-3 latches still drift toward frequent corpus topics (`song`, `storm`, `year`) — highlighting dynamic read/write working memory and larger pretraining corpora as the next frontiers.
 
+## v28 Wall-3 Scaling Stack: Bounded-RAM Streaming CMS + Warp-Per-Document CUDA Trainer ([`v28_scaling/`](v28_scaling/))
+
+Production pure-integer scaling infrastructure to test **Wall #3 (`50 MB → 250 MB → 1 GB+`)** at matched **`16 MB` and `64 MB`** byte budgets against GPU-trained modern neural controls (`RoPE + SwiGLU` Causal Transformer & `Gated-DeltaNet` SSM) on identical lossless `WordBoundaryBPE-8192` shards and strictly disjoint `Val-100KB` / `Val-500KB` splits (verbatim CPU audit in [`logs/v28_cpu_prefilter_verify.log`](logs/v28_cpu_prefilter_verify.log); full quickstart in [`v28_scaling/README.md`](v28_scaling/README.md)):
+
+- **Shared Pure-Integer Math (`v28_scaling/v28_integer_math.h`)**: Single `__host__ __device__` header compiling identically under C99 (`gcc`) and CUDA (`nvcc`), audited bit-exact (**`max_abs_diff = 0`** across all `65,535` signed `int32` inputs `[-32767..+32767]`).
+- **Bounded-RAM Streaming Count-Min Sketch Front-End (`v28_scaling/v28_stream_prefilter.c`)**: Multi-core OpenMP 2-pass `d=4` saturating `uint16` CMS (`<= 2 GB` RAM even at `1 GB+` corpus) + 64-shard exact hash verification + parallel `O(1)` open-addressed shard mapper (`4.82M tok/s` on 2 CPU cores):
+  - **Zero-FP Binary Audit (`objdump -d`)**: **`0` floating-point instructions** (`-O3 -march=native -fopenmp -Wall -Wextra -Werror`).
+  - **100% Bit-Exact Discovery Parity**: Verified **`missed_above_tie = 0`** and **`exact_cnt_diff = 0`** across all 14 Stage-1 tiers (`287,745` WT2 clauses; `421,795` WT103 `50 MB` clauses / `176.7M` emitted keys) and all 9 Stage-2 tiers (`524,103` WT2 clauses).
+- **Pure-Integer Warp-Per-Document CUDA Trainer (`v28_scaling/v28_cuda_trainer.cu`)**: Complete GPU port of `v20 + v27` (`__popcll` 4-head attention, warp-per-token `v20` Pass 1 with 32-clause shared-memory hot stopword coalescing, dense/CSR Stage-1+2 base extractor, and 1-block / 4-warp per document `v27` joint `Int-eProp + Int-TP` with associative `int32` `atomicAdd` + `int64` Q4 EMA L1-Adam for **bit-exact `max_abs_diff == 0` CPU↔GPU parity**). Clean `ctypes` `extern "C"` ABI (zero PyTorch C++ ABI dependency), `< 4 GB` VRAM via `4M`-token shards, `0` `float`/`double` types, clean under strict `g++ -std=c++17 -Wall -Wextra -Werror` across host / `sm_89` / `sm_120`.
+- **Matched Neural Scaling Controls (`v28_scaling/v28_scaling_law_suite.py`)**: Verified strictly `<= 16.00 MB` & `<= 64.00 MB` in both `bf16` (`8.35M` / `33.1M–33.4M` params) and `int8` (`16.6M–16.7M` / `66.6M–66.9M` params) for `MatchedRoPETransformerLM` and `MatchedGatedDeltaNetLM`, with automated `50m → 250m → 1g` power-law slope (`α`) reporting.
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -840,7 +851,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-seven iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-eight iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -881,6 +892,7 @@ python3 tsetlin_lm_v24_stacked_depth.py --stage all                             
 python3 tsetlin_lm_v25_credit_assignment.py --task all --epochs 16                                      # v25 Option-A Kill-Test: Pure-Integer Int-eProp + Int-TP/Int-DFA (Nested-SVA & Dyck-2)
 python3 tsetlin_lm_v26_prose_bridge.py --track all --wt2-epochs 2 --ts-epochs 12                        # v26 Open-Domain Prose Bridge: v20 + v25 Int-eProp + Int-TP (WT2 + TinyStories)
 python3 tsetlin_lm_v27_stage2_steering.py --stage all --epochs 2                                        # v27 Joint Stage-1 + Stage-2 Recurrent Entity Steering (WT2 4M / 8M / Full)
+make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                                            # v28 Wall #3 Scaling Stack: CMS 0-FP + 4-way CPU/GPU bit-exact parity (see v28_scaling/README.md)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
