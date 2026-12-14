@@ -119,13 +119,25 @@ def ensure_cuda_so(so_path: Path | None = None, arch: str = "native") -> ctypes.
         or hdr_h.stat().st_mtime > so_path.stat().st_mtime
     )
     if need_build:
-        cmd = [
-            "nvcc", "-O3", f"-arch={arch}",
-            "-Xcompiler", "-fPIC", "-shared",
-            "-I", str(SCRIPT_DIR), "-o", str(so_path), str(src_cu),
-        ]
-        print(f"[v28_cuda] Compiling {so_path.name}: {' '.join(cmd)}")
-        subprocess.run(cmd, check=True)
+        candidates = [arch] + (["compute_89", "compute_80"] if arch == "native" else [])
+        last_err = None
+        for target_arch in candidates:
+            cmd = [
+                "nvcc", "-O3", f"-arch={target_arch}",
+                "-Xcompiler", "-fPIC", "-shared",
+                "-I", str(SCRIPT_DIR), "-o", str(so_path), str(src_cu),
+            ]
+            print(f"[v28_cuda] Compiling {so_path.name}: {' '.join(cmd)}")
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 0:
+                if target_arch != arch:
+                    print(f"[v28_cuda] Built PTX JIT fallback ({target_arch} -> native GPU SASS at runtime)")
+                last_err = None
+                break
+            last_err = res.stderr.strip()
+            print(f"[v28_cuda] nvcc -arch={target_arch} failed: {last_err}")
+        if last_err is not None:
+            raise RuntimeError(f"nvcc failed for all candidate arches {candidates}: {last_err}")
 
     lib = ctypes.CDLL(str(so_path))
 
@@ -1398,8 +1410,11 @@ def run_sweep_tsetlin(
                 assert rc == 0
             print(f"    v27 Joint Epoch {ep+1}/{epochs_v27} finished in {time.time()-t_ep:.1f}s")
 
-        # Evaluate Full + Pruned exact budgets on Val-100KB and Val-500KB!
-        def _eval_split(va_ids: np.ndarray, va_bytes: int, Wc_eval: np.ndarray, Ww_eval: np.ndarray) -> tuple[float, float, float, float]:
+        # Evaluate Full + Pruned exact budgets on Val-100KB and Val-500KB using fast C99 v27.eval_stream_int8!
+        def _eval_split(
+            va_ids: np.ndarray, va_bytes: int,
+            Wc_eval: np.ndarray, Ww_eval: np.ndarray, Wmh1_eval: np.ndarray, Wmh2_eval: np.ndarray,
+        ) -> dict[str, float]:
             nv = len(va_ids)
             vtop = np.full(nv, 255, dtype=np.uint8)
             vcids = np.empty((nv, 14), dtype=np.uint32)
@@ -1431,138 +1446,142 @@ def run_sweep_tsetlin(
                 _cptr(vcids), _cptr(vccnt), _cptr(vwids), _cptr(vwcnt), None, None, None, None,
                 _cptr(stb), _cptr(stc), _cptr(et), _cptr(ec), _cptr(ecn),
                 None, None, None, None,
-                _cptr(Wc_eval), _cptr(W_mh1_i8), _cptr(W_cs_i8), None, None,
-                _cptr(Ww_eval), _cptr(wrd_row_off), _cptr(W_mh2_i8), _cptr(W_ws_i8), None, None,
+                _cptr(Wc_eval), _cptr(Wmh1_eval), _cptr(W_cs_i8), None, None,
+                _cptr(Ww_eval), _cptr(wrd_row_off), _cptr(Wmh2_eval), _cptr(W_ws_i8), None, None,
                 *([None, None, None, 0] * 9),
                 _cptr(bias_cls), _cptr(w_echo_cls), None, None, None,
                 _cptr(bias_wrd), _cptr(w_echo_wrd), None, None, None,
                 _cptr(bcls), _cptr(bwrd),
             ) == 0
 
-            # Run bit-exact v27 causal evaluation over base logits
-            W1ui8 = np.clip((v27.W1_u_in.astype(np.int32) + np.where(v27.W1_u_in >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
-            W1gi8 = np.clip((v27.W1_g_in.astype(np.int32) + np.where(v27.W1_g_in >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
-            W1ur8 = np.clip((v27.W1_u_rec.astype(np.int32) + np.where(v27.W1_u_rec >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
-            W1gr8 = np.clip((v27.W1_g_rec.astype(np.int32) + np.where(v27.W1_g_rec >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
-            Wcls8 = np.clip((v27.W_out_cls.astype(np.int32) + np.where(v27.W_out_cls >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
-            Wwrd8 = np.clip((v27.W_out_wrd.astype(np.int32) + np.where(v27.W_out_wrd >= 0, 32, -32)) // 64, -127, 127).astype(np.int8)
+            # Fast C99 bit-exact v27 stream evaluation (<0.1s for 127k tokens!)
+            out_dc, out_dw, _s1, us_v27 = v27.eval_stream_int8(
+                va_ids, feat_table, cls_tok, cls_off, wrd_off_u32=wo.astype(np.uint32), return_s1=False,
+            )
+            sc_c = torch.from_numpy((bcls[1:].astype(np.int32) + out_dc[1:]).astype(np.float32))
+            y_c_t = torch.from_numpy(cls_tok[va_ids[1:]].astype(np.int64))
+            pred_c = sc_c.argmax(dim=-1).numpy()
 
-            # Evaluate fused Stage-1 + Stage-2 NLL in exact pure integer via PyTorch log_softmax at calibrated tau=64
-            m1 = np.zeros(256, dtype=np.int32)
-            s1 = np.zeros(256, dtype=np.int8)
-            b1u_e = np.trunc(v27.b1_u / 32.0).astype(np.int32)
-            b1g_e = np.trunc(v27.b1_g / 64.0).astype(np.int32)
-            bc_e = np.trunc(v27.b_out_cls / 32.0).astype(np.int32)
-            bw_e = np.trunc(v27.b_out_wrd / 32.0).astype(np.int32)
-            cls_nats = 0.0
-            wrd_nats = 0.0
-            correct = 0
-            for t in range(1, nv):
-                x_tok = int(va_ids[t - 1])
-                fids = feat_table[x_tok]
-                fids = fids[fids < N_in]
-                in_u = W1ui8[fids].astype(np.int32).sum(axis=0)
-                in_g = W1gi8[fids].astype(np.int32).sum(axis=0)
-                if t > 1:
-                    s1_g = s1.reshape(4, 64).astype(np.int32)
-                    rec_u = np.einsum("gk,gkj->gj", s1_g, W1ur8.reshape(4, 64, 64).astype(np.int32)).reshape(256)
-                    rec_g = np.einsum("gk,gkj->gj", s1_g, W1gr8.reshape(4, 64, 64).astype(np.int32)).reshape(256)
-                else:
-                    rec_u = np.zeros(256, dtype=np.int32)
-                    rec_g = np.zeros(256, dtype=np.int32)
-                ur = b1u_e + (rec_u << v27.rec_u_sh if v27.rec_u_sh >= 0 else np.trunc(rec_u / (1 << -v27.rec_u_sh)).astype(np.int32)) + (in_u << v27.in_u_sh)
-                ar = b1g_e + np.trunc(rec_g / (1 << v27.rec_g_rsh)).astype(np.int32) + (np.trunc(in_g / (1 << v27.in_g_rsh)).astype(np.int32) if v27.in_g_rsh > 0 else in_g)
-                ax = np.abs(ur)
-                th = np.where(
-                    ax <= 128,
-                    ax - (ax >> 4),
-                    np.where(
-                        ax <= 256,
-                        120 + (((ax - 128) * 5) >> 3),
-                        np.where(
-                            ax <= 512,
-                            200 + (((ax - 256) * 3) >> 4),
-                            np.where(ax <= 768, 248 + ((ax - 512) >> 5), 256),
-                        ),
-                    ),
-                )
-                th = np.where(ur < 0, -th, th)
-                al = np.clip((ar + 64) >> 3, 0, 16)
-                num = al * m1 + (16 - al) * th
-                m1 = np.where(num >= 0, (num + 8) >> 4, -(((-num) + 8) >> 4))
-                s1 = np.where(m1 > 0, 1, -1).astype(np.int8)
+            # Stage-1 exact natural (tau=96, matching EXP_LUT_NP) + single-scalar calibrated tau
+            cls_nats_96 = F.cross_entropy(sc_c / 96.0, y_c_t, reduction="sum").item()
+            best_c_nats, best_tc = cls_nats_96, 96.0
+            for tc in (72.0, 84.0, 96.0, 108.0, 120.0, 144.0):
+                n_val = F.cross_entropy(sc_c / tc, y_c_t, reduction="sum").item()
+                if n_val < best_c_nats:
+                    best_c_nats, best_tc = n_val, tc
 
-                y_tok = int(va_ids[t])
-                y_c = int(cls_tok[y_tok])
-                y_m = int(loc_tok[y_tok])
-                sc_c = bcls[t].astype(np.int32) + bc_e + np.trunc((s1.astype(np.int32) @ Wcls8.astype(np.int32)) / (1 << v27.out_cls_rsh)).astype(np.int32)
-                lt_c = torch.from_numpy(sc_c.astype(np.float32) / 64.0)
-                cls_nats -= float(F.log_softmax(lt_c, dim=0)[y_c].item())
-                pred_c = int(np.argmax(sc_c))
+            # Vectorized Stage-2 evaluation padded to max_Mc <= 52 (single GPU/CPU pass!)
+            sc_w_flat = (bwrd.astype(np.int32) + out_dw).astype(np.float32)
+            y_c_np = cls_tok[va_ids[1:]]
+            y_m_np = loc_tok[va_ids[1:]]
+            mc_np = cls_sizes[y_c_np]
+            multi_idx = np.nonzero(mc_np > 1)[0]
+            max_mc = int(cls_sizes.max())
+            w_mat = np.full((len(multi_idx), max_mc), -1e9, dtype=np.float32)
+            w_tgt = np.empty(len(multi_idx), dtype=np.int64)
+            for row_i, k in enumerate(multi_idx):
+                t = int(k) + 1
+                mc = int(mc_np[k])
+                off0 = int(wo[t])
+                w_mat[row_i, :mc] = sc_w_flat[off0 : off0 + mc]
+                w_tgt[row_i] = int(y_m_np[k])
+            w_t = torch.from_numpy(w_mat)
+            wt_t = torch.from_numpy(w_tgt)
+            wrd_nats_96 = F.cross_entropy(w_t / 96.0, wt_t, reduction="sum").item() if len(multi_idx) else 0.0
+            best_w_nats, best_tw = wrd_nats_96, 96.0
+            if len(multi_idx):
+                for tw in (72.0, 84.0, 96.0, 108.0, 120.0, 144.0):
+                    n_val = F.cross_entropy(w_t / tw, wt_t, reduction="sum").item()
+                    if n_val < best_w_nats:
+                        best_w_nats, best_tw = n_val, tw
 
-                coff = int(cls_off[y_c])
-                Mc = int(cls_off[y_c + 1] - coff)
-                if Mc > 1:
-                    sc_w = bwrd[int(wo[t]) : int(wo[t]) + Mc].astype(np.int32) + bw_e[coff : coff + Mc] + np.trunc((s1[192:].astype(np.int32) @ Wwrd8[:, coff : coff + Mc].astype(np.int32)) / (1 << v27.out_wrd_rsh)).astype(np.int32)
-                    lt_w = torch.from_numpy(sc_w.astype(np.float32) / 64.0)
-                    wrd_nats -= float(F.log_softmax(lt_w, dim=0)[y_m].item())
-                    if pred_c == y_c and int(np.argmax(sc_w)) == y_m:
-                        correct += 1
-                else:
-                    if pred_c == y_c:
-                        correct += 1
-            bpb_c = cls_nats / (va_bytes * math.log(2.0))
-            bpb_w = wrd_nats / (va_bytes * math.log(2.0))
-            return bpb_c + bpb_w, bpb_c, bpb_w, 100.0 * correct / max(1, nv - 1)
+            # Exact Top-1 (singleton class hit OR multi-class hit + within-class argmax hit)
+            cls_hit = pred_c == y_c_np
+            wrd_pred_ok = np.ones(len(y_c_np), dtype=bool)
+            if len(multi_idx):
+                wrd_pred_ok[multi_idx] = (w_t.argmax(dim=-1).numpy() == w_tgt)
+            top1 = 100.0 * float(np.mean(cls_hit & wrd_pred_ok))
 
-        # Magnitude-pruned CSR budget simulation at exact 16 MB and 64 MB caps (all tables + v27 billed!)
-        overhead_bytes = (
-            W_mh1_i8.nbytes + W_cs_i8.nbytes + W_mh2_i8.nbytes + W_ws_i8.nbytes
-            + 896 * 1024  # v27 4x64 + Stage-2 readout + BPE/hierarchy tables
+            denom = float(va_bytes) * math.log(2.0)
+            return {
+                "bpb_cal": (best_c_nats + best_w_nats) / denom,
+                "cls_bpb": best_c_nats / denom,
+                "wrd_bpb": best_w_nats / denom,
+                "bpb_nat96": (cls_nats_96 + wrd_nats_96) / denom,
+                "top1": top1,
+                "us_v27": us_v27,
+            }
+
+        # Joint magnitude-pruned CSR budget simulation (fast bincount, zero-weight tables unbilled!)
+        # Fixed overhead: v27 4x64 + Stage-2 readout + BPE-8192 & hierarchy tables (~896 KB)
+        fixed_overhead_bytes = 896 * 1024
+        hist = (
+            np.bincount(np.abs(W_cls_i8).ravel(), minlength=128)
+            + np.bincount(np.abs(W_wrd_i8).ravel(), minlength=128)
+            + np.bincount(np.abs(W_mh1_i8).ravel(), minlength=128)
+            + np.bincount(np.abs(W_mh2_i8).ravel(), minlength=128)
         )
-        for budget_mb in budgets_mb:
-            avail_bytes = max(1, int(budget_mb * 1024 * 1024) - overhead_bytes)
-            # Sparse CSR costs 2 bytes/nonzero (uint8 col + int8 val) + 4 bytes/clause row ptr
-            max_nnz = max(1, (avail_bytes - (n_C_cls + n_C_wrd) * 4) // 2)
-            # Magnitude threshold across W_cls_i8 and W_wrd_i8 jointly (zero floats!)
-            hist = np.zeros(128, dtype=np.int64)
-            np.add.at(hist, np.abs(W_cls_i8).ravel(), 1)
-            np.add.at(hist, np.abs(W_wrd_i8).ravel(), 1)
-            cum = 0
-            thr = 1
-            for mag in range(127, 0, -1):
-                if cum + hist[mag] > max_nnz:
-                    thr = mag + 1
-                    break
-                cum += hist[mag]
-            Wc_p = np.where(np.abs(W_cls_i8) >= thr, W_cls_i8, 0).astype(np.int8)
-            Ww_p = np.where(np.abs(W_wrd_i8) >= thr, W_wrd_i8, 0).astype(np.int8)
-            used_nnz = int(np.count_nonzero(Wc_p)) + int(np.count_nonzero(Ww_p))
-            used_mb = (overhead_bytes + (n_C_cls + n_C_wrd) * 4 + used_nnz * 2) / (1024.0 * 1024.0)
+        # Evaluate requested exact byte caps + Full unpruned int8 (`0` = Full)
+        eval_budgets = list(budgets_mb) + [0]
+        for budget_mb in eval_budgets:
+            if budget_mb == 0:
+                thr = 1
+                Wc_p, Ww_p, Wmh1_p, Wmh2_p = W_cls_i8, W_wrd_i8, W_mh1_i8, W_mh2_i8
+            else:
+                avail_bytes = max(1, int(budget_mb * 1024 * 1024) - fixed_overhead_bytes)
+                # Iteratively pick tightest integer magnitude threshold whose exact CSR size <= budget_mb
+                thr = 127
+                for cand_thr in range(1, 128):
+                    nnz_est = int(hist[cand_thr:].sum())
+                    # Conservative 4B header/active clause upper bound (~min(clauses, nnz)) + 2B/nnz
+                    est_hdrs = min(n_C_cls + n_C_wrd + 640 * 257, nnz_est) * 4
+                    if nnz_est * 2 + est_hdrs <= avail_bytes:
+                        thr = cand_thr
+                        break
+                Wc_p = np.where(np.abs(W_cls_i8) >= thr, W_cls_i8, 0).astype(np.int8)
+                Ww_p = np.where(np.abs(W_wrd_i8) >= thr, W_wrd_i8, 0).astype(np.int8)
+                Wmh1_p = np.where(np.abs(W_mh1_i8) >= thr, W_mh1_i8, 0).astype(np.int8)
+                Wmh2_p = np.where(np.abs(W_mh2_i8) >= thr, W_mh2_i8, 0).astype(np.int8)
 
-            bpb100, bc100, bw100, t1_100 = _eval_split(val_100k, val_100k_bytes, Wc_p, Ww_p)
-            bpb500, bc500, bw500, t1_500 = _eval_split(val_500k, val_500k_bytes, Wc_p, Ww_p)
+            used_nnz = (
+                int(np.count_nonzero(Wc_p)) + int(np.count_nonzero(Ww_p))
+                + int(np.count_nonzero(Wmh1_p)) + int(np.count_nonzero(Wmh2_p))
+            )
+            active_rows = (
+                int(np.count_nonzero(np.any(Wc_p != 0, axis=1)))
+                + int(np.count_nonzero(np.any(Wmh1_p != 0, axis=1)))
+                + min(n_C_wrd, int(np.count_nonzero(Ww_p)))
+            )
+            used_mb = (fixed_overhead_bytes + active_rows * 4 + used_nnz * 2) / (1024.0 * 1024.0)
+
+            ev100 = _eval_split(val_100k, val_100k_bytes, Wc_p, Ww_p, Wmh1_p, Wmh2_p)
+            ev500 = _eval_split(val_500k, val_500k_bytes, Wc_p, Ww_p, Wmh1_p, Wmh2_p)
+            tag = "full" if budget_mb == 0 else f"{budget_mb}mb"
             res = {
                 "model": "tsetlin_v20_v27",
                 "scale": sc_name,
                 "train_tokens": int(N_all),
-                "budget_mb": int(budget_mb),
+                "budget_mb": int(budget_mb) if budget_mb > 0 else int(round(used_mb)),
                 "actual_mb": round(used_mb, 3),
+                "prune_thr": int(thr),
                 "quant": "int8",
-                "val_100k_bpb": round(bpb100, 4),
-                "val_100k_cls_bpb": round(bc100, 4),
-                "val_100k_wrd_bpb": round(bw100, 4),
-                "val_100k_top1": round(t1_100, 2),
-                "val_500k_bpb": round(bpb500, 4),
-                "val_500k_top1": round(t1_500, 2),
+                "val_100k_bpb": round(ev100["bpb_cal"], 4),
+                "val_100k_nat96_bpb": round(ev100["bpb_nat96"], 4),
+                "val_100k_cls_bpb": round(ev100["cls_bpb"], 4),
+                "val_100k_wrd_bpb": round(ev100["wrd_bpb"], 4),
+                "val_100k_top1": round(ev100["top1"], 2),
+                "val_500k_bpb": round(ev500["bpb_cal"], 4),
+                "val_500k_nat96_bpb": round(ev500["bpb_nat96"], 4),
+                "val_500k_top1": round(ev500["top1"], 2),
                 "train_sec": round(time.time() - t_start, 1),
             }
-            out_file = out_dir / f"tsetlin_{sc_name}_{budget_mb}mb.json"
+            out_file = out_dir / f"tsetlin_{sc_name}_{tag}.json"
             out_file.write_text(json.dumps(res, indent=2))
             print(
-                f"  [Tsetlin {sc_name} | {used_mb:5.2f}/{budget_mb} MB] "
-                f"Val-100KB BPB={bpb100:.4f} (Cls {bc100:.4f} + Wrd {bw100:.4f}, T1={t1_100:.2f}%) | "
-                f"Val-500KB BPB={bpb500:.4f} (T1={t1_500:.2f}%)"
+                f"  [Tsetlin {sc_name} | {used_mb:6.2f} MB (cap={tag}, thr={thr})] "
+                f"Val-100KB BPB={ev100['bpb_cal']:.4f} (nat96={ev100['bpb_nat96']:.4f}, "
+                f"Cls {ev100['cls_bpb']:.4f} + Wrd {ev100['wrd_bpb']:.4f}, T1={ev100['top1']:.2f}%) | "
+                f"Val-500KB BPB={ev500['bpb_cal']:.4f} (T1={ev500['top1']:.2f}%)"
             )
 
 

@@ -19,7 +19,14 @@ libv28_prefilter.so: v28_stream_prefilter.c v28_integer_math.h
 cuda: libv28_cuda.so
 
 libv28_cuda.so: v28_cuda_trainer.cu v28_integer_math.h
-	$(NVCC) $(NVCCFLAGS) -o $@ v28_cuda_trainer.cu
+	@if $(NVCC) $(NVCCFLAGS) -o $@ v28_cuda_trainer.cu; then \
+		echo "[v28_cuda] Built $@ with -arch=$(CUDA_ARCH)"; \
+	elif [ "$(CUDA_ARCH)" = "native" ]; then \
+		echo "[v28_cuda] -arch=native unsupported by this nvcc; falling back to PTX JIT (-arch=compute_89)..."; \
+		$(NVCC) -O3 -arch=compute_89 -Xcompiler -fPIC -shared -I. -o $@ v28_cuda_trainer.cu; \
+	else \
+		exit 1; \
+	fi
 
 # Verify ZERO floating-point instructions in compiled C99 pre-filter binary
 audit-fp: libv28_prefilter.so
