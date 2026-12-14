@@ -1,0 +1,35 @@
+============================================================================================================================
+v25 OPTION-A KILL-TEST — PURE-INTEGER BACKPROP-FREE LOCAL CREDIT ASSIGNMENT (Int-eProp + Int-TP / Int-DFA)
+Zero Floats at Train & Inference | Zero BPTT | Zero Task-Specific Stack/Grammar | 100% Uniform Causal LM Loss
+============================================================================================================================
+
+============================================================================================================================
+BENCHMARK 1 — NESTED SUBJECT-VERB AGREEMENT ACROSS ARBITRARY DISTRACTORS (`Nested-SVA`, 100% Uniform Causal LM Loss)
+Train: d<=2 PP chains + d_in<=1 Relative Clauses (seen nouns only) | Eval: OOD d=3..4 (16-28 toks), Nested-Rel, OOD Nouns, Paraphrase
+============================================================================================================================
+Vocab=136 | Multi-Hot Feats N_in=312 (K_in=5) | Train=10,000 sents (101,512 toks) | Mean Dist: ID-Attr=7.2, OOD-d3/4=14.7 toks
+  0. Flat Local Boltzmann (W=6)        | 544.3KB | ID-Attr= 51.2% | OOD-d3/4= 50.0% | Rel In/Mat/Both= 52.8/ 68.4/ 36.6% | OOD-Noun+d2= 33.6% | ParaΔ= +4.2% |  1.50us | 17.2s
+  1. Frozen-L1 -> L2 (v24 Control)     |  60.1KB | ID-Attr= 51.0% | OOD-d3/4= 44.6% | Rel In/Mat/Both= 55.0/ 67.8/ 38.4% | OOD-Noun+d2= 33.6% | ParaΔ= +0.4% (H1-Sim=73.5%) |  4.30us | 36.2s
+  2. Argmax-L1 -> L2 Int-TP (v24 Bottl.) |  60.1KB | ID-Attr= 50.4% | OOD-d3/4= 51.2% | Rel In/Mat/Both= 50.6/ 94.2/ 47.2% | OOD-Noun+d2= 33.2% | ParaΔ= -0.4% (H1-Sim=96.1%) |  2.22us | 52.6s
+  3. v25 1L Multi-Hot Int-DFA (Fixed B) |  56.0KB | ID-Attr= 87.0% | OOD-d3/4= 82.0% | Rel In/Mat/Both= 97.0/ 96.2/ 93.6% | OOD-Noun+d2= 64.4% | ParaΔ= -0.6% (H1-Sim=71.9%) |  2.67us | 46.7s
+  4. v25 1L Multi-Hot Int-TP (Int-eProp) |  56.0KB | ID-Attr= 99.6% | OOD-d3/4= 98.8% | Rel In/Mat/Both=100.0/ 99.6/ 99.6% | OOD-Noun+d2= 75.0% | ParaΔ= +0.2% (H1-Sim=91.9%) |  2.88us | 48.6s
+  5. v25 2L Vert Int-DFA (Fixed B)     |  72.3KB | ID-Attr= 91.6% | OOD-d3/4= 85.8% | Rel In/Mat/Both= 94.4/ 93.2/ 89.2% | OOD-Noun+d2= 66.6% | ParaΔ= +0.4% (H1-Sim=67.9%) |  7.51us | 95.0s
+  6a. v25 2L Vert FF-L2 Int-TP (L1->L2) |  60.1KB | ID-Attr= 99.6% | OOD-d3/4= 99.0% | Rel In/Mat/Both= 99.8/ 99.0/ 98.8% | OOD-Noun+d2= 82.6% | ParaΔ= +0.6% (H1-Sim=88.7%) |  4.64us | 61.2s
+  6b. v25 2L Vert Rec-L2 Int-TP (2-Stk) |  72.3KB | ID-Attr= 98.8% | OOD-d3/4= 93.0% | Rel In/Mat/Both= 99.6/ 99.0/ 98.8% | OOD-Noun+d2= 43.0% | ParaΔ= -0.6% (H1-Sim=86.6%) |  7.06us | 99.5s
+  7a. FP32 GRU (H=64, Full BPTT)       | 210.3KB | ID-Attr=100.0% | OOD-d3/4=100.0% | Rel In/Mat/Both= 99.6/100.0/ 99.6% | OOD-Noun+d2= 42.0% | ParaΔ= +0.0% |  0.00us | 23.0s
+/home/antigravity/Setarip2014/Tsetlin-LM/tsetlin_lm_v25_credit_assignment.py:782: UserWarning: enable_nested_tensor is True, but self.use_nested_tensor is False because encoder_layer.norm_first was True
+  self.enc = nn.TransformerEncoder(enc_layer, num_layers=n_layers)
+  7b. FP32 Transformer (2L/4H, BPTT)   | 398.8KB | ID-Attr=100.0% | OOD-d3/4= 99.6% | Rel In/Mat/Both=100.0/ 99.4/ 99.4% | OOD-Noun+d2= 61.4% | ParaΔ= +0.2% |  0.00us | 49.8s
+
+  --- Discovered L1 Binary Circuit Interpretability Probe (`Nested-Rel`) ---
+    [L1 Circuit Probe — 1. Frozen-L1 -> L2 (v24 Control)] Avg active bits=33.0/64 | Best single-bit decode: In-Rel-Mode=69.9% (h1[0]+), Outer-Subj@Matrix=64.0% (h1[26]+), Inner-Subj@Inner=56.8% (h1[16]-)
+    [L1 Circuit Probe — 2. Argmax-L1 -> L2 Int-TP (v24 Bottl.)] Avg active bits=4.0/64 | Best single-bit decode: In-Rel-Mode=87.3% (h1[43]+), Outer-Subj@Matrix=80.4% (h1[55]+), Inner-Subj@Inner=55.4% (h1[53]-)
+    [L1 Circuit Probe — 3. v25 1L Multi-Hot Int-DFA (Fixed B)] Avg active bits=33.1/64 | Best single-bit decode: In-Rel-Mode=87.0% (h1[31]+), Outer-Subj@Matrix=91.8% (h1[17]+), Inner-Subj@Inner=91.4% (h1[50]-)
+    [L1 Circuit Probe — 4. v25 1L Multi-Hot Int-TP (Int-eProp)] Avg active bits=33.7/64 | Best single-bit decode: In-Rel-Mode=99.8% (h1[8]-), Outer-Subj@Matrix=99.4% (h1[54]+), Inner-Subj@Inner=100.0% (h1[29]+)
+    [L1 Circuit Probe — 6a. v25 2L Vert FF-L2 Int-TP (L1->L2)] Avg active bits=31.1/64 | Best single-bit decode: In-Rel-Mode=97.9% (h1[23]-), Outer-Subj@Matrix=96.6% (h1[44]+), Inner-Subj@Inner=95.4% (h1[44]-)
+    [L1 Circuit Probe — 6b. v25 2L Vert Rec-L2 Int-TP (2-Stk)] Avg active bits=29.8/64 | Best single-bit decode: In-Rel-Mode=97.4% (h1[37]-), Outer-Subj@Matrix=79.8% (h1[49]-), Inner-Subj@Inner=83.4% (h1[49]+)
+
+============================================================================================================================
+[0-FP AUDIT] libtsetlin_v25.so floating-point instructions: 0
+Total v25 benchmark wall time: 535.0s
+============================================================================================================================

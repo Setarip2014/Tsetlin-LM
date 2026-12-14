@@ -527,6 +527,64 @@ Strict equal-byte (`<= 8.00 MB` exact, all overhead billed), equal-data (`WikiTe
   - **What Failed**: Frozen unsupervised Popcount L1 latents tied equal-byte `Flat Surface-Residual (4+4 MB)` on BPB (`1.742–1.743` vs `1.743`), trailed it on Top-1 (`25.73%–25.88%` vs `26.38%`), yielded `0.000` net BPB on unpruned `103.79 MB` L1 (`1.725 → 1.725`), degraded paraphrase stability (`+0.111` vs `+0.086`), and failed to eliminate free-form rollout drift. Without a top-down local credit-assignment signal, frozen L1 allocates its latent bits to reconstruct frequent local co-activations rather than structural/syntactic state needed by L2.
   - **What Worked**: Non-linear Stage-2 gating over competing candidates (`w1 ∧ w2`, `w1 ∧ dyn1`) beat even unpruned `103.79 MB` L1 (`Wrd: 0.503 → 0.498`, `-0.005` BPB), and `Z_roll` reduced `K=4` repetition loops by `-16%`. This directly motivates testing **L2-error-driven local credit assignment into non-frozen multi-hot L1** (`v25`).
 
+## v25 Option-A Kill-Test: Pure-Integer Backprop-Free Multi-Layer Local Credit Assignment — **DECISIVE GO** ([`tsetlin_v25_credit_kernel.c`](tsetlin_v25_credit_kernel.c), [`tsetlin_lm_v25_credit_assignment.py`](tsetlin_lm_v25_credit_assignment.py))
+
+Directly fixes **both `v24` Wall #4 failure modes** in a single generic zero-float C99 engine (**0 floating-point instructions** across both training and bit-exact `int8` inference verified via mnemonic-column `objdump -d`, **0 BPTT**, **0 task-specific stack/agreement registers**, **0 hardcoded bracket ASCII or English word lists**, **100% uniform causal next-token LM loss `loss_w = 1`** on every token):
+
+- **No Frozen L1 (`Int-eProp` + `Int-TP` / `Int-DFA`)**: Top-down pure-integer Boltzmann surprise sends direct discrete local credit from `Out → L2 → L1` (`Int-TP` weight-aligned integer target propagation OR `Int-DFA` fixed random bipolar `B ∈ {-1, 0, +1}` with **zero weight transport**), driving strictly forward-only Q12 Bellec-style eligibility traces (`e_u, e_g`), 16-level shift hold/write gates, pure shift-add `int_tanh_q8`, and pure-integer per-parameter L1-Adam (`EMA(|g|)`, zero floats, zero `sqrt`).
+- **No Hard-Argmax Bottleneck**: Passes smooth multi-hot bipolar boolean states (`s1[t] ∈ {-1, +1}^{64}`) into L2 instead of discontinuous argmax winner IDs, tested head-to-head against both `Frozen-L1 → L2` (`v24` control) and `Argmax-L1 → L2 Int-TP` (`v24` bottleneck ablation) plus matched FP32 full-BPTT `GRU (H=64)` and `Causal Transformer (2L/4H, d=64)`.
+
+### 1. Nested Subject-Verb Agreement Across Arbitrary Distractors (`Nested-SVA`, [`logs/v25_sva.log`](logs/v25_sva.log))
+*Train: `10,000` sents (`101,512` toks), `d<=2` PP chains + `d_in<=1` Relative Clauses (seen nouns only, `V=136`, `N_in=312` generic char-suffix/length multi-hot feats). Eval: `OOD d=3..4` (`16–28` toks), `Nested-Rel` (inner + matrix verb after popping back), Zero-Shot `OOD-Noun+d2` (100% unseen nouns + nested relative clauses + distractors), and 500-pair Paraphrase Swap.*
+
+| Model | Size | ID-Attr | OOD-d3/4 | Rel In / Mat / Both | **OOD-Noun+d2** | ParaΔ (`H1-Sim`) | Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0. Flat Local Boltzmann (W=6)` | `544.3 KB` | `51.2%` | `50.0%` | `52.8 / 68.4 / 36.6%` | `33.6%` | `+4.2%` | `1.50 µs` |
+| `1. Frozen-L1 → L2` (`v24` Control) | `60.1 KB` | `51.0%` | `44.6%` | `55.0 / 67.8 / 38.4%` | `33.6%` | `+0.4%` (`73.5%`) | `4.30 µs` |
+| `2. Argmax-L1 → L2 Int-TP` (`v24` Bottl.) | `60.1 KB` | `50.4%` | `51.2%` | `50.6 / 94.2 / 47.2%` | `33.2%` | `-0.4%` (`96.1%`) | `2.22 µs` |
+| `3. v25 1L Multi-Hot Int-DFA` (Fixed `B`) | `56.0 KB` | `87.0%` | `82.0%` | `97.0 / 96.2 / 93.6%` | `64.4%` | `-0.6%` (`71.9%`) | `2.67 µs` |
+| **`4. v25 1L Multi-Hot Int-TP` (Int-eProp)** | **`56.0 KB`** | **`99.6%`** | **`98.8%`** | **`100.0 / 99.6 / 99.6%`** | **`75.0%`** | **`+0.2%` (`91.9%`)** | **`2.88 µs`** |
+| `5. v25 2L Vert Int-DFA` (Fixed `B`, `L1→L2`) | `72.3 KB` | `91.6%` | `85.8%` | `94.4 / 93.2 / 89.2%` | `66.6%` | `+0.4%` (`67.9%`) | `7.51 µs` |
+| **`6a. v25 2L Vert FF-L2 Int-TP` (`L1→L2`)** | **`60.1 KB`** | **`99.6%`** | **`99.0%`** | **`99.8 / 99.0 / 98.8%`** | **`82.6%`** | **`+0.6%` (`88.7%`)** | **`4.64 µs`** |
+| `6b. v25 2L Vert Rec-L2 Int-TP` (2-Stk) | `72.3 KB` | `98.8%` | `93.0%` | `99.6 / 99.0 / 98.8%` | `43.0%` | `-0.6%` (`86.6%`) | `7.06 µs` |
+| `7a. FP32 GRU (H=64, Full BPTT)` | `210.3 KB` | `100.0%` | `100.0%` | `99.6 / 100.0 / 99.6%` | `42.0%` | `+0.0%` | — |
+| `7b. FP32 Transformer (2L/4H, BPTT)` | `398.8 KB` | `100.0%` | `99.6%` | `100.0 / 99.4 / 99.4%` | `61.4%` | `+0.2%` | — |
+
+### 2. Dyck-2 Nested Brackets With Variable Fillers — ZERO Explicit Stack ([`logs/v25_dyck2.log`](logs/v25_dyck2.log))
+*Train: `8,000` seqs (`128,406` toks), `D<=3`, `0..2` fillers. Eval: ID (`D>=2` mixed & span `>=8`), `OOD-Len` (`0..4` fillers, avg span `7.3`), and unseen `OOD-Depth` (`D=4..5`, `3,542` closers).*
+
+| Model | Size | ID All / Deep / L>=8 | **OOD-Len All / Deep** | **OOD-D45 All / Deep** | Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `0. Flat Local Boltzmann (W=6)` | `36.0 KB` | `88.7 / 93.2 / 71.3%` | `71.6 / 73.3%` | `83.5 / 85.5%` | `1.20 µs` |
+| `1. Frozen-L1 → L2` (`v24` Control) | `14.1 KB` | `78.9 / 74.8 / 69.3%` | `69.9 / 64.3%` | `71.5 / 69.7%` | `3.96 µs` |
+| `2. Argmax-L1 → L2 Int-TP` (`v24` Bottl.) | `14.1 KB` | `84.3 / 89.2 / 65.4%` | `83.8 / 89.1%` | `76.7 / 77.8%` | `1.79 µs` |
+| **`3. v25 1L Multi-Hot Int-DFA` (Fixed `B`)** | **`10.0 KB`** | **`97.4 / 96.4 / 93.9%`** | **`95.1 / 93.8%`** | **`89.6 / 88.3%`** | **`2.49 µs`** |
+| **`4. v25 1L Multi-Hot Int-TP` (Int-eProp)** | **`10.0 KB`** | **`98.2 / 97.2 / 95.4%`** | **`96.5 / 95.3%`** | **`89.2 / 87.6%`** | **`2.44 µs`** |
+| `5. v25 2L Vert Int-DFA` (Fixed `B`, `L1→L2`) | `26.2 KB` | `96.1 / 95.7 / 91.9%` | `93.9 / 93.8%` | `85.2 / 83.7%` | `7.32 µs` |
+| `6a. v25 2L Vert FF-L2 Int-TP` (`L1→L2`) | `14.1 KB` | `92.0 / 92.8 / 79.6%` | `92.2 / 93.8%` | `84.4 / 84.2%` | `4.34 µs` |
+| `6b. v25 2L Vert Rec-L2 Int-TP` (2-Stk) | `26.2 KB` | `95.9 / 95.5 / 89.6%` | `93.2 / 93.6%` | `87.8 / 87.5%` | `7.19 µs` |
+| `7a. FP32 GRU (H=64, Full BPTT)` | `102.3 KB` | `100.0 / 100.0 / 100.0%` | `100.0 / 100.0%` | `92.8 / 94.7%` | — |
+| `7b. FP32 Transformer (2L/4H, BPTT)` | `290.8 KB` | `99.7 / 99.6 / 98.7%` | `95.2 / 95.8%` | `88.5 / 87.1%` | — |
+
+```text
+Emergent Single-Bit L1 Boolean Circuits (Zero Role/Stack Supervision — 100% Uniform Causal LM Loss):
+  Nested-SVA (`Nested-Rel`):
+    1. Frozen-L1 -> L2 (v24 Control):       In-Rel-Mode=69.9% | Outer-Subj@Matrix=64.0% | Inner-Subj@Inner=56.8%
+    2. Argmax-L1 -> L2 Int-TP (v24 Bottl.): In-Rel-Mode=87.3% | Outer-Subj@Matrix=80.4% | Inner-Subj@Inner=55.4%
+    4. v25 1L Multi-Hot Int-TP (Int-eProp): In-Rel-Mode=99.8% (h1[8]-)  | Outer-Subj@Matrix=99.4% (h1[54]+) | Inner-Subj@Inner=100.0% (h1[29]+)
+    6a. v25 2L Vert FF-L2 Int-TP (L1->L2):  In-Rel-Mode=97.9% (h1[23]-) | Outer-Subj@Matrix=96.6% (h1[44]+) | Inner-Subj@Inner=95.4% (h1[44]-)
+  Dyck-2 ID (ZERO Explicit Stack):
+    1. Frozen-L1 -> L2 (v24 Control):       Top-of-Stack ')' vs ']'=62.9% | Stack-Depth>=2=60.3%
+    3. v25 1L Multi-Hot Int-DFA (Fixed B):  Top-of-Stack ')' vs ']'=86.9% (h1[5]-)  | Stack-Depth>=2=73.7% (h1[45]-)
+    4. v25 1L Multi-Hot Int-TP (Int-eProp): Top-of-Stack ')' vs ']'=93.4% (h1[60]+) | Stack-Depth>=2=74.0% (h1[62]-)
+[0-FP AUDIT] libtsetlin_v25.so floating-point instructions: 0
+```
+
+- **Key Takeaways & Candid Caveats**:
+  - **Vertical `L1 → L2` Composition + Zero-Shot Generalization**: `6a. v25 2L Vert FF-L2 Int-TP` (`60.1 KB`, `4.64 µs/tok`, zero surface tokens in L2) jumps `+48.6%` to `+54.4%` over `Frozen-L1` and `Argmax-L1` (`99.6%` ID / `99.0%` OOD-d3/4 / `98.8%` Rel-Both) and wins **`OOD-Noun+d2` at `82.6%`** — beating `210.3 KB` FP32 GRU (`42.0%`) by **`+40.6%`**, `398.8 KB` FP32 Transformer (`61.4%`) by **`+21.2%`**, and `1L Int-TP` (`75.0%`) by **`+7.6%`**.
+  - **Beating a 29× Larger FP32 Transformer on Dyck-2 OOD**: With zero explicit stack, `10.0 KB` `1L Int-TP` (`2.44 µs/tok`, `410k tok/s`) beats the `290.8 KB` 2L/4H FP32 Causal Transformer on both `OOD-Len` (`96.5%` vs `95.2%`) and `OOD-Depth D=4..5` (`89.2% / 87.6%` vs `88.5% / 87.1%`), and even zero-weight-transport `Int-DFA` (`B ∈ {-1, 0, +1}`) beats the Transformer on `OOD-Depth` (`89.6% / 88.3%`).
+  - **Honest Limits**: `FP32 GRU (Full BPTT)` still leads raw `Dyck-2` (`100.0%` ID/OOD-Len, `92.8% / 94.7%` OOD-D45); `6b` (`2L Rec-L2`) overfit seen nouns on `OOD-Noun+d2` (`43.0%`, mirroring GRU's `42.0%`), while `6a` (`Rec L1 → FF L2`) regularized cleanly; and `v25` proves backprop-free multi-layer boolean representation learning on clean structural depth, setting up `v26` to test open-domain prose scaling (WikiText-2 / TinyStories).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -654,7 +712,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-three iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-five iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -691,6 +749,8 @@ python3 tsetlin_lm_v20_unified.py --scale wt103_50m --stage all --p3-epochs 3 --
 python3 tsetlin_lm_v21_grounded_qa.py --stage all                                                       # v21 Grounded SQuAD + 5-Domain CoQA on Frozen v20 + CleanGPT control
 python3 tsetlin_lm_v22_entailment.py --full-nli --stage all                                             # v22 Pass-4D Entailment & Contradiction (MNLI/SNLI/BoolQ/CoQA + WT103 CG)
 python3 tsetlin_lm_v23_generative_sft.py --stage all                                                    # v23 Pass-4E Generative SFT & Instruction Following (Dolly/Alpaca/Tulu/IFEval + CleanGPT)
+python3 tsetlin_lm_v24_stacked_depth.py --stage all                                                     # v24 Wall #4 Falsification: Frozen Stacked L1->L2 vs Equal-Byte Flat (WT2)
+python3 tsetlin_lm_v25_credit_assignment.py --task all --epochs 16                                      # v25 Option-A Kill-Test: Pure-Integer Int-eProp + Int-TP/Int-DFA (Nested-SVA & Dyck-2)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
