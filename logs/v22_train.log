@@ -1,0 +1,62 @@
+======================================================================================================================
+v22 PASS-4D SEMANTIC ENTAILMENT & CONTRADICTION ENGINE ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: train)
+======================================================================================================================
+  Loaded cached WT103 Unsupervised Contrast Graph <- /tmp/v22_wt103_contrast_graph.npz (5,236 pairs, 25.6 KB)
+  Encoding MNLI (up to 420,000 train + 9,815 matched + 9,832 mismatched)...
+  Encoding SNLI (up to 300,000 train + 9,842 clean val)...
+  Encoding BoolQ (9,427 train + 3,270 official val)...
+  Encoding CoQA Yes/No (4,590 train + 650 val polar turns)...
+  Built & cached v22 datasets in 305.2s -> /tmp/v22_nli_data_full.pt
+
+======================================================================================================================
+STAGE 1 & 2A — PURE-C99 FEATURIZATION & PASS-4D-1 PURE NLI ABLATION LADDER (ZERO FLOATS, ZERO BACKPROP)
+======================================================================================================================
+  Trained Ablation 0 (692,702 NLI pairs) in 2.6s:
+  [Abl 0: XOR Unigrams Only (no BG/Sub/CG)   ]   64.1 KB int8 | 0.29 us/pair
+     MNLI-M  Bin=75.48% (3-way=60.90%) | MNLI-MM Bin=76.01% (3-way=61.68%) | SNLI Bin=87.23% (3-way=72.45%)
+     0-Shot QA (2E-C-N, 0 QA train!): BoolQ Raw=45.90% / Bal=54.15% | CoQA-YN Raw=56.00% / Bal=57.53%
+  Trained Ablation 1 (NO WT103 CG) in 5.5s:
+  [Abl 1: Pass-4D-1A (NO WT103 Contrast)     ]  664.3 KB int8 | 0.83 us/pair
+     MNLI-M  Bin=77.20% (3-way=62.82%) | MNLI-MM Bin=77.97% (3-way=62.81%) | SNLI Bin=89.00% (3-way=75.36%)
+     0-Shot QA (2E-C-N, 0 QA train!): BoolQ Raw=51.10% / Bal=55.47% | CoQA-YN Raw=58.00% / Bal=57.50%
+  Featurized 740,128 pairs (With-CG) in 11.94s (61,973 pairs/sec!) | Total feat: 31.7s
+    WT103 Contrast-Graph Hit Rate -> MNLI-M: 14.2% | MNLI-MM: 14.3% | SNLI: 10.4% | BoolQ: 20.9% | CoQA-YN: 15.4%
+  Trained Ablation 2 (+WT103 CG) in 5.4s:
+  [Abl 2: Pass-4D-1A (+WT103 Contrast)       ]  689.8 KB int8 | 0.78 us/pair
+     MNLI-M  Bin=77.35% (3-way=62.67%) | MNLI-MM Bin=78.25% (3-way=63.49%) | SNLI Bin=89.33% (3-way=75.75%)
+     0-Shot QA (2E-C-N, 0 QA train!): BoolQ Raw=54.37% / Bal=56.41% | CoQA-YN Raw=58.62% / Bal=57.83%
+  Pass-4D-1B Error-Driven Conjunction Splits: audited 692,702 NLI pairs (train err=25.2%, avg_surp=0.89 bits) -> recruited 32,768 splits (352.0 KB) | trained 3 ep in 6.0s
+  [v22 UNIFIED Pass-4D-1 (4D-1A + 4D-1B)     ] 1041.8 KB int8 | 1.58 us/pair
+     MNLI-M  Bin=77.72% (3-way=63.49%) | MNLI-MM Bin=78.89% (3-way=64.11%) | SNLI Bin=89.90% (3-way=76.18%)
+     0-Shot QA (2E-C-N, 0 QA train!): BoolQ Raw=54.68% / Bal=56.81% | CoQA-YN Raw=60.00% / Bal=59.32%
+  Exact Pass-4D-1 NLI Core Footprint: 1041.8 KB int8 [4D-1A=664.3KB + 4D-1B=352.0KB + WT103-CG=25.6KB]
+
+======================================================================================================================
+STAGE 2B — PASS-4D-2 MODULAR QA-POLARITY ADAPTER ATOP FROZEN PASS-4D-1 INT8 (BOOLQ & COQA YES/NO!)
+======================================================================================================================
+  Trained Pass-4D-2 QA-Polarity Adapter in 0.06s | Footprint: 106.8 KB dense (65.9 KB sparse) | 0.36 us/pair
+  [QA Ablation A: Pass-4D-2 ONLY (NO Frozen NLI)] BoolQ Raw=66.18% / Bal=59.30% | CoQA-YN Raw=59.85% / Bal=58.80%
+  [v22 UNIFIED (Frozen Pass-4D-1 + Pass-4D-2!)  ] BoolQ Raw=65.93% / Bal=60.18% (tr-cal Raw=65.63% | Bal=62.85% [T=65.7%,F=60.0%])
+                                                  CoQA-YN Raw=61.69% / Bal=60.74% (tr-cal Raw=62.15% | Bal=61.39% [Y=66.6%,N=56.2%])
+  Total Combined v22 Pass-4D Footprint (4D-1 NLI + 4D-2 QA + WT103-CG): 1107.7 KB bit-exact int8!
+
+======================================================================================================================
+STAGE 3 — ZERO-SHOT UNSEEN ANTONYM-PAIR AUDIT & 10K LOW-DATA CONTRAST-GRAPH STRESS TEST
+======================================================================================================================
+  [MNLI-Matched          ] Full-Data Unseen Contrast Pairs: n=  9 (  8 Contradictions)
+     Unseen Binary Acc:   No-CG=88.89% -> +WT103-CG=66.67% (-22.22%) -> UNIFIED=66.67% (-22.22%)
+     Unseen Contra Rec:   No-CG=87.50% -> +WT103-CG=75.00% (-12.50%) -> UNIFIED=75.00% (-12.50%)
+     Sample Unseen Pairs: bl↔jo(C), 41↔1(C), 30↔11(C), tor↔pan(C), ch↔dyn(C), command↔pilot(C)
+  [MNLI-Mismatched (OOD) ] Full-Data Unseen Contrast Pairs: n= 16 ( 10 Contradictions)
+     Unseen Binary Acc:   No-CG=87.50% -> +WT103-CG=87.50% (+0.00%) -> UNIFIED=87.50% (+0.00%)
+     Unseen Contra Rec:   No-CG=90.00% -> +WT103-CG=90.00% (+0.00%) -> UNIFIED=90.00% (+0.00%)
+     Sample Unseen Pairs: king↔school(E), mission↔community(E), 6↔46(C), flight↔aircraft(C), al↔q(C), flight↔aircraft(E)
+  [SNLI-Val              ] Full-Data Unseen Contrast Pairs: n=  2 (  1 Contradictions)
+     Unseen Binary Acc:   No-CG=50.00% -> +WT103-CG=50.00% (+0.00%) -> UNIFIED=50.00% (+0.00%)
+     Unseen Contra Rec:   No-CG=100.00% -> +WT103-CG=100.00% (+0.00%) -> UNIFIED=100.00% (+0.00%)
+     Sample Unseen Pairs: mother↔mary(E), game↔pc(C)
+  [10k Low-Data Regime -> OOD MNLI-MM] All-Val Bin: No-CG=71.48% -> +WT103-CG=71.30% (-0.18%) | Unseen Contrast Pairs (n=241): No-CG=71.78% -> +WT103-CG=70.54% (-1.24%!)
+
+  Saved bit-exact int8 v22 Pass-4D-1 + Pass-4D-2 checkpoint -> /tmp/v22_pass4d_ckpt.npz
+
+Total v22 wall time (train): 357.9s

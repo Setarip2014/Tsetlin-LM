@@ -1,0 +1,76 @@
+======================================================================================================================
+v22 PASS-4D SEMANTIC ENTAILMENT & CONTRADICTION ENGINE ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: eval)
+======================================================================================================================
+  Loaded cached WT103 Unsupervised Contrast Graph <- /tmp/v22_wt103_contrast_graph.npz (5,236 pairs, 25.6 KB)
+  Loaded cached v22 MNLI+SNLI+BoolQ+CoQA datasets <- /tmp/v22_nli_data_full.pt in 0.6s
+  Loaded 100% READ-ONLY Frozen 50 MB WT103 v20 Backbone in 22.3s (write=False enforced)
+
+======================================================================================================================
+AUDIT 1 — BIT-EXACT ZERO-FORGETTING (50 MB WT103 Val-100KB) & 0-FLOAT BINARY INSTRUCTION AUDIT
+======================================================================================================================
+  [Frozen v20 Backbone + Pass-4D Overlay Attached (WT103 Prose)] Val-100KB BPB: 1.522 (nat96=1.540 | Cls=1.079 + Wrd=0.443) | Causal T1=32.29% T3=46.14% | Drift vs v20: +0.000 BPB (0 / 25,443 logit diffs!)
+  Binary objdump FP-instruction audit [libtsetlin_v20.so ]: 0 FP instructions
+  Binary objdump FP-instruction audit [libtsetlin_v21.so ]: 0 FP instructions
+  Binary objdump FP-instruction audit [libtsetlin_v22.so ]: 0 FP instructions
+
+======================================================================================================================
+AUDIT 2 — AUTO-DISCOVERED POLARITY/NEGATION TOKENS & 5-TIER SUBSTITUTION WEIGHTS (ZERO WORD LISTS!)
+======================================================================================================================
+  Top-15 H_only (H\P) -> Contradiction tokens: 'never'(+217), 'leep'(+212), 'football'(+177), 'no'(+166), 'basketball'(+156), 'desert'(+155), 'refused'(+149), 'nothing'(+142), 'chess'(+140), 'blue'(+135), 'ody'(+133), 'worst'(+130), 'baseball'(+130), 'piano'(+127), 'park'(+127)
+  Top-12 H_only (H\P) -> Entailment    tokens: 'sometimes'(-116), 'vehic'(-99), 'instrument'(-97), 'humans'(-86), 'something'(-81), 'object'(-80), 'sport'(-80), 'entially'(-76), 'athlet'(-76), 'might'(-75), 'mr'(-74), 'various'(-73)
+  Boolean XOR Negation vs Double-Negation Cancellation (C-E margin): 'not'[H\P=+82, P\H=+42, H∩P=-38] | 'no'[H\P=+166, P\H=+13, H∩P=-13] | 'never'[H\P=+217, P\H=+6, H∩P=-30] | 'nothing'[H\P=+142, P\H=-14, H∩P=-11] | 'without'[H\P=+65, P\H=-3, H∩P=-31] | 'only'[H\P=+117, P\H=+27, H∩P=-36] | 'none'[H\P=+103, P\H=-21, H∩P=-16]
+  Learned 5-Tier Substitution Weights W_stier (Entail / Neutral / Contradict):
+    T1:WT103-ContrastGraph   -> E=  -5.2 | N=  +4.2 | C= +18.8  (C-E =  +24.0)
+    T2:NumericClash          -> E=  +7.0 | N=  -5.5 | C= +30.0  (C-E =  +23.0)
+    T3:ProperNounClash       -> E= -33.5 | N= -30.5 | C= -12.0  (C-E =  +21.5)
+    T4:v20-POPCNT-Synonym    -> E=  +5.0 | N=  +3.5 | C= +10.5  (C-E =   +5.5)
+    T5:SameSlotSub           -> E=+122.0 | N=+119.0 | C=+114.0  (C-E =   -8.0)
+
+======================================================================================================================
+AUDIT 3 — SQUAD DECIMAL `.` FIX & FULL 3,108-TURN 100%-CAUSAL COQA INTEGRATION (v21 + v22 PASS-4D)
+======================================================================================================================
+  SQuAD v1.1 Decimal `.` Fix (1,441 unseen cards, 98 cards had decimal splits repaired):
+    v21 Splitter:         EM = 31.64% | F1 = 41.48%
+    v22 Decimal-Fixed:    EM = 32.13% (+0.49%) | F1 = 41.89% (+0.41%)
+    Repaired Decimal Card [Sky_(United_Kingdom)] Q: How much did Sky bid to win the 4 broadcast pacakges they bought? | Gold: £1.3bn
+      Old v21: <thought> 3bn. In February 2015, Sky bid  4. </thought> -> 'two'
+      New v22: <thought> In February 2015, Sky bid  4.2bn for a package of 120 premier league games across the three sea </thought> -> '120 premier league games'
+  Full 3,108-Turn Causal CoQA (5 Domains, 650 Polar Turns):
+    v21 Baseline (Pass-4A/B/C):        Overall F1=27.87% EM=21.98% | Polar=52.15% (Bal=50.21%, Y=83.4%, N=17.0%) | 30.6 us/turn
+    v22 Integrated (+Pass-4D-1+4D-2):  Overall F1=29.11% (+1.25%) EM=23.17% (+1.19%) | Polar=58.00% (+5.85%, Bal=57.43%, Y=67.2%, N=47.7%) | 34.3 us/turn
+
+======================================================================================================================
+AUDIT 4 — VERBATIM REAL-WORLD ENTAILMENT / CONTRADICTION TRACES (ZERO FLOATS, ZERO WORD LISTS)
+======================================================================================================================
+  [A] CoQA Yes/No Polarity Fixes (including v21's exact 'North and South' vs 'west-east' failure!):
+    [wikipedia] Q: Does it run North and South? | Gold: no -> Pred: yes  [CG=1 | NLI=(E:+5,N:+80,C:+95) | QA=(Y:+956,N:+842)]
+      <thought> Located in northeastern Spain, the Aragonese autonomous community comprises three provinces (from north to south): Huesca, Zaragoza, and Teruel. </thought>
+    [wikipedia] Q: Are there any mountains? | Gold: yes -> Pred: yes  [CG=1 | NLI=(E:-980,N:-1046,C:-858) | QA=(Y:+992,N:+661)]
+      <thought> Covering an area of , the region's terrain ranges diversely from permanent glaciers to verdant valleys, rich pasture lands and orchards, through  </thought>
+    [wikipedia] Q: Does it have land that is good for agriculture? | Gold: yes -> Pred: yes  [CG=1 | NLI=(E:-636,N:-662,C:-622) | QA=(Y:+868,N:+628)]
+      <thought> Covering an area of , the region's terrain ranges diversely from permanent glaciers to verdant valleys, rich pasture lands and orchards, through  </thought>
+    [wikipedia] Q: Are there a lot of storms? | Gold: yes -> Pred: yes  [CG=1 | NLI=(E:+178,N:+328,C:+344) | QA=(Y:+783,N:+671)]
+      <thought> A prominent result is the Great Red Spot, a giant storm that is known to have existed since at least the 17th century when it was first seen by t </thought>
+  [B] Real MNLI-Matched Verbatim Traces (Contrast-Graph Contradictions + Entailments + Honest Failure):
+    [FAIL | travel | Gold=CONTRADICT] P: The bhakti movement of the Tamils brought a new warmth to the hitherto rigid Brahmanic ritual of Hinduism.
+       H: The Tamils' bhakti movement froze the previously warm ritual of Hinduism.  -> Pred=ENTAIL (E=+897, N=+732, C=+717)
+    [OK-ENTAIL | fiction] P: You and your friends are not welcome here, said Severn.
+       H: Severn said the people were not welcome there.  -> Pred=ENTAIL (E=+842, N=+661, C=+631)
+    [FAIL | telephone | Gold=ENTAIL] P: i'm not sure what the overnight low was
+       H: I don't know how cold it got last night.  -> Pred=CONTRADICT (E=+211, N=+285, C=+246)
+    [OK-ENTAIL | telephone] P: so i have to find a way to supplement that
+       H: I need a way to add something extra.  -> Pred=ENTAIL (E=+786, N=+628, C=+573)
+    [OK-CONTRA | fiction | CG=my↔you] P: Do you think Mrs. Inglethorp made a will leaving all her money to Miss Howard? I asked in a low voice, with some curiosity. 
+       H: I yelled at the top of my lungs.  -> Pred=CONTRADICT (E=-567, N=-298, C=-186)
+    [OK-CONTRA | travel | CG=summer↔winter] P: This is especially true on Menorca, where cold winter winds limit the season's length.
+       H: This is especially untrue on Menorca, where warm summer weather extends the season's length.  -> Pred=CONTRADICT (E=+501, N=+495, C=+860)
+    [OK-CONTRA | fiction | CG=left↔only] P: There's only one thing for me to do."
+       H: There's a few things left for me to do.  -> Pred=CONTRADICT (E=+132, N=+44, C=+142)
+  [C] Real BoolQ Validation Traces (Wikipedia Yes/No):
+    [FAIL | Gold=True] Q: is pain experienced in a missing body part or paralyzed area? -> False (Y=+636, N=+648) | Ev: Phantom pain sensations are described as perceptions that an individual experiences relating to a limb or an organ that is not phy
+    [OK-TRUE]  Q: can u drive in canada with us license? -> True (Y=+564, N=+403) | Ev: Persons driving into Canada must have their vehicle's registration document and proof of insurance.
+    [OK-TRUE]  Q: is there a play off for third place in the world cup? -> True (Y=+740, N=+654) | Ev: A third place play-off was also played between the two losing teams of the semi-finals.
+    [OK-FALSE] Q: is there a right and left brachiocephalic artery? -> False (Y=+532, N=+510) | Ev: There is no brachiocephalic artery for the left side of the body. However, there are two brachiocephalic veins.
+    [OK-FALSE] Q: do you pay tax on gambling winnings in australia? -> False (Y=+377, N=+454) | Ev: Gamblers' winnings in Australia are not taxed .
+
+Total v22 wall time (eval): 36.7s

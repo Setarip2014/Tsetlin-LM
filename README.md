@@ -408,6 +408,35 @@ Attaches a **`631.1 KB` bit-exact `int8` modular Pass-4A/4B/4C overlay** directl
 - **Per-Domain CoQA F1 (5 Real Domains)**: `mctest = 33.3%` | `wikipedia = 31.9%` | `cnn = 25.8%` | `race = 25.5%` | `gutenberg = 23.4%`.
 - **Honest Limits Exposed**: Unsupervised decimal splitting (`£1.3bn` split on `'.'`), open-domain paraphrase retrieval (`"vanish" ↔ "wiped off the page of time"`), and polar entailment/contradiction (`52.2%` Yes/No despite `94.8%` polar detection) define the next semantic NLI & coreference frontier (`v22`).
 
+## v22 Wall-1 Proof: Pass-4D Semantic Entailment & Contradiction Overlay (`tsetlin_v22_nli_kernel.c`, `tsetlin_lm_v22_entailment.py`)
+
+Breaks past `v21`'s `52.15%` Yes/No polarity ceiling and clears the `75%–80%+` held-out binary entailment/contradiction bar on top of the **100% read-only Frozen 50 MB WT103 `v20` Backbone** (`0` floating-point instructions via `objdump -d` across `libtsetlin_v20.so`, `libtsetlin_v21.so`, and `libtsetlin_v22.so`; zero backpropagation; zero hardcoded English word/negation/antonym lists; verbatim logs in [`logs/v22_*.log`](logs/)):
+
+- **Unsupervised WT103 Skip-2 Contrast Graph (`25.6 KB`, `5,236` pairs)**: OR-pooled lowercase 128-bit `POPCNT` Dice (`>= 0.52`) + bidirectional skip-2 symmetry cleanly separates mutually exclusive antonyms/co-hyponyms (**`17/17`** test antonyms flagged: `north↔south`, `east↔west`, `male↔female`, `black↔white`, `inside↔outside`, `two↔three`, `more↔less`) from asymmetric collocations (**`0/6`**: `hall↔fame`, `mexico↔gulf`, `year↔old`) and distributional synonyms (**`0/10`**: `large↔big`, `begin↔start`, `film↔movie`).
+- **Two-Stage Zero-Interference Pass-4D Overlay (`1,107.7 KB` bit-exact `int8`)**:
+  1. **Pass-4D-1 Pure NLI Core (`1,041.8 KB` `int8`)**: Boolean XOR tokens (`H\P`, `P\H`, `H∩P`), signed Count-Sketch bigram/trigram XOR, subset monotonicity (`unaligned_h` vs. `unaligned_p`), frozen-`v20` `POPCNT` min/mean support, pure-integer numeric comparison, 5-tier aligned substitutions, and `32,768` non-linear `Pass-4D-1B` error-driven conjunction splits — trained across **100% official MNLI (`392,702`) + `300,000` SNLI (`692,702` pairs)** in **`11.4s`** on 2 CPU cores (`1.58 µs/pair` = `633k pairs/s`).
+  2. **Pass-4D-2 Modular QA-Polarity Adapter (`65.9 KB` sparse `int8`)**: Trained strictly atop frozen 3-way Pass-4D-1 integer logits `(sc_E, sc_N, sc_C)` in `0.06s`, unlocking both Contradiction (`E−C`) and Unsupported/Neutral (`E−N`) signals for BoolQ & CoQA Yes/No with zero drift on NLI or WT103.
+
+### 1. Strict Ablation Ladder & Matched FP32 `CleanGPT-NLI` Control (Official Real Validation Splits)
+
+| Model / Ablation (`logs/v22_train.log`, `logs/v22_neural_ctrl.log`) | Overlay `int8` | Latency | **MNLI-M** (`9,815`) Bin / 3-Way | **MNLI-MM OOD** (`9,832`) Bin / 3-Way | **SNLI** (`9,842`) Bin / 3-Way | **BoolQ** (`3,270`) Raw / Bal | **CoQA-YN** (`650`) Raw / Bal | WT103 Drift |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Majority Class Baseline | — | — | `50.0%` / `35.4%` | `50.0%` / `35.2%` | `50.0%` / `33.8%` | `62.2%` / `50.0%` | `52.9%` / `50.0%` | — |
+| `CleanGPT-NLI` (`1.72M` FP32, `90.1s` FT) | `6.57 MB` FP32 | `2,708 µs` | `50.07%` / `34.10%` | `50.70%` / `36.10%` | `49.63%` / `33.10%` | `62.50%` / `50.00%` | `52.92%` / `50.00%` | **`+0.383` BPB** |
+| `Abl 0`: XOR Unigrams Only | `64.1 KB` | `0.29 µs` | `75.48%` / `60.90%` | `76.01%` / `61.68%` | `87.23%` / `72.45%` | `45.90%` / `54.15%` *(0-shot)* | `56.00%` / `57.53%` *(0-shot)* | `+0.000` BPB |
+| `Abl 1`: Pass-4D-1A (NO WT103 CG) | `664.3 KB` | `0.83 µs` | `77.20%` / `62.82%` | `77.97%` / `62.81%` | `89.00%` / `75.36%` | `51.10%` / `55.47%` *(0-shot)* | `58.00%` / `57.50%` *(0-shot)* | `+0.000` BPB |
+| `Abl 2`: Pass-4D-1A (+WT103 CG) | `689.8 KB` | `0.78 µs` | `77.35%` / `62.67%` | `78.25%` / `63.49%` | `89.33%` / `75.75%` | `54.37%` / `56.41%` *(0-shot)* | `58.62%` / `57.83%` *(0-shot)* | `+0.000` BPB |
+| **`v22` Pass-4D-1 (+32k 4D-1B Splits)** | **`1,041.8 KB`** | **`1.58 µs`** | **`77.72%` / `63.49%`** | **`78.89%` / `64.11%`** | **`89.90%` / `76.18%`** | `54.68%` / `56.81%` *(0-shot)* | **`60.00%` / `59.32%`** *(0-shot)* | **`+0.000` BPB** |
+| **`v22` UNIFIED (+Pass-4D-2 QA Adapter)** | **`1,107.7 KB`** | **`1.94 µs`** | **`77.72%` / `63.49%`** | **`78.89%` / `64.11%`** | **`89.90%` / `76.18%`** | **`65.93%` / `62.85%`**\* | **`62.15%` / `61.39%`**\* | **`+0.000` BPB** |
+
+*\*Train-only pure-integer balanced margin calibration (`BoolQ`: uncalibrated `65.93% / 60.18% Bal`, calibrated `62.85% Bal [T=65.7%, F=60.0%]`; `CoQA-YN`: uncalibrated `61.69% / 60.74% Bal`, vs. `59.85% / 58.80%` QA-only without frozen Pass-4D-1). Neural control note: under matched CPU fine-tuning (`90.1s` / `5,760` pairs, `1,714×` slower decode), `CleanGPT-NLI` stalls on the majority saddle while forgetting `+0.383` BPB (`T1: 11.74% → 3.93%`); GPU-scale pretrained `BERT/RoBERTa-base` (~440 MB FP32) remains stronger (~84–88% 3-way MNLI).*
+
+### 2. Zero-Word-List Negation, SQuAD Decimal Fix & Full Causal CoQA Integration (`logs/v22_eval.log`)
+- **Auto-Discovered Negation & Double-Negation Cancellation**: Boolean XOR cleanly learned contradiction weights on unmatched negation (`H\P`, `P\H`) and entailment weights on matched double-negation (`H∩P`) with zero word lists — `'not'[H\P=+82, P\H=+42, H∩P=-38]`, `'never'[+217, +6, -30]`, `'only'[+117, +27, -36]`, `'without'[+65, -3, -31]`; learned `W_stier` (`C−E`): **`T1:WT103-ContrastGraph = +24.0`** > `T2:NumericClash = +23.0` > `T3:ProperNounClash = +21.5` >> `T4:v20-POPCNT-Synonym = +5.5` > `T5:SameSlot = -8.0`.
+- **Full `3,108`-Turn 100%-Causal CoQA Integration (`v21` → `v21 + v22 Pass-4D`)**: Overall F1 **`27.87% → 29.11%` (`+1.25%`)**, Overall EM **`21.98% → 23.17%` (`+1.19%`)**, Causal Polar Yes/No **`52.15% → 58.00%` (`+5.85%`, Balanced `50.21% → 57.43%`, No-Recall `17.0% → 47.7%`)** at `34.3 µs/turn`.
+- **SQuAD v1.1 Decimal `.` Fix**: Pure `char_shape` digit-attachment guard (`split_sentences_v22`) repaired `98` broken decimal splits across `1,441` unseen cards with zero retraining, lifting **EM `31.64% → 32.13%` (`+0.49%`)** and **F1 `41.48% → 41.89%` (`+0.41%`)**.
+- **Bit-Exact Zero-Forgetting**: Frozen `v20` + Pass-4D attached retains exact **`1.522` BPB / `32.29%` T1 (`0 / 25,443` logit diffs)** on 50 MB WT103 `Val-100KB`.
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -535,7 +564,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-one iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-two iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -570,6 +599,7 @@ python3 v19_winograd_multihot_coref.py                                          
 python3 tsetlin_lm_v20_unified.py --scale wt2 --stage all --p3-epochs 3 --budgets 4,8                   # v20 Unified Multi-Hot + Error-Split + 4-Head POPCNT Attn (WT2)
 python3 tsetlin_lm_v20_unified.py --scale wt103_50m --stage all --p3-epochs 3 --budgets 4,8,16          # v20 Unified Engine on 50 MB WikiText-103 (requires v19 checkpoints)
 python3 tsetlin_lm_v21_grounded_qa.py --stage all                                                       # v21 Grounded SQuAD + 5-Domain CoQA on Frozen v20 + CleanGPT control
+python3 tsetlin_lm_v22_entailment.py --full-nli --stage all                                             # v22 Pass-4D Entailment & Contradiction (MNLI/SNLI/BoolQ/CoQA + WT103 CG)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

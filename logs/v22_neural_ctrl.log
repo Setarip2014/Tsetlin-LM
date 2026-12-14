@@ -1,0 +1,22 @@
+======================================================================================================================
+v22 PASS-4D SEMANTIC ENTAILMENT & CONTRADICTION ENGINE ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: neural_ctrl)
+======================================================================================================================
+  Loaded cached WT103 Unsupervised Contrast Graph <- /tmp/v22_wt103_contrast_graph.npz (5,236 pairs, 25.6 KB)
+  Loaded cached v22 MNLI+SNLI+BoolQ+CoQA datasets <- /tmp/v22_nli_data_full.pt in 0.6s
+
+======================================================================================================================
+TRACK D — MATCHED FP32 CleanGPT-NLI CONTROL (PRETRAIN WT103 -> FINE-TUNE NLI+BOOLQ+COQA, CATASTROPHIC FORGETTING)
+======================================================================================================================
+  CleanGPT-NLI (BPE-8192): 1,723,011 params (6.57 MB FP32, max_len=128)
+  [CleanGPT Pre-NLI (360 st, 82.1s)] WT103 Val-100KB BPB = 2.324 (T1=11.74%, T3=19.84%)
+    NLI Fine-Tune step 120/360 | loss=1.799 | elapsed=29.1s
+    NLI Fine-Tune step 240/360 | loss=1.900 | elapsed=57.9s
+    NLI Fine-Tune step 360/360 | loss=1.795 | elapsed=87.0s
+  [CleanGPT Post-NLI (360 st, 90.1s)] WT103 Val-100KB BPB = 2.707 (T1=3.93%, T3=8.01%) | CATASTROPHIC FORGETTING = +0.383 BPB!
+  [CleanGPT-NLI MNLI-Matched     (n=1000)] Bin=50.07% | Bal=50.00% | 3-Way=34.10% |   2708 us/pair
+  [CleanGPT-NLI MNLI-Mismatched  (n=1000)] Bin=50.70% | Bal=50.00% | 3-Way=36.10% |   2767 us/pair
+  [CleanGPT-NLI SNLI-Val         (n=1000)] Bin=49.63% | Bal=50.00% | 3-Way=33.10% |   2725 us/pair
+  [CleanGPT-NLI BoolQ-Val        (n=1000)] Bin=62.50% | Bal=50.00% | 3-Way=62.50% |   2692 us/pair
+  [CleanGPT-NLI CoQA-YN          (n= 650)] Bin=52.92% | Bal=50.00% | 3-Way=52.92% |   2702 us/pair
+
+Total v22 wall time (neural_ctrl): 187.7s

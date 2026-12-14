@@ -1,0 +1,18 @@
+======================================================================================================================
+v22 PASS-4D SEMANTIC ENTAILMENT & CONTRADICTION ENGINE ON FROZEN 50 MB WT103 v20 BACKBONE (Stage: prep)
+======================================================================================================================
+  Built WT103 Unsupervised Skip-2 Contrast Graph in 0.59s -> /tmp/v22_wt103_contrast_graph.npz
+    Discovered 16,483 contrast pairs (skip2>=4, synPOP>=6, PMI>=2.5) | Sparse footprint: 80.5 KB
+    Top-20 Unsupervised Pairs: hall↔fame(s=7), nov↔scot(s=7), mexico↔gulf(s=7), washington↔d.(s=6), critics↔reviews(s=6), child↔destiny(s=7), wales↔prince(s=7), church↔scientology(s=6), tam↔nad(s=7), recording↔association(s=6)
+                               aircraft↔anti(s=6), house↔lords(s=7), year↔old(s=4), cult↔references(s=6), germany↔naz(s=7), commun↔party(s=5), there↔no(s=3), forest↔boise(s=7), press↔associ(s=6), transit↔venus(s=7)
+    Antonym Audit (8/10 flagged): north↔south:4, east↔west:0, north↔west:3, south↔west:4, north↔east:2, male↔female:6, black↔white:4, inside↔outside:5, more↔less:2, two↔three:0
+    Synonym Audit (0/10 flagged): large↔big:0, begin↔start:0, fast↔quick:0, film↔movie:0, nation↔country:0, small↔little:0, help↔assist:0, create↔build:0, woman↔lady:0, home↔house:0
+  Encoding MNLI (180k balanced train + 9,815 matched + 9,832 mismatched)...
+  Encoding SNLI (120k balanced train + 9,842 clean val)...
+  Encoding BoolQ (9,427 train + 3,270 official val with pure-C99 POPCNT evidence retrieval)...
+  Encoding CoQA Yes/No (4,590 train + 650 val polar turns with Focus-CAM retrieval)...
+  Built & cached v22 datasets in 91.7s -> /tmp/v22_nli_data.pt
+    Train: MNLI=180,000 | SNLI=120,000 | BoolQ=9,427 | CoQA-YN=4,590
+    Val:   MNLI-M=9,815 | MNLI-MM=9,832 | SNLI=9,842 | BoolQ=3,270 | CoQA-YN=650
+
+Total v22 wall time (prep): 94.7s
