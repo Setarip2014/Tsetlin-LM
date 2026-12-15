@@ -3383,6 +3383,8 @@ int v28_cuda_extract_v20_stage12_base(
     CUDA_CHK(cudaMalloc(&d_ew,     5u * sizeof(int32_t)));
     CUDA_CHK(cudaMalloc(&d_obc,    (size_t)N * 256u * sizeof(int16_t)));
     CUDA_CHK(cudaMalloc(&d_obw,    n_bw * sizeof(int16_t)));
+    CUDA_CHK(cudaMemset(d_obc,     0, (size_t)N * 256u * sizeof(int16_t)));
+    CUDA_CHK(cudaMemset(d_obw,     0, n_bw * sizeof(int16_t)));
 
     CUDA_CHK(cudaMemcpy(d_ids,    h_ids,        (size_t)N * sizeof(uint16_t), cudaMemcpyHostToDevice));
     CUDA_CHK(cudaMemcpy(d_mh,     h_mh_bits,    (size_t)V * 8u,               cudaMemcpyHostToDevice));

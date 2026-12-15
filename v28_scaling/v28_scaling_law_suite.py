@@ -795,7 +795,7 @@ def run_verify_cms() -> None:
 
 def run_verify_gpu(arch: str = "native") -> None:
     print("=" * 76)
-    print("[v28] MODE: verify_gpu (4-Way Bit-Exact CPU vs GPU Parity + Throughput)")
+    print("[v28/v29] MODE: verify_gpu (5-Way Bit-Exact CPU vs GPU Parity + Throughput)")
     print("=" * 76)
     lib_pf = ensure_prefilter_so()
     lib_cu = ensure_cuda_so(arch=arch)
@@ -816,7 +816,7 @@ def run_verify_gpu(arch: str = "native") -> None:
     lib_pf.v28_test_math_primitives_c(n, _cptr(xs), _cptr(ct), _cptr(cs), _cptr(cs4), _cptr(cq))
     assert lib_cu.v28_cuda_test_math_primitives(n, _cptr(xs), _cptr(gt), _cptr(gs), _cptr(gs4), _cptr(gq)) == 0
     assert np.array_equal(ct, gt) and np.array_equal(cs, gs) and np.array_equal(cs4, gs4) and np.array_equal(cq, gq)
-    print("  [1/4] GPU vs CPU math primitives (65,535 edge cases): max_abs_diff = 0 [PASS]")
+    print("  [1/5] GPU vs CPU math primitives (65,535 edge cases): max_abs_diff = 0 [PASS]")
 
     # 2. 4-Head __popcll POPCNT Attention parity vs CPU v20
     from wt_bpe8192 import get_wikitext2_bpe8192
@@ -929,13 +929,13 @@ def run_verify_gpu(arch: str = "native") -> None:
     ac_cap = np.array([300, 300, 300, 300], dtype=np.int32)
     aw_cap = np.array([400, 400, 400, 400], dtype=np.int32)
 
-    wrd_lens = np.array([int(cls_off[cls_tok[t] + 1] - cls_off[cls_tok[t]]) for t in ext_ids], dtype=np.uint64)
+    wrd_lens = np.asarray(cls_sizes, dtype=np.uint64)[cls_tok[ext_ids]]
     wrd_off = np.zeros(N_ext + 1, dtype=np.uint64)
     wrd_off[1:] = np.cumsum(wrd_lens)
-    c_bcls = np.empty((N_ext, 256), dtype=np.int16)
-    c_bwrd = np.empty(int(wrd_off[-1]), dtype=np.int16)
-    g_bcls = np.empty_like(c_bcls)
-    g_bwrd = np.empty_like(c_bwrd)
+    c_bcls = np.zeros((N_ext, 256), dtype=np.int16)
+    c_bwrd = np.zeros(int(wrd_off[-1]), dtype=np.int16)
+    g_bcls = np.zeros_like(c_bcls)
+    g_bwrd = np.zeros_like(c_bwrd)
 
     lib27.extract_v20_stage12_base_c(
         N_ext, V, 256, 14, 9, 0, 0, 4, 0, 1,
