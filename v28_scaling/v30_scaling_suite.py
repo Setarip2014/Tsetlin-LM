@@ -270,6 +270,10 @@ def run_verify_v30(arch: str = "native") -> None:
     base_cls = np.ascontiguousarray(rng.integers(-200, 201, size=(N_tok, 256), dtype=np.int16))
     base_wrd = np.ascontiguousarray(rng.integers(-200, 201, size=int(w_off[-1]), dtype=np.int16))
 
+    # One-time CUDA context + PTX JIT warm-up so reported GPU timings reflect steady-state execution
+    _mw = V30DeepCompositionalModule(lib_cpu, N_in=512, K_in=10, V_cls=256, V_wrd=V, n_layers=1, H=256, H_s2=64, use_tok_emb=1, n_mem_heads=4, delta_overwrite=2, seed=3000)
+    eval_v30_stream_gpu(lib_cu, _mw, ids[:16], feat_table, tok_to_cls, cls_off, w_off[:17], mem_codes=mem_codes)
+
     def _check_train_parity(tag, L, H, Hs2, n_mem, dmode, lmode, al, use_base):
         m_cpu = V30DeepCompositionalModule(
             lib_cpu, N_in=512, K_in=10, V_cls=256, V_wrd=V,
@@ -301,8 +305,7 @@ def run_verify_v30(arch: str = "native") -> None:
         )
         t_gpu = (time.perf_counter() - t1) * 1000.0
 
-        max_diff = 0
-        worst = ""
+        diffs = []
         for k in m_cpu._weight_names:
             for grp, ac, ag in [
                 (k, getattr(m_cpu, k), getattr(m_gpu, k)),
@@ -310,9 +313,14 @@ def run_verify_v30(arch: str = "native") -> None:
                 (f"V.{k}", m_cpu.V[k], m_gpu.V[k]),
             ]:
                 d = int(np.max(np.abs(ac.astype(np.int64) - ag.astype(np.int64))))
-                if d > max_diff:
-                    max_diff, worst = d, grp
+                if d > 0:
+                    diffs.append((d, grp))
+        diffs.sort(reverse=True)
+        max_diff = diffs[0][0] if diffs else 0
+        worst = diffs[0][1] if diffs else ""
         print(f"  {tag}: max_abs_diff = {max_diff} (all 48 tensors) | CPU={t_cpu:.1f}ms vs GPU={t_gpu:.1f}ms [{'PASS' if max_diff == 0 else 'FAIL'}]", flush=True)
+        if diffs:
+            print(f"    Top mismatches ({len(diffs)}/48): {diffs[:8]}", flush=True)
         assert max_diff == 0, f"{tag} MISMATCH on {worst}: max_abs_diff={max_diff}"
         return m_gpu
 
@@ -464,9 +472,11 @@ class LeanLexicalAnchor:
 
         # Hot-clause routing (every clause in top-16k uses exact WAVE=4096 Q8 synchronous averaging!)
         n_hot1 = min(16384, self.n_C_cls)
+        hot1_cids = np.arange(n_hot1, dtype=np.uint32)
         hot1_slot = np.full(self.n_C_cls, -1, dtype=np.int32)
         hot1_slot[:n_hot1] = np.arange(n_hot1, dtype=np.int32)
         n_hot2 = min(16384, self.n_C_wrd)
+        hot2_cids = np.arange(n_hot2, dtype=np.uint32)
         hot2_slot = np.full(self.n_C_wrd, -1, dtype=np.int32)
         hot2_slot[:n_hot2] = np.arange(n_hot2, dtype=np.int32)
         hot2_off = np.zeros(n_hot2 + 1, dtype=np.uint32)
@@ -495,6 +505,7 @@ class LeanLexicalAnchor:
         for ep, (step, l1_ep) in enumerate([(12, 2), (4, 1)]):
             for s0 in range(0, N_all, shard_toks):
                 s1 = min(N_all, s0 + shard_toks)
+                l1_this_shard = l1_ep if (s1 >= N_all) else 0
                 sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
                 ns = len(sh_ids)
                 cids, ccnt, wids, wcnt = self._map_clauses(sh_ids)
@@ -506,16 +517,15 @@ class LeanLexicalAnchor:
                 perm = np.ascontiguousarray(np.random.default_rng(3080 + ep * 37 + s0).permutation(ns), dtype=np.uint32)
                 rc = self.lib_cu.v28_cuda_v20_pass1_minibatch_epoch(
                     ns, ns, V, self.n_C_cls, self.n_C_wrd, self.n_W_wrd, n_st, 14, 9, 4,
-                    n_hot1, n_hot2, hot2_elems, 4096,
+                    n_hot1, n_hot2, hot2_elems, 0, l1_this_shard,
                     _cptr(perm), _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok),
                     _cptr(cls_off), _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt),
-                    _cptr(self.wrd_row_off), _cptr(hot1_slot), _cptr(hot2_slot), _cptr(hot2_off),
-                    _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+                    _cptr(self.wrd_row_off), _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
                     _cptr(env["exp_lut"]), len(env["exp_lut"]),
+                    _cptr(hot1_slot), _cptr(hot1_cids), _cptr(hot2_slot), _cptr(hot2_cids), _cptr(hot2_off),
                     _cptr(W_cls), _cptr(W_mh1), _cptr(W_cs), _cptr(bias_c), _cptr(w_ec), _cptr(ec_cap),
                     _cptr(W_wrd), _cptr(W_mh2), _cptr(W_ws), _cptr(bias_w), _cptr(w_ew), _cptr(ew_cap),
-                    step, step, max(1, step // 2), max(1, step // 2),
-                    l1_ep if s1 >= N_all else 0, 508, ctypes.c_uint64(3090 + ep * 11 + s0),
+                    step, step, max(1, step // 2), max(1, step // 2), 508, ctypes.c_uint64(3090 + ep * 11 + s0),
                 )
                 assert rc == 0
 

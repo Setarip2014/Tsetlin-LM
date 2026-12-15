@@ -422,20 +422,20 @@ __global__ void v30_cuda_gemm_urec_banks_kernel(
 
 /* Zero-atomic gate reductions for A_g_in, A_g_up, A_g_rec, Ab_u, Ab_g */
 __global__ void v30_cuda_reduce_gate_z_kernel(
-    int32_t M, int32_t K,
-    const int8_t  *Z_ts, /* [4, K, M] */
-    const int16_t *Dg,   /* [K, 4] */
+    int32_t M, int32_t K_used, int32_t K_cap,
+    const int8_t  *Z_ts, /* [4, K_cap, M] */
+    const int16_t *Dg,   /* [K_cap, 4] */
     int32_t       *Ag    /* [M, 4] */
 ) {
     int32_t i = (int32_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= M) return;
     int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-    int64_t plane = (int64_t)K * M;
+    int64_t plane = (int64_t)K_cap * M;
     const int8_t *z0 = Z_ts + 0 * plane + i;
     const int8_t *z1 = Z_ts + 1 * plane + i;
     const int8_t *z2 = Z_ts + 2 * plane + i;
     const int8_t *z3 = Z_ts + 3 * plane + i;
-    for (int32_t k = 0; k < K; k++) {
+    for (int32_t k = 0; k < K_used; k++) {
         int64_t off = (int64_t)k * M;
         const int16_t *dg = Dg + (int64_t)k * 4;
         s0 += (int32_t)z0[off] * (int32_t)dg[0];
@@ -1845,13 +1845,17 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     const size_t sz_ocls  = (size_t)n_layers * (size_t)H * 256u;
     const size_t sz_owrd  = (H_s2 > 0) ? ((size_t)n_layers * (size_t)H_s2 * (size_t)V_wrd) : 1u;
 
-    /* Sub-batch sizing: up to 64 chunks (full SM occupancy!) capped so temp VRAM stays < 1.2 GB */
-    int32_t max_chunk_len = 256;
-    for (int32_t c = 0; c < n_chunks; c++) {
-        int32_t cl = h_chunk_off[c + 1] - h_chunk_off[c];
+    /* Sub-batch sizing: up to 128 chunks (full SM occupancy!) capped so temp VRAM stays < 1.1 GB */
+    int32_t max_cid = n_chunks - 1;
+    int32_t max_chunk_len = 2;
+    for (int32_t i = 0; i < n_chunks; i++) {
+        int32_t cid = h_chunk_order[i];
+        if (cid > max_cid) max_cid = cid;
+        int32_t cl = h_chunk_off[cid + 1] - h_chunk_off[cid];
         if (cl > max_chunk_len) max_chunk_len = cl;
     }
-    int32_t max_sb = (H <= 1024) ? 64 : ((H <= 2048) ? 32 : 16);
+    int32_t n_chunk_off_elems = max_cid + 2;
+    int32_t max_sb = (H <= 512) ? 128 : ((H <= 2048) ? 64 : 32);
     if (max_sb > batch_chunks) max_sb = batch_chunks;
     if (max_sb > n_chunks) max_sb = n_chunks;
     if (max_sb < 1) max_sb = 1;
@@ -1867,7 +1871,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     uint32_t *d_tk_key = NULL, *d_ck_key = NULL, *d_tk_val = NULL;
     uint16_t *d_cl_val = NULL, *d_wr_val = NULL;
 
-    V30_CUDA_CHK(cudaMalloc(&d_chunk_off, (size_t)(n_chunks + 1) * sizeof(int32_t)));
+    V30_CUDA_CHK(cudaMalloc(&d_chunk_off, (size_t)n_chunk_off_elems * sizeof(int32_t)));
     V30_CUDA_CHK(cudaMalloc(&d_sb_cids, (size_t)max_sb * sizeof(int32_t)));
     V30_CUDA_CHK(cudaMalloc(&d_sb_tok_off, (size_t)max_sb * sizeof(int32_t)));
     V30_CUDA_CHK(cudaMalloc(&d_ids, (size_t)N_tok * sizeof(uint16_t)));
@@ -1877,7 +1881,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     V30_CUDA_CHK(cudaMalloc(&d_feat, (size_t)V_wrd * (size_t)K_in * sizeof(uint16_t)));
     V30_CUDA_CHK(cudaMalloc(&d_exp_lut, (size_t)lut_len * sizeof(int32_t)));
 
-    V30_CUDA_CHK(cudaMemcpy(d_chunk_off, h_chunk_off, (size_t)(n_chunks + 1) * sizeof(int32_t), cudaMemcpyHostToDevice));
+    V30_CUDA_CHK(cudaMemcpy(d_chunk_off, h_chunk_off, (size_t)n_chunk_off_elems * sizeof(int32_t), cudaMemcpyHostToDevice));
     V30_CUDA_CHK(cudaMemcpy(d_ids, h_ids, (size_t)N_tok * sizeof(uint16_t), cudaMemcpyHostToDevice));
     V30_CUDA_CHK(cudaMemcpy(d_t2c, h_tok_to_cls, (size_t)V_wrd, cudaMemcpyHostToDevice));
     V30_CUDA_CHK(cudaMemcpy(d_t2l, h_tok_to_loc, (size_t)V_wrd, cudaMemcpyHostToDevice));
@@ -2177,7 +2181,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                     }
                     /* A_g_in */
                     v30_cuda_reduce_gate_z_kernel<<<v30_div_up(N_in, 256), 256>>>(
-                        N_in, K_used, d_buf_Zin, Dg_l, d_Agin
+                        N_in, K_used, K_cap, d_buf_Zin, Dg_l, d_Agin
                     );
                 } else {
                     /* A_up[l-1]: 4 zone GEMMs [H, K_pad] @ [K_pad, Hz] */
@@ -2193,7 +2197,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                     }
                     /* A_g_up[l-1] */
                     v30_cuda_reduce_gate_z_kernel<<<v30_div_up(H, 256), 256>>>(
-                        H, K_used, Zup_l, Dg_l, d_Agup + (size_t)(l - 1) * H * V30_ZONES
+                        H, K_used, K_cap, Zup_l, Dg_l, d_Agup + (size_t)(l - 1) * H * V30_ZONES
                     );
                 }
             }
