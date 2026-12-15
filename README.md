@@ -724,11 +724,24 @@ Production pure-integer scaling infrastructure to test **Wall #3 (`50 MB → 250
 - **Pure-Integer Warp-Per-Document CUDA Trainer (`v28_scaling/v28_cuda_trainer.cu`)**: Complete GPU port of `v20 + v27` (`__popcll` 4-head attention, warp-per-token `v20` Pass 1 with 32-clause shared-memory hot stopword coalescing, dense/CSR Stage-1+2 base extractor, and 1-block / 4-warp per document `v27` joint `Int-eProp + Int-TP` with associative `int32` `atomicAdd` + `int64` Q4 EMA L1-Adam for **bit-exact `max_abs_diff == 0` CPU↔GPU parity**). Clean `ctypes` `extern "C"` ABI (zero PyTorch C++ ABI dependency), `< 4 GB` VRAM via `4M`-token shards, `0` `float`/`double` types, clean under strict `g++ -std=c++17 -Wall -Wextra -Werror` across host / `sm_89` / `sm_120`.
 - **Matched Neural Scaling Controls (`v28_scaling/v28_scaling_law_suite.py`)**: Verified strictly `<= 16.00 MB` & `<= 64.00 MB` in both `bf16` (`8.35M` / `33.1M–33.4M` params) and `int8` (`16.6M–16.7M` / `66.6M–66.9M` params) for `MatchedRoPETransformerLM` and `MatchedGatedDeltaNetLM`, with automated `50m → 250m → 1g` power-law slope (`α`) reporting.
 
-## v29 Compositional Upgrades & Hogwild-Free GPU Scaling Engine ([`tsetlin_v29_deep_kernel.c`](tsetlin_v29_deep_kernel.c), [`tsetlin_lm_v29_compositional.py`](tsetlin_lm_v29_compositional.py), [`v28_scaling/`](v28_scaling/))
+### Initial `v28` FineWeb-Edu `50 MB → 250 MB → 1 GB` 3-Way Baseline ([`logs/v28_fineweb_scaling_report.log`](logs/v28_fineweb_scaling_report.log))
+*(Measured on identical lossless `WordBoundaryBPE-8192` shards: `50m` = `13.06M` toks, `250m` = `63.96M` toks, `1g` = `254.16M` toks; `Val-100KB` = `24,894` toks, `Val-500KB` = `126,987` toks)*:
 
-Diagnosed all six root causes behind `v28`'s initial `50m → 250m → 1g` FineWeb-Edu gap (`1.700–1.846 BPB` vs `1.478–1.534` `RoPE-Transformer`), invented and strictly ablated pure-integer architectural upgrades (**zero floats, zero backpropagation/BPTT, zero hardcoded English dictionaries**), and ported every proven winner into `v28_scaling/` with **100% reuse of cached `v28_data/`** and **5-way bit-exact CPU↔GPU parity (`max_abs_diff == 0`)**:
+| Budget | Model | `50m` Val-100KB / 500KB | `250m` Val-100KB / 500KB | **`1g` Val-100KB / 500KB (`T1`)** | Slope `α` (`50m→1g` Δ500KB) |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **`16 MB`** | `transformer_bf16` (`15.94 MB`) | `1.5342` / `1.5594` | `1.3957` / `1.4295` | **`1.2617` / `1.2949`** (`35.31%`) | `+0.0624` (`-0.2645`) |
+| **`16 MB`** | `deltanet_bf16` (`15.92 MB`) | `1.5777` / `1.6031` | `1.4803` / `1.5082` | **`1.2836` / `1.3138`** (`34.11%`) | **`+0.0663`** (`-0.2893`) |
+| **`16 MB`** | `tsetlin_v20_v27` *(v28 Hogwild)* | `1.8211` / `1.8499` | `1.7979` / `1.8216` | `1.8455` / `1.8698` (`17.50%`) | `-0.0033` (`+0.0199`) |
+| **`64 MB`** | `transformer_bf16` (`63.65 MB`) | `1.4776` / `1.5033` | `1.3147` / `1.3486` | **`1.1482` / `1.1808`** (`38.87%`) | `+0.0810` (`-0.3225`) |
+| **`64 MB`** | `deltanet_bf16` (`63.17 MB`) | `1.5115` / `1.5403` | `1.3617` / `1.3897` | **`1.1576` / `1.1909`** (`38.24%`) | **`+0.0861`** (`-0.3494`) |
+| **`64 MB`** | `tsetlin_v20_v27` *(v28 Hogwild)* | `1.7913` / `1.8192` | `1.7261` / `1.7506` | `1.7182` / `1.7384` (`20.91%`) | `+0.0155` (`-0.0808`) |
+| **Full** | `tsetlin_v20_v27` (`112 / 181 / 246 MB`) | `1.7881` / `1.8152` | `1.7203` / `1.7443` | `1.6999` / `1.7194` (`21.54%`) | — (`-0.0958`) |
 
-### 1. Pass-1 Hogwild Diagnosis & Synchronous Mini-Batch Fix Proof (`logs/v29_hogwild_fix_proof.log`)
+## v29 Compositional Upgrades & Hogwild-Free GPU Scaling Engine ([`tsetlin_v29_deep_kernel.c`](tsetlin_v29_deep_kernel.c), [`tsetlin_lm_v29_compositional.py`](tsetlin_lm_v29_compositional.py), [`v29_hogwild_proof.c`](v29_hogwild_proof.c), [`v28_scaling/`](v28_scaling/))
+
+Diagnosed all six root causes behind `v28`'s initial `50m → 250m → 1g` FineWeb-Edu gap (`1.700–1.846 BPB` vs `1.148–1.262` `RoPE-Transformer`), invented and strictly ablated pure-integer architectural upgrades (**zero floats, zero backpropagation/BPTT, zero hardcoded English dictionaries**), and ported every proven winner into `v28_scaling/` with **100% reuse of cached `v28_data/`** and **5-way bit-exact CPU↔GPU parity (`max_abs_diff == 0`)**:
+
+### 1. Pass-1 Hogwild Diagnosis & Synchronous Mini-Batch Fix Proof ([`v29_hogwild_proof.c`](v29_hogwild_proof.c), [`logs/v29_hogwild_fix_proof.log`](logs/v29_hogwild_fix_proof.log))
 *(WikiText-2 Stage-1, `600k` train toks, `215,555` clauses, `Val-100KB` — isolating why `v28`'s `WAVE=65536` Hogwild GPU Pass-1 blew up `bias_cls` & hot clauses without L1 shrinkage or masked recalibration)*:
 
 | Pass-1 Training Rule | Full `ClsBPB` (`nat96`) | Full `T1` | Saturated `bias_cls` | Pruned `ClsBPB` (`T1`) |
