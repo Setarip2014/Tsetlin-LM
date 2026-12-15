@@ -1726,20 +1726,21 @@ def _quantize_gate_to_i8(w16: np.ndarray) -> np.ndarray:
 def run_sweep_tsetlin_v29(
     scales: list[str], budgets_mb: list[int], data_dir: Path, out_dir: Path,
     arch: str = "native", shard_toks: int = 4_000_000, epochs_v20: int = 3,
-    epochs_p3: int = 2, epochs_v29: int = 2,
+    epochs_p3: int = 2, epochs_v29: int = 2, model_tag: str = "tsetlin_v29_1",
 ) -> None:
     """
-    Full `v29` GPU Scaling-Law Engine (reuses existing cached `v28_data/` with ZERO re-prep!):
-      1. Hogwild-Free Synchronous Mini-Batch Pass-1 (`WAVE=4096` Q8 unbiased + L1 shrinkage `[2,2,1]`)
-         with full 133-bit discourse state latches (`n_st=136`) + 5-channel 512-tok story-ring echo!
+    Full `v29.1` GPU Scaling-Law Engine (reuses existing cached `v28_data/` with ZERO re-prep!):
+      1. Hogwild-Free Synchronous Mini-Batch Pass-1 (`WAVE=4096` Q8 unbiased on top-16,384 hot clauses
+         + strict ONCE-PER-EPOCH L1 shrinkage `[2,2,1]` on final shard only — fixes 64x shard-L1 wipeout!)
+         with full 133-bit discourse state latches (`n_st=136`) + 5-channel 512-tok story-ring echo.
       2. Pass-3 Zero-Interference 4-Head Hardware `__popcll` Sparse Attention Fusion (`W_acls`, `W_gate`).
       3. `v29` Compositional Deep Engine (Sparse signed `int4` L1 `{-7..+7}` + Collision-Free `int8`
-         `TokEmb` + 4-bank retention gates, `batch_chunks=32`, bit-exact GPU/CPU parity).
-      4. Hit-Weighted Impact-Aware Pruning (`|W_i8| * (2 + floor(log2(hits)))`, protecting `W_mh1`,
-         `W_cls_st`, `W_acls`) + 1-Epoch GPU Masked Recalibration (`masked_only=1`, 0 extra bytes!).
+         `TokEmb` + 4-bank retention gates, `batch_chunks=128` for 2-block/SM occupancy, bit-exact parity).
+      4. Exact Active-Clause Hit-Weighted Impact Pruning (`row_max` exact header accounting + `mh2_thr=6`
+         at 16 MB so budget packs to ~15.9 / ~63.9 MB) + 1-Epoch GPU Masked Recalibration (`0` extra B!).
     """
     print("=" * 76)
-    print(f"[v29] MODE: sweep_tsetlin (arch=v29) | scales={scales} | budgets={budgets_mb} MB | shard={shard_toks:,} toks")
+    print(f"[v29.1] MODE: sweep_tsetlin (tag={model_tag}) | scales={scales} | budgets={budgets_mb} MB | shard={shard_toks:,} toks")
     print("=" * 76)
     out_dir.mkdir(parents=True, exist_ok=True)
     lib_pf = ensure_prefilter_so()
@@ -1786,8 +1787,8 @@ def run_sweep_tsetlin_v29(
     for sc_name in scales:
         eval_budgets = list(budgets_mb) + [0]
         req_tags = [("full" if b == 0 else f"{b}mb") for b in eval_budgets]
-        if all((out_dir / f"tsetlin_v29_{sc_name}_{tag}.json").exists() for tag in req_tags):
-            print(f"\n  [Resume Skip] tsetlin_v29 ({sc_name}) all budgets {req_tags} already done.", flush=True)
+        if all((out_dir / f"{model_tag}_{sc_name}_{tag}.json").exists() for tag in req_tags):
+            print(f"\n  [Resume Skip] {model_tag} ({sc_name}) all budgets {req_tags} already done.", flush=True)
             continue
 
         t_start = time.time()
@@ -1808,13 +1809,13 @@ def run_sweep_tsetlin_v29(
         wrd_row_off[1:] = np.cumsum(cls_sizes[s2_yc].astype(np.uint64))
         n_W_wrd_elems = int(wrd_row_off[-1])
 
-        # Hot-clause routing tables (top-4096 frequent clauses -> exact WAVE=4096 Q8 mini-batch!)
-        n_hot_cls = min(4096, n_C_cls)
+        # Hot-clause routing tables (top-16,384 frequent clauses -> exact WAVE=4096 Q8 mini-batch!)
+        n_hot_cls = min(16384, n_C_cls)
         hot_cids = np.ascontiguousarray(np.argsort(-s1_hits)[:n_hot_cls], dtype=np.uint32)
         hot_cls_slot = np.full(n_C_cls, -1, dtype=np.int32)
         hot_cls_slot[hot_cids] = np.arange(n_hot_cls, dtype=np.int32)
 
-        n_hot_wrd = min(4096, n_C_wrd)
+        n_hot_wrd = min(16384, n_C_wrd)
         hot_wcids = np.ascontiguousarray(np.argsort(-s2_hits)[:n_hot_wrd], dtype=np.uint32)
         hot_wrd_slot = np.full(n_C_wrd, -1, dtype=np.int32)
         hot_wrd_slot[hot_wcids] = np.arange(n_hot_wrd, dtype=np.int32)
@@ -1861,7 +1862,7 @@ def run_sweep_tsetlin_v29(
         w_echo_wrd = np.zeros(5, dtype=np.int32)
 
         print(
-            f"\n  >>> [v29 | {sc_name}] Hogwild-Free GPU Pass-1 (WAVE=4096, state+echo=ON): "
+            f"\n  >>> [v29.1 | {sc_name}] Hogwild-Free GPU Pass-1 (WAVE=4096, hot=16k, 1x-per-ep L1, state+echo=ON): "
             f"{N_all:,} toks | S1={n_C_cls:,} cl, S2={n_C_wrd:,} cl ({n_W_wrd_elems/1e6:.1f}M wts)",
             flush=True,
         )
@@ -1873,13 +1874,15 @@ def run_sweep_tsetlin_v29(
             t_ep = time.time()
             for s0 in range(0, N_all, shard_toks):
                 s1 = min(N_all, s0 + shard_toks)
+                # CRITICAL v29.1 FIX: Apply L1 shrinkage strictly ONCE per epoch (on final shard only!)
+                l1_this_shard = l1_s if (s1 >= N_all) else 0
                 sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
                 ns = len(sh_ids)
                 cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt = _prep_shard_features(sh_ids)
                 perm = np.ascontiguousarray(np.random.default_rng(2900 + ep * 97 + s0).permutation(ns), dtype=np.uint32)
                 rc = lib_cu.v28_cuda_v20_pass1_minibatch_epoch(
                     ns, ns, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 14, 9, E_max,
-                    n_hot_cls, n_hot_wrd, hot_wrd_elems, 0, l1_s,
+                    n_hot_cls, n_hot_wrd, hot_wrd_elems, 0, l1_this_shard,
                     _cptr(perm), _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok),
                     _cptr(cls_off), _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt),
                     _cptr(wrd_row_off), _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
@@ -1891,7 +1894,7 @@ def run_sweep_tsetlin_v29(
                 )
                 assert rc == 0
             print(
-                f"    v29 Pass-1 Epoch {ep+1}/{epochs_v20} (step={step}, L1={l1_s}, "
+                f"    v29.1 Pass-1 Epoch {ep+1}/{epochs_v20} (step={step}, ep_L1={l1_s}, "
                 f"echo_c={w_echo_cls.tolist()}, echo_w={w_echo_wrd.tolist()}) in {time.time()-t_ep:.1f}s",
                 flush=True,
             )
@@ -1966,7 +1969,7 @@ def run_sweep_tsetlin_v29(
                     a_st, g_st, b_st, 508, ctypes.c_uint64(3910 + ep * 19 + s0),
                 ) == 0
             print(
-                f"    v29 Pass-3 4-Head Attn Epoch {ep+1}/{n_ep_p3} "
+                f"    v29.1 Pass-3 4-Head Attn Epoch {ep+1}/{n_ep_p3} "
                 f"(w_ac={w_attn_cls.tolist()}, w_aw={w_attn_wrd.tolist()}) in {time.time()-t_ep:.1f}s",
                 flush=True,
             )
@@ -1977,7 +1980,7 @@ def run_sweep_tsetlin_v29(
         bias_cls_full = (bias_cls_p1 + bias_c_del).astype(np.int32)
         bias_wrd_full = (bias_wrd_p1 + bias_w_del).astype(np.int32)
 
-        # --- v29 Compositional Deep Module (Sparse signed int4 L1 + Collision-Free TokEmb, batch_chunks=64) ---
+        # --- v29 Compositional Deep Module (Sparse signed int4 L1 + Collision-Free TokEmb, batch_chunks=128) ---
         v29 = V29CompositionalModule(
             lib29, N_in=N_in, K_in=K_in, V_cls=256, V_wrd=V, H1=256, H2=0, H1_s2=64, H2_s2=0,
             use_tok_emb=1, use_delta_mem=0, l1_act_mode=1, l2_act_mode=0, solo_mode=0, seed=2908,
@@ -2036,7 +2039,7 @@ def run_sweep_tsetlin_v29(
                     K_in, N_in, V, 64, 1, 1,
                     v29.in_u_sh, v29.in_g_rsh, v29.rec_u_sh, v29.rec_g_rsh,
                     v29.out_cls_rsh, v29.out_wrd_rsh, v29.s2_cred_rsh,
-                    64, s_cls, s_wrd, s_w, s_g, s_tok, 256, 10, 9,
+                    128, s_cls, s_wrd, s_w, s_g, s_tok, 256, 10, 9,
                     _cptr(exp_lut), len(exp_lut),
                     _cptr(v29.W1_u_in), _cptr(v29.W1_g_in), _cptr(v29.W1_u_rec), _cptr(v29.W1_g_rec),
                     _cptr(v29.b1_u), _cptr(v29.b1_g), _cptr(v29.W1_tok_u), _cptr(v29.W1_tok_gb),
@@ -2048,7 +2051,7 @@ def run_sweep_tsetlin_v29(
                     _cptr(v29.V["b1_u"]), _cptr(v29.V["b1_g"]), _cptr(v29.V["W1_tok_u"]), _cptr(v29.V["W1_tok_gb"]),
                     _cptr(v29.V["W_s1_cls"]), _cptr(v29.V["b_cls"]), _cptr(v29.V["W_s1_wrd"]), _cptr(v29.V["b_wrd"]),
                 ) == 0
-            print(f"    v29 Sparse-int4+TokEmb Epoch {ep+1}/{n_ep_v29} finished in {time.time()-t_ep:.1f}s", flush=True)
+            print(f"    v29.1 Sparse-int4+TokEmb Epoch {ep+1}/{n_ep_v29} finished in {time.time()-t_ep:.1f}s", flush=True)
 
         # Precompute validation features + 4-head POPCNT attn + v29 deltas ONCE per split!
         def _prep_val(va_ids: np.ndarray):
@@ -2075,7 +2078,7 @@ def run_sweep_tsetlin_v29(
         val100_pkg = _prep_val(val_100k)
         val500_pkg = _prep_val(val_500k)
 
-        def _eval_pkg(pkg, va_bytes: int, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e) -> dict[str, float]:
+        def _eval_pkg(pkg, va_bytes: int, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e, add_v29: bool = True) -> dict[str, float]:
             va_ids, vcids, vccnt, vwids, vwcnt, stb, stc, et, ec, ecn, wo, atoks, awts, acnts, acls, out_dc, out_dw, us_v29 = pkg
             nv = len(va_ids)
             bcls = np.empty((nv, 256), dtype=np.int16)
@@ -2095,7 +2098,7 @@ def run_sweep_tsetlin_v29(
                 _cptr(bcls), _cptr(bwrd),
             ) == 0
 
-            sc_c = torch.from_numpy((bcls[1:].astype(np.int32) + out_dc[1:]).astype(np.float32))
+            sc_c = torch.from_numpy((bcls[1:].astype(np.int32) + (out_dc[1:] if add_v29 else 0)).astype(np.float32))
             y_c_t = torch.from_numpy(cls_tok[va_ids[1:]].astype(np.int64))
             pred_c = sc_c.argmax(dim=-1).numpy()
 
@@ -2106,7 +2109,7 @@ def run_sweep_tsetlin_v29(
                 if n_val < best_c_nats:
                     best_c_nats = n_val
 
-            sc_w_flat = (bwrd.astype(np.int32) + out_dw).astype(np.float32)
+            sc_w_flat = (bwrd.astype(np.int32) + (out_dw if add_v29 else 0)).astype(np.float32)
             y_c_np = cls_tok[va_ids[1:]]
             y_m_np = loc_tok[va_ids[1:]]
             mc_np = cls_sizes[y_c_np]
@@ -2145,22 +2148,42 @@ def run_sweep_tsetlin_v29(
                 "us_v29": us_v29,
             }
 
-        # Pure-integer hit-weighted impact scores for clause pruning (`|W_i8| * (2 + floor(log2(hits)))`)
+        # Diagnostic print: frozen Pass-1 + Pass-3 base (before adding v29)
+        ev_base100 = _eval_pkg(
+            val100_pkg, val_100k_bytes, W_cls_i8, W_wrd_i8, W_mh1_i8, W_mh2_i8, W_cs_i8, W_ws_i8,
+            bias_cls_full, bias_wrd_full, w_echo_cls, w_echo_wrd, add_v29=False,
+        )
+        print(
+            f"    [Diag {sc_name} | Pass-1+Pass-3 Base (pre-v29)] Val-100KB BPB={ev_base100['bpb_cal']:.4f} "
+            f"(nat96={ev_base100['bpb_nat96']:.4f}, Cls {ev_base100['cls_bpb']:.4f} + Wrd {ev_base100['wrd_bpb']:.4f}, T1={ev_base100['top1']:.2f}%)",
+            flush=True,
+        )
+
+        # Pure-integer hit-weighted impact scores + EXACT active-clause header histogram!
         w_hit1 = (2 + np.floor(np.log2(np.maximum(1, s1_hits))).astype(np.int32)).astype(np.uint16)
         w_hit2 = (2 + np.floor(np.log2(np.maximum(1, s2_hits))).astype(np.int32)).astype(np.uint16)
         w_hit2_exp = np.repeat(w_hit2, cls_sizes[s2_yc].astype(np.int64))
         score_c = (np.abs(W_cls_i8).astype(np.uint16) * w_hit1[:, None])
         score_w = (np.abs(W_wrd_i8).astype(np.uint16) * w_hit2_exp)
-        hist_imp = (
-            np.bincount(score_c.ravel(), minlength=4096)
-            + np.bincount(score_w.ravel(), minlength=4096)
+        max_sc = int(max(int(score_c.max(initial=0)), int(score_w.max(initial=0))))
+        n_bins = max(4096, max_sc + 2)
+        hist_nnz = (
+            np.bincount(score_c.ravel(), minlength=n_bins)
+            + np.bincount(score_w.ravel(), minlength=n_bins)
         )
+        row_max_c = score_c.max(axis=1) if n_C_cls > 0 else np.zeros(0, dtype=np.uint16)
+        row_max_w = np.maximum.reduceat(score_w, wrd_row_off[:-1].astype(np.int64)) if n_C_wrd > 0 else np.zeros(0, dtype=np.uint16)
+        hist_act = (
+            np.bincount(row_max_c, minlength=n_bins)
+            + np.bincount(row_max_w, minlength=n_bins)
+        )
+        cum_nnz = np.cumsum(hist_nnz[::-1])[::-1]
+        cum_act = np.cumsum(hist_act[::-1])[::-1]
 
         # Strictly bill EVERY static table (600 KB) + v29 module (2961.5 KB) + protected dense generalizers!
         static_plus_v29_bytes = 600 * 1024 + int(round(v29.footprint_kb() * 1024.0))
         prot_dense_bytes = W_mh1_i8.size + W_cs_i8.size + W_acls_i8.size  # 160 + 34 + 64 = 258 KB
 
-        eval_budgets = list(budgets_mb) + [0]
         for budget_mb in eval_budgets:
             if budget_mb == 0:
                 thr_imp = 1
@@ -2170,7 +2193,8 @@ def run_sweep_tsetlin_v29(
                 bc_e, bw_e = bias_cls_full, bias_wrd_full
                 wec_e, wew_e = w_echo_cls, w_echo_wrd
             else:
-                mh2_thr = 3 if budget_mb <= 16 else 2
+                # Tighter Stage-2 MH/state threshold at 16 MB frees ~3.5 MB for high-impact clauses
+                mh2_thr = 6 if budget_mb <= 16 else 2
                 Wmh2_m = np.abs(W_mh2_i8) >= mh2_thr
                 Wws_m  = np.abs(W_ws_i8) >= mh2_thr
                 gen_s2_bytes = (
@@ -2179,11 +2203,10 @@ def run_sweep_tsetlin_v29(
                 )
                 gen_s2_bytes = min(gen_s2_bytes, W_mh2_i8.size + W_ws_i8.size)
                 avail_bytes = max(1, int(budget_mb * 1024 * 1024) - static_plus_v29_bytes - prot_dense_bytes - gen_s2_bytes)
-                thr_imp = 4095
-                for cand in range(1, 4096):
-                    nnz_est = int(hist_imp[cand:].sum())
-                    est_hdrs = min(n_C_cls + n_C_wrd, nnz_est) * 4
-                    if nnz_est * 2 + est_hdrs <= avail_bytes:
+                thr_imp = n_bins - 1
+                for cand in range(1, n_bins):
+                    exact_bytes = int(cum_nnz[cand]) * 2 + int(cum_act[cand]) * 4
+                    if exact_bytes <= avail_bytes:
                         thr_imp = cand
                         break
 
@@ -2218,7 +2241,7 @@ def run_sweep_tsetlin_v29(
                         _cptr(Ww_q2), _cptr(Wmh2_q2), _cptr(Wws_q2), _cptr(bw_r), _cptr(wew_r), _cptr(echo_wrd_cap),
                         4, 4, 2, 2, 508, ctypes.c_uint64(7910 + budget_mb + s0),
                     ) == 0
-                print(f"    [v29 {sc_name} | {budget_mb}MB] 1-ep GPU Masked Recalibration done in {time.time()-t_rc:.1f}s", flush=True)
+                print(f"    [v29.1 {sc_name} | {budget_mb}MB] 1-ep GPU Masked Recalibration done in {time.time()-t_rc:.1f}s", flush=True)
 
                 Wc_e   = _quantize_q2_to_i8(Wc_q2)
                 Ww_e   = _quantize_q2_to_i8(Ww_q2)
@@ -2233,7 +2256,7 @@ def run_sweep_tsetlin_v29(
             nnz_c = int(np.count_nonzero(Wc_e))
             nnz_w = int(np.count_nonzero(Ww_e))
             act_c = int(np.count_nonzero(np.any(Wc_e != 0, axis=1)))
-            act_w = min(n_C_wrd, nnz_w)
+            act_w = int(np.count_nonzero(np.maximum.reduceat(np.abs(Ww_e), wrd_row_off[:-1].astype(np.int64)))) if n_C_wrd > 0 else 0
             s2g_b = min(
                 (int(np.count_nonzero(Wmh2_e)) + int(np.count_nonzero(Wws_e))) * 2 + (640 + n_st) * 256 * 4,
                 W_mh2_i8.size + W_ws_i8.size,
@@ -2245,7 +2268,7 @@ def run_sweep_tsetlin_v29(
             ev500 = _eval_pkg(val500_pkg, val_500k_bytes, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e)
             tag = "full" if budget_mb == 0 else f"{budget_mb}mb"
             res = {
-                "model": "tsetlin_v29",
+                "model": model_tag,
                 "scale": sc_name,
                 "train_tokens": int(N_all),
                 "budget_mb": int(budget_mb) if budget_mb > 0 else int(round(used_mb)),
@@ -2262,10 +2285,10 @@ def run_sweep_tsetlin_v29(
                 "val_500k_top1": round(ev500["top1"], 2),
                 "train_sec": round(time.time() - t_start, 1),
             }
-            out_file = out_dir / f"tsetlin_v29_{sc_name}_{tag}.json"
+            out_file = out_dir / f"{model_tag}_{sc_name}_{tag}.json"
             out_file.write_text(json.dumps(res, indent=2))
             print(
-                f"  [Tsetlin-v29 {sc_name} | {used_mb:6.2f} MB (cap={tag}, imp_thr={thr_imp})] "
+                f"  [Tsetlin-{model_tag} {sc_name} | {used_mb:6.2f} MB (cap={tag}, imp_thr={thr_imp})] "
                 f"Val-100KB BPB={ev100['bpb_cal']:.4f} (nat96={ev100['bpb_nat96']:.4f}, "
                 f"Cls {ev100['cls_bpb']:.4f} + Wrd {ev100['wrd_bpb']:.4f}, T1={ev100['top1']:.2f}%) | "
                 f"Val-500KB BPB={ev500['bpb_cal']:.4f} (T1={ev500['top1']:.2f}%)",
@@ -2472,7 +2495,7 @@ def main() -> None:
         required=True,
         choices=["verify_math", "verify_cms", "verify_gpu", "prepare_corpus", "sweep_tsetlin", "sweep_neural", "report"],
     )
-    p.add_argument("--arch", default="v29", choices=["v29", "v28"], help="Tsetlin architecture for sweep_tsetlin (default: v29)")
+    p.add_argument("--arch", default="v29_1", choices=["v29_1", "v29", "v28"], help="Tsetlin architecture for sweep_tsetlin (default: v29_1)")
     p.add_argument("--scales", default="50m,250m,1g", help="Comma-separated corpus scales (e.g. 50m,250m,1g)")
     p.add_argument("--budgets", default="16,64", help="Comma-separated exact byte budgets in MB (16,64)")
     p.add_argument("--models", default="transformer,deltanet", help="Neural control models (transformer,deltanet)")
@@ -2501,8 +2524,11 @@ def main() -> None:
     elif args.mode == "prepare_corpus":
         run_prepare_corpus(scales, Path(args.data_dir), args.source, args.local_file)
     elif args.mode == "sweep_tsetlin":
-        if args.arch == "v29":
-            run_sweep_tsetlin_v29(scales, budgets, Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, shard_toks=args.shard_toks)
+        if args.arch in ("v29_1", "v29"):
+            run_sweep_tsetlin_v29(
+                scales, budgets, Path(args.data_dir), Path(args.out_dir),
+                arch=args.cuda_arch, shard_toks=args.shard_toks, model_tag="tsetlin_v29_1",
+            )
         else:
             run_sweep_tsetlin(scales, budgets, Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, shard_toks=args.shard_toks)
     elif args.mode == "sweep_neural":
