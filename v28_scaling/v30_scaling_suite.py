@@ -276,8 +276,11 @@ def run_verify_v30(arch: str = "native") -> None:
             n_layers=L, H=H, H_s2=Hs2, use_tok_emb=1,
             n_mem_heads=n_mem, delta_overwrite=dmode, seed=3050 + lmode,
         )
-        m_gpu = copy.deepcopy(m_cpu)
-        m_gpu.lib = lib_cpu
+        m_gpu = V30DeepCompositionalModule(
+            lib_cpu, N_in=512, K_in=10, V_cls=256, V_wrd=V,
+            n_layers=L, H=H, H_s2=Hs2, use_tok_emb=1,
+            n_mem_heads=n_mem, delta_overwrite=dmode, seed=3050 + lmode,
+        )
         bc = base_cls if use_base else None
         bw = base_wrd if use_base else None
         wo = w_off if use_base else None
