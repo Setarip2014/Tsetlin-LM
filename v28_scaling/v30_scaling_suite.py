@@ -993,7 +993,7 @@ def main() -> None:
     p.add_argument("--local-mode", type=int, default=-1, help="0=greedy, 1=cascade, 2=joint (-1=auto)")
     p.add_argument("--mem-heads", type=int, default=-1, help="0, 4, 8, or 16 (-1=auto)")
     p.add_argument("--delta-mode", type=int, default=-1, help="0=Hebbian, 1=Hard-Delta, 2=Hybrid-Delta (-1=auto)")
-    p.add_argument("--use-anchor", type=int, default=-1, help="0=100% comp, 1=90/10 anchor (-1=auto)")
+    p.add_argument("--use-anchor", type=int, default=-1, help="0=100%% comp, 1=90/10 anchor (-1=auto)")
     p.add_argument("--tag", default="tsetlin_v30")
     p.add_argument("--epochs-50m", type=int, default=3)
     p.add_argument("--data-dir", default="./v28_data")
