@@ -1,0 +1,31 @@
+============================================================================
+[v29.1] MODE: sweep_tsetlin (tag=tsetlin_v29_1) | FineWeb-Edu BPE-8192 | scales=['50m', '250m', '1g'] | budgets=[16, 64] MB
+============================================================================
+
+  [50m | 13,061,180 toks | S1=545,023 cl, S2=588,451 cl]
+    Pass-1+Pass-3 Base (pre-v29): Val-100KB BPB=1.7584 (nat96=1.7971, Cls 1.2685 + Wrd 0.4900, T1=22.89%)
+    16 MB (15.88 MB, imp_thr=121): Val-100KB BPB=1.7335 (nat96=1.7593, Cls 1.2439 + Wrd 0.4896, T1=22.44%) | Val-500KB BPB=1.7600 (T1=22.86%) | 231.9s
+    64 MB (62.16 MB, imp_thr= 22): Val-100KB BPB=1.7028 (nat96=1.7338, Cls 1.2234 + Wrd 0.4794, T1=23.17%) | Val-500KB BPB=1.7298 (T1=23.45%) | 240.7s
+    Full  (105.62 MB, imp_thr= 1): Val-100KB BPB=1.6902 (nat96=1.7112, Cls 1.2113 + Wrd 0.4788, T1=23.33%) | Val-500KB BPB=1.7184 (T1=23.53%) | 241.4s
+
+  [250m | 63,958,918 toks | S1=556,649 cl, S2=650,000 cl]
+    Pass-1+Pass-3 Base (pre-v29): Val-100KB BPB=1.7742 (nat96=1.8556, Cls 1.3199 + Wrd 0.4543, T1=24.34%)
+    16 MB (15.92 MB, imp_thr=337): Val-100KB BPB=1.8081 (nat96=1.8644, Cls 1.3399 + Wrd 0.4682, T1=21.69%) | Val-500KB BPB=1.8403 (T1=22.03%) | 609.2s
+    64 MB (62.86 MB, imp_thr= 55): Val-100KB BPB=1.7184 (nat96=1.7843, Cls 1.2712 + Wrd 0.4472, T1=23.83%) | Val-500KB BPB=1.7490 (T1=24.29%) | 641.0s
+    Full  (168.10 MB, imp_thr= 1): Val-100KB BPB=1.7158 (nat96=1.7779, Cls 1.2712 + Wrd 0.4446, T1=24.77%) | Val-500KB BPB=1.7451 (T1=25.07%) | 641.8s
+
+  [1g | 254,155,735 toks | S1=558,436 cl, S2=650,000 cl]
+    Pass-1+Pass-3 Base (pre-v29): Val-100KB BPB=1.6372 (nat96=1.6592, Cls 1.1949 + Wrd 0.4423, T1=24.84%)
+    16 MB (15.99 MB, imp_thr=913): Val-100KB BPB=1.7980 (nat96=1.7994, Cls 1.3235 + Wrd 0.4745, T1=20.17%) | Val-500KB BPB=1.8296 (T1=20.41%) | 2389.1s
+    64 MB (62.24 MB, imp_thr=121): Val-100KB BPB=1.6143 (nat96=1.6321, Cls 1.1796 + Wrd 0.4346, T1=25.18%) | Val-500KB BPB=1.6400 (T1=25.49%) | 2506.0s
+    Full  (238.92 MB, imp_thr= 1): Val-100KB BPB=1.6083 (nat96=1.6308, Cls 1.1772 + Wrd 0.4311, T1=25.65%) | Val-500KB BPB=1.6321 (T1=25.97%) | 2506.8s
+
+Empirical Scaling Slopes (BPB(D) ~ D^-alpha; Val-500KB):
+  deltanet_bf16        @ 16 MB: alpha=+0.0663 | Delta BPB (50m->1g) = -0.2893
+  deltanet_bf16        @ 64 MB: alpha=+0.0861 | Delta BPB (50m->1g) = -0.3494
+  transformer_bf16     @ 16 MB: alpha=+0.0624 | Delta BPB (50m->1g) = -0.2645
+  transformer_bf16     @ 64 MB: alpha=+0.0810 | Delta BPB (50m->1g) = -0.3225
+  tsetlin_v20_v27      @ 16 MB: alpha=-0.0033 | Delta BPB (50m->1g) = +0.0199
+  tsetlin_v20_v27      @ 64 MB: alpha=+0.0155 | Delta BPB (50m->1g) = -0.0808
+  tsetlin_v29_1        @ 16 MB: alpha=-0.0134 | Delta BPB (50m->1g) = +0.0696
+  tsetlin_v29_1        @ 64 MB: alpha=+0.0173 | Delta BPB (50m->1g) = -0.0898
