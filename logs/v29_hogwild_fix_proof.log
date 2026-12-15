@@ -1,0 +1,7 @@
+====================================================================================================================
+PASS-1 HOGWILD DIAGNOSIS & FIX PROOF | WT2 Stage-1 (600,000 train toks, 215,555 clauses, Val-100KB)
+====================================================================================================================
+  v28 Hogwild (WAVE=65536, no L1)          (24.4s) | Full ClsBPB=2.7126 (nat96=5.3527, T1=12.65%, b_sat= 81/256) | Pruned(thr= 6, 0.90M nnz)=2.7140 (T1=12.47%)
+  v29 Fixed MiniBatch (WAVE=4096, L1=2)    (35.9s) | Full ClsBPB=1.3488 (nat96=1.3488, T1=23.36%, b_sat=  0/256) | Pruned(thr= 5, 0.58M nnz)=1.3625 (T1=23.25%)
+    + 1-ep Masked Recalibration (0 extra B)         | Pruned+Recalib ClsBPB=1.3573 (nat96=1.3573, T1=23.50%, nnz=0.58M)
+  Exact Sequential (WAVE=1, L1=2)          (20.0s) | Full ClsBPB=1.3658 (nat96=1.3749, T1=22.54%, b_sat=  1/256) | Pruned(thr= 5, 0.68M nnz)=1.3739 (T1=22.33%)

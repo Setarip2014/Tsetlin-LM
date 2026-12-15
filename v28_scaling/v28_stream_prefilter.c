@@ -477,7 +477,169 @@ void v28_map_stream_stage2_c(
 }
 
 /* -------------------------------------------------------------------------
- * 5. BIT-EXACT MATH SELF-TEST EXPORTS (FOR CPU vs GPU PARITY SUITE)
+ * 5. FAST PURE-INTEGER 133-BIT DISCOURSE STATE + 5-CHANNEL STORY-RING ECHO
+ *    Exact v19/v20 semantics:
+ *      - st_bits[N*12] (n_st=136): Top-6 active 96-tok doc semantic prototypes (0..127)
+ *        + newline recency flags (131: >=10 toks, 132: >=36 toks).
+ *      - e_tok/e_ch[N*E_max]: 5-channel 512-tok dynamic article induction & rare-word cache
+ *        (ch0: exact 3-gram match, ch1: 2-gram, ch2: cls+tok, ch3: pos+tok, ch4: rare recency).
+ *    Parallelized over 4096-token blocks with exact 512-token left halo (0 race, 0 floats!).
+ * ------------------------------------------------------------------------- */
+void v28_extract_state_and_echo_c(
+    int64_t         N,
+    int32_t         E_max,
+    const uint16_t *ids,
+    const uint8_t  *pos_tok,
+    const uint8_t  *cls_tok,
+    const uint8_t  *mh_bits,
+    const uint8_t  *is_glue,
+    const uint8_t  *rare_tok,
+    uint16_t        nl_id,
+    uint8_t        *out_st_bits,  /* [N * 12] */
+    uint8_t        *out_st_cnt,   /* [N] */
+    uint16_t       *out_etok,     /* [N * E_max] */
+    uint8_t        *out_ech,      /* [N * E_max] */
+    uint8_t        *out_ecnt      /* [N] */
+) {
+    if (N <= 0) return;
+    out_st_cnt[0] = 0u;
+    out_ecnt[0] = 0u;
+
+    const int64_t BLK = 4096;
+    const int64_t n_blk = (N + BLK - 1) / BLK;
+
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (int64_t bi = 0; bi < n_blk; bi++) {
+        int64_t t_start = bi * BLK;
+        int64_t t_end   = t_start + BLK;
+        if (t_end > N) t_end = N;
+
+        /* Warm 96-token semantic ring + since_nl cleanly from [t_start - 96 .. t_start - 1] */
+        uint8_t ring_sem[96][4];
+        memset(ring_sem, 255, sizeof(ring_sem));
+        int16_t sem_cnt[128];
+        memset(sem_cnt, 0, sizeof(sem_cnt));
+        int32_t since_nl = 0;
+
+        int64_t warm_lo = (t_start > 96) ? (t_start - 96) : 0;
+        for (int64_t p = warm_lo; p < t_start; p++) {
+            uint16_t tok = ids[p];
+            if (tok == nl_id) since_nl = 0;
+            else              since_nl++;
+            int slot = (int)(p % 96);
+            if (!is_glue[tok]) {
+                const uint8_t *mb = mh_bits + (size_t)tok * 8u + 4u;
+                for (int k = 0; k < 4; k++) {
+                    uint8_t b = mb[k];
+                    if (b >= 128u) {
+                        uint8_t sb = (uint8_t)(b - 128u);
+                        ring_sem[slot][k] = sb;
+                        sem_cnt[sb]++;
+                    } else {
+                        ring_sem[slot][k] = 255u;
+                    }
+                }
+            } else {
+                for (int k = 0; k < 4; k++) ring_sem[slot][k] = 255u;
+            }
+        }
+
+        uint16_t used_tok[32];
+        int32_t emax_clamped = (E_max > 32) ? 32 : E_max;
+
+        for (int64_t t = (t_start == 0 ? 1 : t_start); t < t_end; t++) {
+            uint16_t prev = ids[t - 1];
+            if (prev == nl_id) since_nl = 0;
+            else               since_nl++;
+
+            int slot = (int)((t - 1) % 96);
+            for (int k = 0; k < 4; k++) {
+                uint8_t old_b = ring_sem[slot][k];
+                if (old_b < 128u && sem_cnt[old_b] > 0) sem_cnt[old_b]--;
+            }
+            if (!is_glue[prev]) {
+                const uint8_t *mb = mh_bits + (size_t)prev * 8u + 4u;
+                for (int k = 0; k < 4; k++) {
+                    uint8_t b = mb[k];
+                    if (b >= 128u) {
+                        uint8_t sb = (uint8_t)(b - 128u);
+                        ring_sem[slot][k] = sb;
+                        sem_cnt[sb]++;
+                    } else {
+                        ring_sem[slot][k] = 255u;
+                    }
+                }
+            } else {
+                for (int k = 0; k < 4; k++) ring_sem[slot][k] = 255u;
+            }
+
+            int best_b[6] = {-1, -1, -1, -1, -1, -1};
+            int best_c[6] = {1, 1, 1, 1, 1, 1};
+            for (int b = 0; b < 128; b++) {
+                int c = sem_cnt[b];
+                if (c <= best_c[5]) continue;
+                int pos = 5;
+                while (pos > 0 && c > best_c[pos - 1]) {
+                    best_c[pos] = best_c[pos - 1];
+                    best_b[pos] = best_b[pos - 1];
+                    pos--;
+                }
+                best_c[pos] = c;
+                best_b[pos] = b;
+            }
+
+            uint8_t *st_row = out_st_bits + (size_t)t * 12u;
+            uint8_t scnt = 0u;
+            for (int k = 0; k < 6; k++) {
+                if (best_b[k] >= 0) st_row[scnt++] = (uint8_t)best_b[k];
+            }
+            if (since_nl >= 10) st_row[scnt++] = 131u;
+            if (since_nl >= 36) st_row[scnt++] = 132u;
+            out_st_cnt[t] = scnt;
+
+            /* 512-token dynamic 5-channel induction & rare-word echo cache */
+            uint16_t *et_row = out_etok + (size_t)t * (size_t)E_max;
+            uint8_t  *ec_row = out_ech  + (size_t)t * (size_t)E_max;
+            int32_t ec = 0;
+
+            uint16_t t1 = ids[t - 1];
+            uint16_t t2 = (t >= 2) ? ids[t - 2] : 65535u;
+            uint16_t t3 = (t >= 3) ? ids[t - 3] : 65535u;
+            uint8_t  p2 = (t >= 2) ? pos_tok[t2] : 255u;
+            uint8_t  c2 = (t >= 2) ? cls_tok[t2] : 255u;
+
+            int64_t win_lo  = (t > 512) ? (t - 512) : 0;
+            int64_t sem_lo  = (t > 256) ? (t - 256) : 0;
+            int64_t rare_lo = (t > 384) ? (t - 384) : 0;
+
+            int32_t ctx_cap = (emax_clamped > 6) ? 6 : emax_clamped;
+            for (int64_t p = t - 2; p >= win_lo && ec < ctx_cap; p--) {
+                if (ids[p] != t1) continue;
+                uint8_t ch = 255u;
+                if (p >= 2 && ids[p - 1] == t2 && ids[p - 2] == t3) ch = 0u;
+                else if (p >= 1 && ids[p - 1] == t2) ch = 1u;
+                else if (p >= 1 && p >= sem_lo && cls_tok[ids[p - 1]] == c2) ch = 2u;
+                else if (p >= 1 && p >= sem_lo && pos_tok[ids[p - 1]] == p2) ch = 3u;
+                if (ch == 255u) continue;
+                uint16_t cand = ids[p + 1];
+                int dup = 0;
+                for (int32_t u = 0; u < ec; u++) { if (used_tok[u] == cand) { dup = 1; break; } }
+                if (!dup) { used_tok[ec] = cand; et_row[ec] = cand; ec_row[ec] = ch; ec++; }
+            }
+            for (int64_t p = t - 1; p >= rare_lo && ec < emax_clamped; p--) {
+                uint16_t cand = ids[p];
+                if (!rare_tok[cand]) continue;
+                int dup = 0;
+                for (int32_t u = 0; u < ec; u++) { if (used_tok[u] == cand) { dup = 1; break; } }
+                if (!dup) { used_tok[ec] = cand; et_row[ec] = cand; ec_row[ec] = 4u; ec++; }
+            }
+            out_ecnt[t] = (uint8_t)ec;
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * 6. BIT-EXACT MATH SELF-TEST EXPORTS (FOR CPU vs GPU PARITY SUITE)
  * ------------------------------------------------------------------------- */
 void v28_test_math_primitives_c(
     int32_t n, const int32_t *in_x, int32_t *out_tanh, int32_t *out_shr, int32_t *out_shr4, int8_t *out_q6

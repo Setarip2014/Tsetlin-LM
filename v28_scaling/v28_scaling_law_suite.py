@@ -106,6 +106,15 @@ def ensure_prefilter_so(so_path: Path | None = None) -> ctypes.CDLL:
         ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
     ]
     lib.v28_test_math_primitives_c.restype = None
+
+    lib.v28_extract_state_and_echo_c.argtypes = [
+        ctypes.c_int64, ctypes.c_int32,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_uint16,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.v28_extract_state_and_echo_c.restype = None
     return lib
 
 
@@ -174,6 +183,25 @@ def ensure_cuda_so(so_path: Path | None = None, arch: str = "native") -> ctypes.
     ]
     lib.v28_cuda_v20_pass1_epoch.restype = ctypes.c_int
 
+    lib.v28_cuda_v20_pass1_minibatch_epoch.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int64, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        *([ctypes.c_void_p] * 17), ctypes.c_int32,
+        *([ctypes.c_void_p] * 5),
+        *([ctypes.c_void_p] * 12),
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64,
+    ]
+    lib.v28_cuda_v20_pass1_minibatch_epoch.restype = ctypes.c_int
+
+    lib.v28_cuda_v20_pass3_attn_epoch.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        *([ctypes.c_void_p] * 13), ctypes.c_int32,
+        *([ctypes.c_void_p] * 9),
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64,
+    ]
+    lib.v28_cuda_v20_pass3_attn_epoch.restype = ctypes.c_int
+
     lib.v28_cuda_extract_v20_stage12_base.argtypes = [
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int64,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int64,
@@ -218,6 +246,16 @@ def ensure_cuda_so(so_path: Path | None = None, arch: str = "native") -> ctypes.
         *([ctypes.c_void_p] * 30),
     ]
     lib.v28_cuda_train_v27_joint_epoch.restype = ctypes.c_int
+
+    lib.v28_cuda_train_v29_deep_epoch.argtypes = [
+        ctypes.c_int32, ctypes.c_int32,
+        *([ctypes.c_void_p] * 10),
+        *([ctypes.c_int32] * 22),
+        ctypes.c_void_p, ctypes.c_int32,
+        # 12 weight/bias + 12 M + 12 V = 36 ptrs
+        *([ctypes.c_void_p] * 36),
+    ]
+    lib.v28_cuda_train_v29_deep_epoch.restype = ctypes.c_int
     return lib
 
 
@@ -834,7 +872,17 @@ def run_verify_gpu(arch: str = "native") -> None:
     )
     dt_gpu_att = time.time() - t0
     assert rc == 0
-    assert np.array_equal(c_acnts, g_acnts) and np.array_equal(c_acls, g_acls), "Attn count/cls mismatch!"
+    if not (np.array_equal(c_acnts, g_acnts) and np.array_equal(c_acls, g_acls)):
+        d_cnt = np.argwhere(c_acnts != g_acnts)
+        d_cls = np.argwhere(c_acls != g_acls)
+        msg = f"Attn mismatch! acnts_diffs={len(d_cnt)} acls_diffs={len(d_cls)}"
+        if len(d_cnt):
+            t0_d = int(d_cnt[0, 0])
+            msg += f" | first_cnt @ t={t0_d}: cpu={c_acnts[t0_d].tolist()} gpu={g_acnts[t0_d].tolist()}"
+        if len(d_cls):
+            t0_d = int(d_cls[0, 0])
+            msg += f" | first_cls @ t={t0_d}: cpu={int(c_acls[t0_d])} gpu={int(g_acls[t0_d])}"
+        raise AssertionError(msg)
     for t in range(N_att):
         for h in range(4):
             cnt = int(c_acnts[t, h])
@@ -843,7 +891,7 @@ def run_verify_gpu(arch: str = "native") -> None:
                 assert np.array_equal(c_atoks[t, s : s + cnt], g_atoks[t, s : s + cnt]), f"atoks diff @ t={t},h={h}"
                 assert np.array_equal(c_awts[t, s : s + cnt], g_awts[t, s : s + cnt]), f"awts diff @ t={t},h={h}"
     print(
-        f"  [2/4] GPU __popcll vs CPU 4-head attention ({N_att:,} toks): max_abs_diff = 0 | "
+        f"  [2/5] GPU __popcll vs CPU 4-head attention ({N_att:,} toks): max_abs_diff = 0 | "
         f"CPU={dt_cpu_att*1000:.1f}ms vs GPU={dt_gpu_att*1000:.1f}ms ({dt_cpu_att/max(1e-6, dt_gpu_att):.1f}x) [PASS]"
     )
 
@@ -930,7 +978,7 @@ def run_verify_gpu(arch: str = "native") -> None:
     dc = int(np.max(np.abs(c_bcls.astype(np.int32) - g_bcls.astype(np.int32))))
     dw = int(np.max(np.abs(c_bwrd.astype(np.int32) - g_bwrd.astype(np.int32))))
     assert dc == 0 and dw == 0, f"Base extractor diff: cls={dc}, wrd={dw}"
-    print(f"  [3/4] GPU vs CPU v20 Stage-1+2 base extractor ({N_ext:,} toks, attn=ON): cls_diff={dc}, wrd_diff={dw} [PASS]")
+    print(f"  [3/5] GPU vs CPU v20 Stage-1+2 base extractor ({N_ext:,} toks, attn=ON): cls_diff={dc}, wrd_diff={dw} [PASS]")
 
     # 4. Bit-Exact v27 Joint Stage-1 + Stage-2 Trainer Parity (CPU vs GPU!)
     N_toks = N_ext
@@ -989,8 +1037,62 @@ def run_verify_gpu(arch: str = "native") -> None:
             max_diff = d
         assert d == 0, f"Bit-exact parity failed on {attr}: max_abs_diff = {d}"
     print(
-        f"  [4/4] GPU vs CPU v27 Joint Stage-1+2 Epoch (all 30 weight/optimizer tensors): "
+        f"  [4/5] GPU vs CPU v27 Joint Stage-1+2 Epoch (all 30 weight/optimizer tensors): "
         f"max_abs_diff = {max_diff} | CPU={dt_cpu_v27*1000:.1f}ms vs GPU={dt_gpu_v27*1000:.1f}ms [PASS]"
+    )
+
+    # 5. Bit-Exact v29 Compositional Trainer Parity (Sparse int4 L1 + TokEmb, 36 tensors!)
+    from tsetlin_lm_v29_compositional import load_v29_kernel, V29CompositionalModule
+    lib29 = load_v29_kernel()
+    v29_cpu = V29CompositionalModule(
+        lib29, N_in=N_in, K_in=K_in, V_cls=256, V_wrd=V, H1=256, H2=0, H1_s2=64, H2_s2=0,
+        use_tok_emb=1, use_delta_mem=0, l1_act_mode=1, l2_act_mode=0, solo_mode=0, seed=2902,
+    )
+    v29_gpu = V29CompositionalModule(
+        lib29, N_in=N_in, K_in=K_in, V_cls=256, V_wrd=V, H1=256, H2=0, H1_s2=64, H2_s2=0,
+        use_tok_emb=1, use_delta_mem=0, l1_act_mode=1, l2_act_mode=0, solo_mode=0, seed=2902,
+    )
+    dt_cpu_v29 = v29_cpu.train_epoch(
+        ext_ids, chunk_off, cls_tok, loc_tok, cls_off, wrd_off,
+        c_bcls, c_bwrd, feat_table, None, None, None, None,
+        ep=0, total_ep=2, batch_chunks=16, seed=99,
+    )
+    t0 = time.time()
+    rc = lib_cu.v28_cuda_train_v29_deep_epoch(
+        N_toks, n_chunks, _cptr(chunk_off), _cptr(chunk_order),
+        _cptr(ext_ids), _cptr(cls_tok), _cptr(loc_tok), _cptr(cls_off), _cptr(wrd_off),
+        _cptr(c_bcls), _cptr(c_bwrd), _cptr(feat_table),
+        K_in, N_in, V, 64, 1, 1,
+        v29_gpu.in_u_sh, v29_gpu.in_g_rsh, v29_gpu.rec_u_sh, v29_gpu.rec_g_rsh,
+        v29_gpu.out_cls_rsh, v29_gpu.out_wrd_rsh, v29_gpu.s2_cred_rsh,
+        16, 10, 10, 14, 8, 14, 256, 10, 9,
+        _cptr(exp_lut), len(exp_lut),
+        _cptr(v29_gpu.W1_u_in), _cptr(v29_gpu.W1_g_in), _cptr(v29_gpu.W1_u_rec), _cptr(v29_gpu.W1_g_rec),
+        _cptr(v29_gpu.b1_u), _cptr(v29_gpu.b1_g), _cptr(v29_gpu.W1_tok_u), _cptr(v29_gpu.W1_tok_gb),
+        _cptr(v29_gpu.W_s1_cls), _cptr(v29_gpu.b_cls), _cptr(v29_gpu.W_s1_wrd), _cptr(v29_gpu.b_wrd),
+        _cptr(v29_gpu.M["W1_u_in"]), _cptr(v29_gpu.M["W1_g_in"]), _cptr(v29_gpu.M["W1_u_rec"]), _cptr(v29_gpu.M["W1_g_rec"]),
+        _cptr(v29_gpu.M["b1_u"]), _cptr(v29_gpu.M["b1_g"]), _cptr(v29_gpu.M["W1_tok_u"]), _cptr(v29_gpu.M["W1_tok_gb"]),
+        _cptr(v29_gpu.M["W_s1_cls"]), _cptr(v29_gpu.M["b_cls"]), _cptr(v29_gpu.M["W_s1_wrd"]), _cptr(v29_gpu.M["b_wrd"]),
+        _cptr(v29_gpu.V["W1_u_in"]), _cptr(v29_gpu.V["W1_g_in"]), _cptr(v29_gpu.V["W1_u_rec"]), _cptr(v29_gpu.V["W1_g_rec"]),
+        _cptr(v29_gpu.V["b1_u"]), _cptr(v29_gpu.V["b1_g"]), _cptr(v29_gpu.V["W1_tok_u"]), _cptr(v29_gpu.V["W1_tok_gb"]),
+        _cptr(v29_gpu.V["W_s1_cls"]), _cptr(v29_gpu.V["b_cls"]), _cptr(v29_gpu.V["W_s1_wrd"]), _cptr(v29_gpu.V["b_wrd"]),
+    )
+    dt_gpu_v29 = time.time() - t0
+    assert rc == 0
+    max_diff29 = 0
+    for nm in ("W1_u_in", "W1_g_in", "W1_u_rec", "W1_g_rec", "b1_u", "b1_g", "W1_tok_u", "W1_tok_gb", "W_s1_cls", "b_cls", "W_s1_wrd", "b_wrd"):
+        for tag, a, g in (
+            (nm, getattr(v29_cpu, nm), getattr(v29_gpu, nm)),
+            (f"M[{nm}]", v29_cpu.M[nm], v29_gpu.M[nm]),
+            (f"V[{nm}]", v29_cpu.V[nm], v29_gpu.V[nm]),
+        ):
+            d = int(np.max(np.abs(a.astype(np.int64) - g.astype(np.int64))))
+            if d > max_diff29:
+                max_diff29 = d
+            assert d == 0, f"v29 bit-exact parity failed on {tag}: max_abs_diff = {d}"
+    print(
+        f"  [5/5] GPU vs CPU v29 Sparse-int4+TokEmb Epoch (all 36 weight/optimizer tensors): "
+        f"max_abs_diff = {max_diff29} | CPU={dt_cpu_v29*1000:.1f}ms vs GPU={dt_gpu_v29*1000:.1f}ms [PASS]"
     )
     print("  [ALL PASS] GPU CUDA trainer is 100.000% BIT-FOR-BIT IDENTICAL to C99 CPU!\n")
 
@@ -1611,6 +1713,566 @@ def run_sweep_tsetlin(
             )
 
 
+def _quantize_q2_to_i8(w16: np.ndarray) -> np.ndarray:
+    x = w16.astype(np.int32)
+    return np.clip((x + np.where(x >= 0, 2, -2)) // 4, -127, 127).astype(np.int8)
+
+
+def _quantize_gate_to_i8(w16: np.ndarray) -> np.ndarray:
+    x = w16.astype(np.int32)
+    return np.clip(np.where(x >= 0, (x + 1) // 2, (x - 1) // 2), -127, 127).astype(np.int8)
+
+
+def run_sweep_tsetlin_v29(
+    scales: list[str], budgets_mb: list[int], data_dir: Path, out_dir: Path,
+    arch: str = "native", shard_toks: int = 4_000_000, epochs_v20: int = 3,
+    epochs_p3: int = 2, epochs_v29: int = 2,
+) -> None:
+    """
+    Full `v29` GPU Scaling-Law Engine (reuses existing cached `v28_data/` with ZERO re-prep!):
+      1. Hogwild-Free Synchronous Mini-Batch Pass-1 (`WAVE=4096` Q8 unbiased + L1 shrinkage `[2,2,1]`)
+         with full 133-bit discourse state latches (`n_st=136`) + 5-channel 512-tok story-ring echo!
+      2. Pass-3 Zero-Interference 4-Head Hardware `__popcll` Sparse Attention Fusion (`W_acls`, `W_gate`).
+      3. `v29` Compositional Deep Engine (Sparse signed `int4` L1 `{-7..+7}` + Collision-Free `int8`
+         `TokEmb` + 4-bank retention gates, `batch_chunks=32`, bit-exact GPU/CPU parity).
+      4. Hit-Weighted Impact-Aware Pruning (`|W_i8| * (2 + floor(log2(hits)))`, protecting `W_mh1`,
+         `W_cls_st`, `W_acls`) + 1-Epoch GPU Masked Recalibration (`masked_only=1`, 0 extra bytes!).
+    """
+    print("=" * 76)
+    print(f"[v29] MODE: sweep_tsetlin (arch=v29) | scales={scales} | budgets={budgets_mb} MB | shard={shard_toks:,} toks")
+    print("=" * 76)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lib_pf = ensure_prefilter_so()
+    lib_cu = ensure_cuda_so(arch=arch)
+
+    from tsetlin_lm_v20_unified import EXP_LUT_NP
+    from tsetlin_lm_v27_stage2_steering import build_mh_lex_bloom_table
+    from tsetlin_lm_v29_compositional import load_v29_kernel, V29CompositionalModule
+
+    lib29 = load_v29_kernel()
+    d_bpe = torch.load(data_dir / "bpe8192_vocab.pt", weights_only=False)
+    vocab = d_bpe["vocab"]
+    V = len(vocab)
+    nl_id = next((i for i, tok in enumerate(vocab) if tok == "\n"), 0)
+    val_100k = np.ascontiguousarray(d_bpe["val_100k_ids"], dtype=np.uint16)
+    val_100k_bytes = int(d_bpe["val_100k_bytes"])
+    val_500k = np.ascontiguousarray(d_bpe["val_500k_ids"], dtype=np.uint16)
+    val_500k_bytes = int(d_bpe["val_500k_bytes"])
+
+    st = np.load(data_dir / "v28_struct_tables.npz")
+    cls_tok   = np.ascontiguousarray(st["tok_to_cls"], dtype=np.uint8)
+    loc_tok   = np.ascontiguousarray(st["tok_to_loc"], dtype=np.uint8)
+    cls_off   = np.ascontiguousarray(st["cls_off"], dtype=np.uint16)
+    cls_sizes = np.ascontiguousarray(np.diff(cls_off), dtype=np.uint16)
+    pos_tok   = np.ascontiguousarray(st["pos_tok"], dtype=np.uint8)
+    mh_bits   = np.ascontiguousarray(st["mh_bits"], dtype=np.uint8)
+    is_glue   = np.ascontiguousarray(st["is_glue"], dtype=np.uint8)
+    rare_tok  = np.ascontiguousarray(st["rare_tok"], dtype=np.uint8)
+    sig_syn   = np.ascontiguousarray(st["sig_syn"], dtype=np.uint64)
+    sig_doc   = np.ascontiguousarray(st["sig_doc"], dtype=np.uint64)
+    q_next    = np.ascontiguousarray(st["q_next"], dtype=np.uint64)
+    attn_lut  = np.ascontiguousarray(st["attn_lut"], dtype=np.int32)
+    exp_lut   = np.ascontiguousarray(EXP_LUT_NP, dtype=np.int32)
+    feat_table = build_mh_lex_bloom_table(mh_bits, is_glue)
+    N_in, K_in = 512, int(feat_table.shape[1])
+
+    n_st = 136
+    E_max = 16
+    echo_cls_cap = np.array([128, 128, 96, 64, 48], dtype=np.int32)
+    echo_wrd_cap = np.array([192, 160, 128, 96, 64], dtype=np.int32)
+    attn_cls_cap = np.array([320, 256, 224, 192], dtype=np.int32)
+    attn_wrd_cap = np.array([448, 352, 288, 256], dtype=np.int32)
+
+    for sc_name in scales:
+        eval_budgets = list(budgets_mb) + [0]
+        req_tags = [("full" if b == 0 else f"{b}mb") for b in eval_budgets]
+        if all((out_dir / f"tsetlin_v29_{sc_name}_{tag}.json").exists() for tag in req_tags):
+            print(f"\n  [Resume Skip] tsetlin_v29 ({sc_name}) all budgets {req_tags} already done.", flush=True)
+            continue
+
+        t_start = time.time()
+        ids_all = np.fromfile(data_dir / f"train_{sc_name}.u16", dtype=np.uint16)
+        N_all = len(ids_all)
+        cl = np.load(data_dir / f"clauses_{sc_name}.npz")
+        s1_keys = np.ascontiguousarray(cl["s1_keys"], dtype=np.uint64)
+        s1_hits = np.ascontiguousarray(cl["s1_hits"], dtype=np.uint32)
+        s2_keys = np.ascontiguousarray(cl["s2_keys"], dtype=np.uint64)
+        s2_hits = np.ascontiguousarray(cl["s2_hits"], dtype=np.uint32)
+        n_C_cls, n_C_wrd = len(s1_keys), len(s2_keys)
+
+        ht1_k, ht1_v, ht1_m = build_open_ht_v28(lib_pf, s1_keys)
+        ht2_k, ht2_v, ht2_m = build_open_ht_v28(lib_pf, s2_keys)
+
+        s2_yc = (s2_keys & np.uint64(255)).astype(np.int32)
+        wrd_row_off = np.zeros(n_C_wrd + 1, dtype=np.uint64)
+        wrd_row_off[1:] = np.cumsum(cls_sizes[s2_yc].astype(np.uint64))
+        n_W_wrd_elems = int(wrd_row_off[-1])
+
+        # Hot-clause routing tables (top-4096 frequent clauses -> exact WAVE=4096 Q8 mini-batch!)
+        n_hot_cls = min(4096, n_C_cls)
+        hot_cids = np.ascontiguousarray(np.argsort(-s1_hits)[:n_hot_cls], dtype=np.uint32)
+        hot_cls_slot = np.full(n_C_cls, -1, dtype=np.int32)
+        hot_cls_slot[hot_cids] = np.arange(n_hot_cls, dtype=np.int32)
+
+        n_hot_wrd = min(4096, n_C_wrd)
+        hot_wcids = np.ascontiguousarray(np.argsort(-s2_hits)[:n_hot_wrd], dtype=np.uint32)
+        hot_wrd_slot = np.full(n_C_wrd, -1, dtype=np.int32)
+        hot_wrd_slot[hot_wcids] = np.arange(n_hot_wrd, dtype=np.int32)
+        hot_wrd_off = np.zeros(n_hot_wrd + 1, dtype=np.uint32)
+        hot_wrd_off[1:] = np.cumsum(cls_sizes[s2_yc[hot_wcids]].astype(np.uint32))
+        hot_wrd_elems = int(hot_wrd_off[-1])
+
+        def _prep_shard_features(sh_ids: np.ndarray):
+            ns = len(sh_ids)
+            sh_top = np.full(ns, 255, dtype=np.uint8)
+            cids = np.empty((ns, 14), dtype=np.uint32)
+            ccnt = np.empty(ns, dtype=np.uint8)
+            wids = np.empty((ns, 9), dtype=np.uint32)
+            wcnt = np.empty(ns, dtype=np.uint8)
+            lib_pf.v28_map_stream_stage1_c(
+                ns, _cptr(sh_ids), _cptr(cls_tok), _cptr(pos_tok), _cptr(sh_top),
+                _cptr(ht1_k), _cptr(ht1_v), ctypes.c_uint64(ht1_m), _cptr(cids), _cptr(ccnt),
+            )
+            lib_pf.v28_map_stream_stage2_c(
+                ns, _cptr(sh_ids), _cptr(cls_tok), _cptr(pos_tok), _cptr(sh_top), _cptr(cls_sizes),
+                _cptr(ht2_k), _cptr(ht2_v), ctypes.c_uint64(ht2_m), _cptr(wids), _cptr(wcnt), None, None,
+            )
+            st_bits = np.zeros((ns, 12), dtype=np.uint8)
+            st_cnt  = np.zeros(ns, dtype=np.uint8)
+            e_tok   = np.zeros((ns, E_max), dtype=np.uint16)
+            e_ch    = np.zeros((ns, E_max), dtype=np.uint8)
+            e_cnt   = np.zeros(ns, dtype=np.uint8)
+            lib_pf.v28_extract_state_and_echo_c(
+                ns, E_max, _cptr(sh_ids), _cptr(pos_tok), _cptr(cls_tok),
+                _cptr(mh_bits), _cptr(is_glue), _cptr(rare_tok), ctypes.c_uint16(nl_id),
+                _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+            )
+            return cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt
+
+        W_cls      = np.zeros((n_C_cls, 256), dtype=np.int16)
+        W_mh1      = np.zeros((640, 256), dtype=np.int16)
+        W_cls_st   = np.zeros((n_st, 256), dtype=np.int16)
+        bias_cls   = np.zeros(256, dtype=np.int32)
+        w_echo_cls = np.zeros(5, dtype=np.int32)
+        W_wrd      = np.zeros(n_W_wrd_elems, dtype=np.int16)
+        W_mh2      = np.zeros((640, V), dtype=np.int16)
+        W_wrd_st   = np.zeros((n_st, V), dtype=np.int16)
+        bias_wrd   = np.zeros(V, dtype=np.int32)
+        w_echo_wrd = np.zeros(5, dtype=np.int32)
+
+        print(
+            f"\n  >>> [v29 | {sc_name}] Hogwild-Free GPU Pass-1 (WAVE=4096, state+echo=ON): "
+            f"{N_all:,} toks | S1={n_C_cls:,} cl, S2={n_C_wrd:,} cl ({n_W_wrd_elems/1e6:.1f}M wts)",
+            flush=True,
+        )
+        steps_p1 = [12, 6, 3]
+        l1_sched = [2, 2, 1]
+        for ep in range(epochs_v20):
+            step = steps_p1[min(ep, len(steps_p1) - 1)]
+            l1_s = l1_sched[min(ep, len(l1_sched) - 1)]
+            t_ep = time.time()
+            for s0 in range(0, N_all, shard_toks):
+                s1 = min(N_all, s0 + shard_toks)
+                sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
+                ns = len(sh_ids)
+                cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt = _prep_shard_features(sh_ids)
+                perm = np.ascontiguousarray(np.random.default_rng(2900 + ep * 97 + s0).permutation(ns), dtype=np.uint32)
+                rc = lib_cu.v28_cuda_v20_pass1_minibatch_epoch(
+                    ns, ns, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 14, 9, E_max,
+                    n_hot_cls, n_hot_wrd, hot_wrd_elems, 0, l1_s,
+                    _cptr(perm), _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok),
+                    _cptr(cls_off), _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt),
+                    _cptr(wrd_row_off), _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+                    _cptr(exp_lut), len(exp_lut),
+                    _cptr(hot_cls_slot), _cptr(hot_cids), _cptr(hot_wrd_slot), _cptr(hot_wcids), _cptr(hot_wrd_off),
+                    _cptr(W_cls), _cptr(W_mh1), _cptr(W_cls_st), _cptr(bias_cls), _cptr(w_echo_cls), _cptr(echo_cls_cap),
+                    _cptr(W_wrd), _cptr(W_mh2), _cptr(W_wrd_st), _cptr(bias_wrd), _cptr(w_echo_wrd), _cptr(echo_wrd_cap),
+                    step, step, max(1, step // 2), max(1, step // 2), 508, ctypes.c_uint64(2910 + ep * 13 + s0),
+                )
+                assert rc == 0
+            print(
+                f"    v29 Pass-1 Epoch {ep+1}/{epochs_v20} (step={step}, L1={l1_s}, "
+                f"echo_c={w_echo_cls.tolist()}, echo_w={w_echo_wrd.tolist()}) in {time.time()-t_ep:.1f}s",
+                flush=True,
+            )
+
+        bias_cls_p1 = bias_cls.copy()
+        bias_wrd_p1 = bias_wrd.copy()
+        W_cls_i8 = _quantize_q2_to_i8(W_cls)
+        W_mh1_i8 = _quantize_q2_to_i8(W_mh1)
+        W_cs_i8  = _quantize_q2_to_i8(W_cls_st)
+        W_wrd_i8 = _quantize_q2_to_i8(W_wrd)
+        W_mh2_i8 = _quantize_q2_to_i8(W_mh2)
+        W_ws_i8  = _quantize_q2_to_i8(W_wrd_st)
+
+        # --- Pass-3 Zero-Interference 4-Head Hardware __popcll Sparse Attention Fusion ---
+        W_acls     = np.zeros((256, 256), dtype=np.int16)
+        bias_c_del = np.zeros(256, dtype=np.int32)
+        w_attn_cls = np.zeros(4, dtype=np.int32)
+        W_gate_cls = np.zeros((256, 4), dtype=np.int16)
+        bias_w_del = np.zeros(V, dtype=np.int32)
+        w_attn_wrd = np.zeros(4, dtype=np.int32)
+        W_gate_wrd = np.zeros((256, 4), dtype=np.int16)
+
+        n_ep_p3  = epochs_p3  if SCALE_BYTES.get(sc_name, 0) <= 50_000_000 else 1
+        n_ep_v29 = epochs_v29 if SCALE_BYTES.get(sc_name, 0) <= 50_000_000 else 1
+
+        for ep in range(n_ep_p3):
+            t_ep = time.time()
+            for s0 in range(0, N_all, shard_toks):
+                second_half = (n_ep_p3 == 1 and s0 >= N_all // 2) or (ep > 0)
+                a_st = 5 if second_half else 10
+                g_st = 8 if second_half else 16
+                b_st = 3 if second_half else 6
+                s1 = min(N_all, s0 + shard_toks)
+                sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
+                ns = len(sh_ids)
+                cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt = _prep_shard_features(sh_ids)
+                w_off = np.zeros(ns + 1, dtype=np.uint64)
+                w_off[1:] = np.cumsum(cls_sizes[cls_tok[sh_ids]].astype(np.uint64))
+                base_cls = np.empty((ns, 256), dtype=np.int16)
+                base_wrd = np.empty(int(w_off[-1]), dtype=np.int16)
+                assert lib_cu.v28_cuda_extract_v20_stage12_base(
+                    ns, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 0, 0, 0,
+                    14, 9, 0, 0, E_max, 0, 0,
+                    _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok), _cptr(cls_off), _cptr(w_off),
+                    _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt), None, None, None, None,
+                    _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+                    None, None, None, None,
+                    _cptr(W_cls_i8), _cptr(W_mh1_i8), _cptr(W_cs_i8), None, None,
+                    _cptr(W_wrd_i8), _cptr(wrd_row_off), _cptr(W_mh2_i8), _cptr(W_ws_i8), None, None,
+                    *([None, None, None, 0] * 9),
+                    _cptr(bias_cls_p1), _cptr(w_echo_cls), None, None, None,
+                    _cptr(bias_wrd_p1), _cptr(w_echo_wrd), None, None, None,
+                    _cptr(base_cls), _cptr(base_wrd),
+                ) == 0
+                a_toks = np.empty((ns, 32), dtype=np.uint16)
+                a_wts  = np.empty((ns, 32), dtype=np.uint8)
+                a_cnts = np.empty((ns, 4), dtype=np.uint8)
+                a_cls  = np.empty(ns, dtype=np.uint8)
+                assert lib_cu.v28_cuda_compute_4head_attn(
+                    ns, V, _cptr(sh_ids), _cptr(cls_tok), _cptr(rare_tok),
+                    _cptr(sig_syn), _cptr(sig_doc), _cptr(q_next), _cptr(attn_lut), len(attn_lut),
+                    _cptr(a_toks), _cptr(a_wts), _cptr(a_cnts), _cptr(a_cls),
+                ) == 0
+                perm = np.ascontiguousarray(np.random.default_rng(3900 + ep * 71 + s0).permutation(ns), dtype=np.uint32)
+                assert lib_cu.v28_cuda_v20_pass3_attn_epoch(
+                    ns, ns, V, _cptr(perm), _cptr(sh_ids), _cptr(cls_tok), _cptr(loc_tok),
+                    _cptr(cls_off), _cptr(w_off), _cptr(base_cls), _cptr(base_wrd),
+                    _cptr(a_cls), _cptr(a_toks), _cptr(a_wts), _cptr(a_cnts),
+                    _cptr(exp_lut), len(exp_lut),
+                    _cptr(W_acls), _cptr(bias_c_del), _cptr(w_attn_cls), _cptr(W_gate_cls), _cptr(attn_cls_cap),
+                    _cptr(bias_w_del), _cptr(w_attn_wrd), _cptr(W_gate_wrd), _cptr(attn_wrd_cap),
+                    a_st, g_st, b_st, 508, ctypes.c_uint64(3910 + ep * 19 + s0),
+                ) == 0
+            print(
+                f"    v29 Pass-3 4-Head Attn Epoch {ep+1}/{n_ep_p3} "
+                f"(w_ac={w_attn_cls.tolist()}, w_aw={w_attn_wrd.tolist()}) in {time.time()-t_ep:.1f}s",
+                flush=True,
+            )
+
+        W_acls_i8     = _quantize_q2_to_i8(W_acls)
+        W_gate_cls_i8 = _quantize_gate_to_i8(W_gate_cls)
+        W_gate_wrd_i8 = _quantize_gate_to_i8(W_gate_wrd)
+        bias_cls_full = (bias_cls_p1 + bias_c_del).astype(np.int32)
+        bias_wrd_full = (bias_wrd_p1 + bias_w_del).astype(np.int32)
+
+        # --- v29 Compositional Deep Module (Sparse signed int4 L1 + Collision-Free TokEmb, batch_chunks=64) ---
+        v29 = V29CompositionalModule(
+            lib29, N_in=N_in, K_in=K_in, V_cls=256, V_wrd=V, H1=256, H2=0, H1_s2=64, H2_s2=0,
+            use_tok_emb=1, use_delta_mem=0, l1_act_mode=1, l2_act_mode=0, solo_mode=0, seed=2908,
+        )
+        for ep in range(n_ep_v29):
+            t_ep = time.time()
+            for s0 in range(0, N_all, shard_toks):
+                second_half = (n_ep_v29 == 1 and s0 >= N_all // 2) or (ep > 0)
+                s_cls = 4 if second_half else 10
+                s_wrd = 4 if second_half else 10
+                s_w   = 5 if second_half else 14
+                s_g   = 3 if second_half else 8
+                s_tok = 5 if second_half else 14
+                s1 = min(N_all, s0 + shard_toks)
+                sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
+                ns = len(sh_ids)
+                cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt = _prep_shard_features(sh_ids)
+                w_off = np.zeros(ns + 1, dtype=np.uint64)
+                w_off[1:] = np.cumsum(cls_sizes[cls_tok[sh_ids]].astype(np.uint64))
+                a_toks = np.empty((ns, 32), dtype=np.uint16)
+                a_wts  = np.empty((ns, 32), dtype=np.uint8)
+                a_cnts = np.empty((ns, 4), dtype=np.uint8)
+                a_cls  = np.empty(ns, dtype=np.uint8)
+                assert lib_cu.v28_cuda_compute_4head_attn(
+                    ns, V, _cptr(sh_ids), _cptr(cls_tok), _cptr(rare_tok),
+                    _cptr(sig_syn), _cptr(sig_doc), _cptr(q_next), _cptr(attn_lut), len(attn_lut),
+                    _cptr(a_toks), _cptr(a_wts), _cptr(a_cnts), _cptr(a_cls),
+                ) == 0
+                base_cls = np.empty((ns, 256), dtype=np.int16)
+                base_wrd = np.empty(int(w_off[-1]), dtype=np.int16)
+                assert lib_cu.v28_cuda_extract_v20_stage12_base(
+                    ns, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 0, 0, 0,
+                    14, 9, 0, 0, E_max, 0, 1,
+                    _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok), _cptr(cls_off), _cptr(w_off),
+                    _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt), None, None, None, None,
+                    _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+                    _cptr(a_cls), _cptr(a_toks), _cptr(a_wts), _cptr(a_cnts),
+                    _cptr(W_cls_i8), _cptr(W_mh1_i8), _cptr(W_cs_i8), None, _cptr(W_acls_i8),
+                    _cptr(W_wrd_i8), _cptr(wrd_row_off), _cptr(W_mh2_i8), _cptr(W_ws_i8), None, None,
+                    *([None, None, None, 0] * 9),
+                    _cptr(bias_cls_full), _cptr(w_echo_cls), _cptr(w_attn_cls), _cptr(W_gate_cls_i8), _cptr(attn_cls_cap),
+                    _cptr(bias_wrd_full), _cptr(w_echo_wrd), _cptr(w_attn_wrd), _cptr(W_gate_wrd_i8), _cptr(attn_wrd_cap),
+                    _cptr(base_cls), _cptr(base_wrd),
+                ) == 0
+
+                chunk_len = 256
+                chunk_off = np.arange(0, ns, chunk_len, dtype=np.int32)
+                if chunk_off[-1] != ns:
+                    chunk_off = np.append(chunk_off, ns).astype(np.int32)
+                nc = len(chunk_off) - 1
+                cord = np.ascontiguousarray(np.random.default_rng(5900 + ep * 31 + s0).permutation(nc), dtype=np.int32)
+                assert lib_cu.v28_cuda_train_v29_deep_epoch(
+                    ns, nc, _cptr(chunk_off), _cptr(cord),
+                    _cptr(sh_ids), _cptr(cls_tok), _cptr(loc_tok), _cptr(cls_off), _cptr(w_off),
+                    _cptr(base_cls), _cptr(base_wrd), _cptr(feat_table),
+                    K_in, N_in, V, 64, 1, 1,
+                    v29.in_u_sh, v29.in_g_rsh, v29.rec_u_sh, v29.rec_g_rsh,
+                    v29.out_cls_rsh, v29.out_wrd_rsh, v29.s2_cred_rsh,
+                    64, s_cls, s_wrd, s_w, s_g, s_tok, 256, 10, 9,
+                    _cptr(exp_lut), len(exp_lut),
+                    _cptr(v29.W1_u_in), _cptr(v29.W1_g_in), _cptr(v29.W1_u_rec), _cptr(v29.W1_g_rec),
+                    _cptr(v29.b1_u), _cptr(v29.b1_g), _cptr(v29.W1_tok_u), _cptr(v29.W1_tok_gb),
+                    _cptr(v29.W_s1_cls), _cptr(v29.b_cls), _cptr(v29.W_s1_wrd), _cptr(v29.b_wrd),
+                    _cptr(v29.M["W1_u_in"]), _cptr(v29.M["W1_g_in"]), _cptr(v29.M["W1_u_rec"]), _cptr(v29.M["W1_g_rec"]),
+                    _cptr(v29.M["b1_u"]), _cptr(v29.M["b1_g"]), _cptr(v29.M["W1_tok_u"]), _cptr(v29.M["W1_tok_gb"]),
+                    _cptr(v29.M["W_s1_cls"]), _cptr(v29.M["b_cls"]), _cptr(v29.M["W_s1_wrd"]), _cptr(v29.M["b_wrd"]),
+                    _cptr(v29.V["W1_u_in"]), _cptr(v29.V["W1_g_in"]), _cptr(v29.V["W1_u_rec"]), _cptr(v29.V["W1_g_rec"]),
+                    _cptr(v29.V["b1_u"]), _cptr(v29.V["b1_g"]), _cptr(v29.V["W1_tok_u"]), _cptr(v29.V["W1_tok_gb"]),
+                    _cptr(v29.V["W_s1_cls"]), _cptr(v29.V["b_cls"]), _cptr(v29.V["W_s1_wrd"]), _cptr(v29.V["b_wrd"]),
+                ) == 0
+            print(f"    v29 Sparse-int4+TokEmb Epoch {ep+1}/{n_ep_v29} finished in {time.time()-t_ep:.1f}s", flush=True)
+
+        # Precompute validation features + 4-head POPCNT attn + v29 deltas ONCE per split!
+        def _prep_val(va_ids: np.ndarray):
+            nv = len(va_ids)
+            vcids, vccnt, vwids, vwcnt, stb, stc, et, ec, ecn = _prep_shard_features(va_ids)
+            wo = np.zeros(nv + 1, dtype=np.uint64)
+            wo[1:] = np.cumsum(cls_sizes[cls_tok[va_ids]].astype(np.uint64))
+            atoks = np.empty((nv, 32), dtype=np.uint16)
+            awts  = np.empty((nv, 32), dtype=np.uint8)
+            acnts = np.empty((nv, 4), dtype=np.uint8)
+            acls  = np.empty(nv, dtype=np.uint8)
+            assert lib_cu.v28_cuda_compute_4head_attn(
+                nv, V, _cptr(va_ids), _cptr(cls_tok), _cptr(rare_tok),
+                _cptr(sig_syn), _cptr(sig_doc), _cptr(q_next), _cptr(attn_lut), len(attn_lut),
+                _cptr(atoks), _cptr(awts), _cptr(acnts), _cptr(acls),
+            ) == 0
+            va_reset = np.zeros(nv, dtype=np.uint8)
+            va_reset[2:] = ((va_ids[1:-1] == nl_id) & (va_ids[:-2] == nl_id)).astype(np.uint8)
+            out_dc, out_dw, us_v29 = v29.eval_stream_int8(
+                va_ids, va_reset, feat_table, None, None, None, None, cls_tok, cls_off, wo,
+            )
+            return (va_ids, vcids, vccnt, vwids, vwcnt, stb, stc, et, ec, ecn, wo, atoks, awts, acnts, acls, out_dc, out_dw, us_v29)
+
+        val100_pkg = _prep_val(val_100k)
+        val500_pkg = _prep_val(val_500k)
+
+        def _eval_pkg(pkg, va_bytes: int, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e) -> dict[str, float]:
+            va_ids, vcids, vccnt, vwids, vwcnt, stb, stc, et, ec, ecn, wo, atoks, awts, acnts, acls, out_dc, out_dw, us_v29 = pkg
+            nv = len(va_ids)
+            bcls = np.empty((nv, 256), dtype=np.int16)
+            bwrd = np.empty(int(wo[-1]), dtype=np.int16)
+            assert lib_cu.v28_cuda_extract_v20_stage12_base(
+                nv, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 0, 0, 0,
+                14, 9, 0, 0, E_max, 0, 1,
+                _cptr(va_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok), _cptr(cls_off), _cptr(wo),
+                _cptr(vcids), _cptr(vccnt), _cptr(vwids), _cptr(vwcnt), None, None, None, None,
+                _cptr(stb), _cptr(stc), _cptr(et), _cptr(ec), _cptr(ecn),
+                _cptr(acls), _cptr(atoks), _cptr(awts), _cptr(acnts),
+                _cptr(Wc_e), _cptr(Wmh1_e), _cptr(Wcs_e), None, _cptr(W_acls_i8),
+                _cptr(Ww_e), _cptr(wrd_row_off), _cptr(Wmh2_e), _cptr(Wws_e), None, None,
+                *([None, None, None, 0] * 9),
+                _cptr(bc_e), _cptr(wec_e), _cptr(w_attn_cls), _cptr(W_gate_cls_i8), _cptr(attn_cls_cap),
+                _cptr(bw_e), _cptr(wew_e), _cptr(w_attn_wrd), _cptr(W_gate_wrd_i8), _cptr(attn_wrd_cap),
+                _cptr(bcls), _cptr(bwrd),
+            ) == 0
+
+            sc_c = torch.from_numpy((bcls[1:].astype(np.int32) + out_dc[1:]).astype(np.float32))
+            y_c_t = torch.from_numpy(cls_tok[va_ids[1:]].astype(np.int64))
+            pred_c = sc_c.argmax(dim=-1).numpy()
+
+            cls_nats_96 = F.cross_entropy(sc_c / 96.0, y_c_t, reduction="sum").item()
+            best_c_nats = cls_nats_96
+            for tc in (72.0, 84.0, 96.0, 108.0, 120.0, 144.0):
+                n_val = F.cross_entropy(sc_c / tc, y_c_t, reduction="sum").item()
+                if n_val < best_c_nats:
+                    best_c_nats = n_val
+
+            sc_w_flat = (bwrd.astype(np.int32) + out_dw).astype(np.float32)
+            y_c_np = cls_tok[va_ids[1:]]
+            y_m_np = loc_tok[va_ids[1:]]
+            mc_np = cls_sizes[y_c_np]
+            multi_idx = np.nonzero(mc_np > 1)[0]
+            max_mc = int(cls_sizes.max())
+            w_mat = np.full((len(multi_idx), max_mc), -1e9, dtype=np.float32)
+            w_tgt = np.empty(len(multi_idx), dtype=np.int64)
+            for row_i, k in enumerate(multi_idx):
+                t = int(k) + 1
+                mc = int(mc_np[k])
+                off0 = int(wo[t])
+                w_mat[row_i, :mc] = sc_w_flat[off0 : off0 + mc]
+                w_tgt[row_i] = int(y_m_np[k])
+            w_t = torch.from_numpy(w_mat)
+            wt_t = torch.from_numpy(w_tgt)
+            wrd_nats_96 = F.cross_entropy(w_t / 96.0, wt_t, reduction="sum").item() if len(multi_idx) else 0.0
+            best_w_nats = wrd_nats_96
+            if len(multi_idx):
+                for tw in (72.0, 84.0, 96.0, 108.0, 120.0, 144.0):
+                    n_val = F.cross_entropy(w_t / tw, wt_t, reduction="sum").item()
+                    if n_val < best_w_nats:
+                        best_w_nats = n_val
+
+            cls_hit = pred_c == y_c_np
+            wrd_pred_ok = np.ones(len(y_c_np), dtype=bool)
+            if len(multi_idx):
+                wrd_pred_ok[multi_idx] = (w_t.argmax(dim=-1).numpy() == w_tgt)
+            top1 = 100.0 * float(np.mean(cls_hit & wrd_pred_ok))
+            denom = float(va_bytes) * math.log(2.0)
+            return {
+                "bpb_cal": (best_c_nats + best_w_nats) / denom,
+                "cls_bpb": best_c_nats / denom,
+                "wrd_bpb": best_w_nats / denom,
+                "bpb_nat96": (cls_nats_96 + wrd_nats_96) / denom,
+                "top1": top1,
+                "us_v29": us_v29,
+            }
+
+        # Pure-integer hit-weighted impact scores for clause pruning (`|W_i8| * (2 + floor(log2(hits)))`)
+        w_hit1 = (2 + np.floor(np.log2(np.maximum(1, s1_hits))).astype(np.int32)).astype(np.uint16)
+        w_hit2 = (2 + np.floor(np.log2(np.maximum(1, s2_hits))).astype(np.int32)).astype(np.uint16)
+        w_hit2_exp = np.repeat(w_hit2, cls_sizes[s2_yc].astype(np.int64))
+        score_c = (np.abs(W_cls_i8).astype(np.uint16) * w_hit1[:, None])
+        score_w = (np.abs(W_wrd_i8).astype(np.uint16) * w_hit2_exp)
+        hist_imp = (
+            np.bincount(score_c.ravel(), minlength=4096)
+            + np.bincount(score_w.ravel(), minlength=4096)
+        )
+
+        # Strictly bill EVERY static table (600 KB) + v29 module (2961.5 KB) + protected dense generalizers!
+        static_plus_v29_bytes = 600 * 1024 + int(round(v29.footprint_kb() * 1024.0))
+        prot_dense_bytes = W_mh1_i8.size + W_cs_i8.size + W_acls_i8.size  # 160 + 34 + 64 = 258 KB
+
+        eval_budgets = list(budgets_mb) + [0]
+        for budget_mb in eval_budgets:
+            if budget_mb == 0:
+                thr_imp = 1
+                Wc_e, Ww_e = W_cls_i8, W_wrd_i8
+                Wmh1_e, Wmh2_e = W_mh1_i8, W_mh2_i8
+                Wcs_e, Wws_e = W_cs_i8, W_ws_i8
+                bc_e, bw_e = bias_cls_full, bias_wrd_full
+                wec_e, wew_e = w_echo_cls, w_echo_wrd
+            else:
+                mh2_thr = 3 if budget_mb <= 16 else 2
+                Wmh2_m = np.abs(W_mh2_i8) >= mh2_thr
+                Wws_m  = np.abs(W_ws_i8) >= mh2_thr
+                gen_s2_bytes = (
+                    (int(np.count_nonzero(Wmh2_m)) + int(np.count_nonzero(Wws_m))) * 2
+                    + (640 + n_st) * 256 * 4
+                )
+                gen_s2_bytes = min(gen_s2_bytes, W_mh2_i8.size + W_ws_i8.size)
+                avail_bytes = max(1, int(budget_mb * 1024 * 1024) - static_plus_v29_bytes - prot_dense_bytes - gen_s2_bytes)
+                thr_imp = 4095
+                for cand in range(1, 4096):
+                    nnz_est = int(hist_imp[cand:].sum())
+                    est_hdrs = min(n_C_cls + n_C_wrd, nnz_est) * 4
+                    if nnz_est * 2 + est_hdrs <= avail_bytes:
+                        thr_imp = cand
+                        break
+
+                # Mask Q2 weights + run 1-epoch GPU Masked Recalibration (`masked_only=1`, 0 extra bytes!)
+                Wc_q2   = np.where(score_c >= thr_imp, W_cls, 0).astype(np.int16)
+                Ww_q2   = np.where(score_w >= thr_imp, W_wrd, 0).astype(np.int16)
+                Wmh1_q2 = W_mh1.copy()
+                Wcs_q2  = W_cls_st.copy()
+                Wmh2_q2 = np.where(Wmh2_m, W_mh2, 0).astype(np.int16)
+                Wws_q2  = np.where(Wws_m,  W_wrd_st, 0).astype(np.int16)
+                bc_r    = bias_cls_p1.copy()
+                bw_r    = bias_wrd_p1.copy()
+                wec_r   = w_echo_cls.copy()
+                wew_r   = w_echo_wrd.copy()
+
+                t_rc = time.time()
+                for s0 in range(0, N_all, shard_toks):
+                    s1 = min(N_all, s0 + shard_toks)
+                    sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
+                    ns = len(sh_ids)
+                    cids, ccnt, wids, wcnt, st_bits, st_cnt, e_tok, e_ch, e_cnt = _prep_shard_features(sh_ids)
+                    perm = np.ascontiguousarray(np.random.default_rng(7900 + budget_mb * 17 + s0).permutation(ns), dtype=np.uint32)
+                    assert lib_cu.v28_cuda_v20_pass1_minibatch_epoch(
+                        ns, ns, V, n_C_cls, n_C_wrd, n_W_wrd_elems, n_st, 14, 9, E_max,
+                        n_hot_cls, n_hot_wrd, hot_wrd_elems, 1, 0,
+                        _cptr(perm), _cptr(sh_ids), _cptr(mh_bits), _cptr(cls_tok), _cptr(loc_tok),
+                        _cptr(cls_off), _cptr(cids), _cptr(ccnt), _cptr(wids), _cptr(wcnt),
+                        _cptr(wrd_row_off), _cptr(st_bits), _cptr(st_cnt), _cptr(e_tok), _cptr(e_ch), _cptr(e_cnt),
+                        _cptr(exp_lut), len(exp_lut),
+                        _cptr(hot_cls_slot), _cptr(hot_cids), _cptr(hot_wrd_slot), _cptr(hot_wcids), _cptr(hot_wrd_off),
+                        _cptr(Wc_q2), _cptr(Wmh1_q2), _cptr(Wcs_q2), _cptr(bc_r), _cptr(wec_r), _cptr(echo_cls_cap),
+                        _cptr(Ww_q2), _cptr(Wmh2_q2), _cptr(Wws_q2), _cptr(bw_r), _cptr(wew_r), _cptr(echo_wrd_cap),
+                        4, 4, 2, 2, 508, ctypes.c_uint64(7910 + budget_mb + s0),
+                    ) == 0
+                print(f"    [v29 {sc_name} | {budget_mb}MB] 1-ep GPU Masked Recalibration done in {time.time()-t_rc:.1f}s", flush=True)
+
+                Wc_e   = _quantize_q2_to_i8(Wc_q2)
+                Ww_e   = _quantize_q2_to_i8(Ww_q2)
+                Wmh1_e = _quantize_q2_to_i8(Wmh1_q2)
+                Wcs_e  = _quantize_q2_to_i8(Wcs_q2)
+                Wmh2_e = _quantize_q2_to_i8(Wmh2_q2)
+                Wws_e  = _quantize_q2_to_i8(Wws_q2)
+                bc_e   = (bc_r + bias_c_del).astype(np.int32)
+                bw_e   = (bw_r + bias_w_del).astype(np.int32)
+                wec_e, wew_e = wec_r, wew_r
+
+            nnz_c = int(np.count_nonzero(Wc_e))
+            nnz_w = int(np.count_nonzero(Ww_e))
+            act_c = int(np.count_nonzero(np.any(Wc_e != 0, axis=1)))
+            act_w = min(n_C_wrd, nnz_w)
+            s2g_b = min(
+                (int(np.count_nonzero(Wmh2_e)) + int(np.count_nonzero(Wws_e))) * 2 + (640 + n_st) * 256 * 4,
+                W_mh2_i8.size + W_ws_i8.size,
+            )
+            used_bytes = static_plus_v29_bytes + prot_dense_bytes + s2g_b + (act_c + act_w) * 4 + (nnz_c + nnz_w) * 2
+            used_mb = used_bytes / (1024.0 * 1024.0)
+
+            ev100 = _eval_pkg(val100_pkg, val_100k_bytes, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e)
+            ev500 = _eval_pkg(val500_pkg, val_500k_bytes, Wc_e, Ww_e, Wmh1_e, Wmh2_e, Wcs_e, Wws_e, bc_e, bw_e, wec_e, wew_e)
+            tag = "full" if budget_mb == 0 else f"{budget_mb}mb"
+            res = {
+                "model": "tsetlin_v29",
+                "scale": sc_name,
+                "train_tokens": int(N_all),
+                "budget_mb": int(budget_mb) if budget_mb > 0 else int(round(used_mb)),
+                "actual_mb": round(used_mb, 3),
+                "prune_thr_imp": int(thr_imp),
+                "quant": "int8",
+                "val_100k_bpb": round(ev100["bpb_cal"], 4),
+                "val_100k_nat96_bpb": round(ev100["bpb_nat96"], 4),
+                "val_100k_cls_bpb": round(ev100["cls_bpb"], 4),
+                "val_100k_wrd_bpb": round(ev100["wrd_bpb"], 4),
+                "val_100k_top1": round(ev100["top1"], 2),
+                "val_500k_bpb": round(ev500["bpb_cal"], 4),
+                "val_500k_nat96_bpb": round(ev500["bpb_nat96"], 4),
+                "val_500k_top1": round(ev500["top1"], 2),
+                "train_sec": round(time.time() - t_start, 1),
+            }
+            out_file = out_dir / f"tsetlin_v29_{sc_name}_{tag}.json"
+            out_file.write_text(json.dumps(res, indent=2))
+            print(
+                f"  [Tsetlin-v29 {sc_name} | {used_mb:6.2f} MB (cap={tag}, imp_thr={thr_imp})] "
+                f"Val-100KB BPB={ev100['bpb_cal']:.4f} (nat96={ev100['bpb_nat96']:.4f}, "
+                f"Cls {ev100['cls_bpb']:.4f} + Wrd {ev100['wrd_bpb']:.4f}, T1={ev100['top1']:.2f}%) | "
+                f"Val-500KB BPB={ev500['bpb_cal']:.4f} (T1={ev500['top1']:.2f}%)",
+                flush=True,
+            )
+
+
 # =============================================================================
 # 8. MODE: sweep_neural (MATCHED RoPE-TRANSFORMER & GATED-DELTANET GPU SWEEP)
 # =============================================================================
@@ -1766,7 +2428,7 @@ def _fit_power_law_slope(xs: list[float], ys: list[float]) -> float | None:
 
 def run_report(results_dir: Path) -> None:
     print("=" * 76)
-    print(f"[v28] MODE: report | Wall #3 Scaling-Law Summary ({results_dir})")
+    print(f"[v28/v29] MODE: report | Wall #3 Scaling-Law Summary ({results_dir})")
     print("=" * 76)
     files = sorted(glob.glob(str(results_dir / "*.json")))
     if not files:
@@ -1804,12 +2466,13 @@ def run_report(results_dir: Path) -> None:
 # =============================================================================
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="v28 Wall #3 Scaling Law & GPU CUDA Verification Suite")
+    p = argparse.ArgumentParser(description="v28/v29 Wall #3 Scaling Law & GPU CUDA Verification Suite")
     p.add_argument(
         "--mode",
         required=True,
         choices=["verify_math", "verify_cms", "verify_gpu", "prepare_corpus", "sweep_tsetlin", "sweep_neural", "report"],
     )
+    p.add_argument("--arch", default="v29", choices=["v29", "v28"], help="Tsetlin architecture for sweep_tsetlin (default: v29)")
     p.add_argument("--scales", default="50m,250m,1g", help="Comma-separated corpus scales (e.g. 50m,250m,1g)")
     p.add_argument("--budgets", default="16,64", help="Comma-separated exact byte budgets in MB (16,64)")
     p.add_argument("--models", default="transformer,deltanet", help="Neural control models (transformer,deltanet)")
@@ -1838,7 +2501,10 @@ def main() -> None:
     elif args.mode == "prepare_corpus":
         run_prepare_corpus(scales, Path(args.data_dir), args.source, args.local_file)
     elif args.mode == "sweep_tsetlin":
-        run_sweep_tsetlin(scales, budgets, Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, shard_toks=args.shard_toks)
+        if args.arch == "v29":
+            run_sweep_tsetlin_v29(scales, budgets, Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, shard_toks=args.shard_toks)
+        else:
+            run_sweep_tsetlin(scales, budgets, Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, shard_toks=args.shard_toks)
     elif args.mode == "sweep_neural":
         run_sweep_neural(
             scales, budgets, models, args.neural_quant, Path(args.data_dir), Path(args.out_dir),

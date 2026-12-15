@@ -1,0 +1,26 @@
+
+================================================================================================================
+v29 DEEP COMPOSITIONAL TSETLIN ABLATION SUITE | WT2 train=400,000 toks | Val-100KB=25,443 toks | ep=2
+================================================================================================================
+  [Baseline] v20 Full Frozen         | CalBPB=1.6876 (nat96=1.6974, Cls=1.1985+Wrd=0.4891) | ClsT1=30.90% ExactT1=26.90%
+
+>>> [ref] v29-Ref (v27-D parity: H1=256 bipolar) | Module=0.86 MB (881.5 KB)
+    ep 1/2 ( 43.0s,   9.3k tok/s) | CalBPB=1.6868 (nat96=1.6965, Cls=1.1942+Wrd=0.4927) | ExactT1=27.40% ClsT1=31.35% | 19.1 us/tok
+    ep 2/2 ( 42.1s,   9.5k tok/s) | CalBPB=1.6868 (nat96=1.6965, Cls=1.1928+Wrd=0.4941) | ExactT1=27.27% ClsT1=31.32% | 18.4 us/tok
+
+>>> [q4] v29-Q4 (Sparse int4 L1, SAME 0.86 MB!) | Module=0.86 MB (881.5 KB)
+    ep 1/2 ( 40.1s,  10.0k tok/s) | CalBPB=1.6811 (nat96=1.6903, Cls=1.1919+Wrd=0.4893) | ExactT1=27.38% ClsT1=31.39% | 16.9 us/tok
+    ep 2/2 ( 41.3s,   9.7k tok/s) | CalBPB=1.6818 (nat96=1.6909, Cls=1.1905+Wrd=0.4914) | ExactT1=27.45% ClsT1=31.46% | 16.7 us/tok
+
+>>> [q4_tok] v29-Q4+Tok (Sparse int4 L1 + TokEmb) | Module=2.89 MB (2961.5 KB)
+    ep 1/2 ( 44.8s,   8.9k tok/s) | CalBPB=1.6802 (nat96=1.6893, Cls=1.1910+Wrd=0.4892) | ExactT1=27.49% ClsT1=31.50% | 17.4 us/tok
+    ep 2/2 ( 47.5s,   8.4k tok/s) | CalBPB=1.6807 (nat96=1.6901, Cls=1.1896+Wrd=0.4911) | ExactT1=27.50% ClsT1=31.57% | 17.8 us/tok
+
+>>> [q4_tok_s128] v29-Q4+Tok+S2w128 (int4 L1 + Tok + H1_s2=128) | Module=3.39 MB (3473.5 KB)
+    ep 1/2 ( 52.2s,   7.7k tok/s) | CalBPB=1.6818 (nat96=1.6909, Cls=1.1920+Wrd=0.4899) | ExactT1=27.49% ClsT1=31.49% | 17.7 us/tok
+    ep 2/2 ( 52.0s,   7.7k tok/s) | CalBPB=1.6825 (nat96=1.6920, Cls=1.1903+Wrd=0.4923) | ExactT1=27.50% ClsT1=31.51% | 18.6 us/tok
+
+>>> [q4_l2] v29-Q4+Tok+L2q4 (int4 L1 + Tok + L2 int4) | Module=4.08 MB (4178.5 KB)
+    ep 1/2 ( 69.3s,   5.8k tok/s) | CalBPB=1.6808 (nat96=1.6897, Cls=1.1913+Wrd=0.4895) | ExactT1=27.51% ClsT1=31.50% | 29.6 us/tok
+    ep 2/2 ( 69.9s,   5.7k tok/s) | CalBPB=1.6817 (nat96=1.6909, Cls=1.1896+Wrd=0.4921) | ExactT1=27.57% ClsT1=31.59% | 32.1 us/tok
+

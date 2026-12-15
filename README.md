@@ -724,6 +724,42 @@ Production pure-integer scaling infrastructure to test **Wall #3 (`50 MB → 250
 - **Pure-Integer Warp-Per-Document CUDA Trainer (`v28_scaling/v28_cuda_trainer.cu`)**: Complete GPU port of `v20 + v27` (`__popcll` 4-head attention, warp-per-token `v20` Pass 1 with 32-clause shared-memory hot stopword coalescing, dense/CSR Stage-1+2 base extractor, and 1-block / 4-warp per document `v27` joint `Int-eProp + Int-TP` with associative `int32` `atomicAdd` + `int64` Q4 EMA L1-Adam for **bit-exact `max_abs_diff == 0` CPU↔GPU parity**). Clean `ctypes` `extern "C"` ABI (zero PyTorch C++ ABI dependency), `< 4 GB` VRAM via `4M`-token shards, `0` `float`/`double` types, clean under strict `g++ -std=c++17 -Wall -Wextra -Werror` across host / `sm_89` / `sm_120`.
 - **Matched Neural Scaling Controls (`v28_scaling/v28_scaling_law_suite.py`)**: Verified strictly `<= 16.00 MB` & `<= 64.00 MB` in both `bf16` (`8.35M` / `33.1M–33.4M` params) and `int8` (`16.6M–16.7M` / `66.6M–66.9M` params) for `MatchedRoPETransformerLM` and `MatchedGatedDeltaNetLM`, with automated `50m → 250m → 1g` power-law slope (`α`) reporting.
 
+## v29 Compositional Upgrades & Hogwild-Free GPU Scaling Engine ([`tsetlin_v29_deep_kernel.c`](tsetlin_v29_deep_kernel.c), [`tsetlin_lm_v29_compositional.py`](tsetlin_lm_v29_compositional.py), [`v28_scaling/`](v28_scaling/))
+
+Diagnosed all six root causes behind `v28`'s initial `50m → 250m → 1g` FineWeb-Edu gap (`1.700–1.846 BPB` vs `1.478–1.534` `RoPE-Transformer`), invented and strictly ablated pure-integer architectural upgrades (**zero floats, zero backpropagation/BPTT, zero hardcoded English dictionaries**), and ported every proven winner into `v28_scaling/` with **100% reuse of cached `v28_data/`** and **5-way bit-exact CPU↔GPU parity (`max_abs_diff == 0`)**:
+
+### 1. Pass-1 Hogwild Diagnosis & Synchronous Mini-Batch Fix Proof (`logs/v29_hogwild_fix_proof.log`)
+*(WikiText-2 Stage-1, `600k` train toks, `215,555` clauses, `Val-100KB` — isolating why `v28`'s `WAVE=65536` Hogwild GPU Pass-1 blew up `bias_cls` & hot clauses without L1 shrinkage or masked recalibration)*:
+
+| Pass-1 Training Rule | Full `ClsBPB` (`nat96`) | Full `T1` | Saturated `bias_cls` | Pruned `ClsBPB` (`T1`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `v28` Hogwild (`WAVE=65536`, no L1) | `2.7126` (`5.3527`) | `12.65%` | `81 / 256` | `2.7140` (`12.47%`, `0.90M` nnz) |
+| Exact Sequential (`WAVE=1`, `L1=2`) | `1.3658` (`1.3749`) | `22.54%` | `1 / 256` | `1.3739` (`22.33%`, `0.68M` nnz) |
+| **`v29` Fixed Mini-Batch (`WAVE=4096`, `L1=2`)** | **`1.3488` (`1.3488`)** | **`23.36%`** | **`0 / 256`** | `1.3625` (`23.25%`, `0.58M` nnz) |
+| **`+ 1-Ep Masked Recalibration (0 extra B)`** | — | — | — | **`1.3573` (`23.50%`, `0.58M` nnz)** |
+
+- Unbiased Q8 wave averaging on `bias`, `W_mh`, `W_st`, and the top-4096 hot clauses (`WAVE=4096`, `L1=[2,2,1]`) eliminates `v28`'s `+1.36 BPB` Hogwild oscillation, **beats exact sequential `WAVE=1` by `-0.0170` BPB / `+0.82%` Top-1** while remaining GPU-parallel, and 1-epoch masked recalibration lifts pruned Top-1 (`23.50%`) *above* unpruned at `35%` fewer nonzeros.
+
+### 2. Controlled `v29` Compositional Ablation Matrix (`WikiText-2`, `V = 8,192`, `Val-100KB`, `0` FP Audited)
+*(All kernels verified `FP_COUNT = 0` via `objdump -d` and bit-exact `max_abs_diff = 0` vs `v27` on `v29-Ref`; verbatim logs in [`logs/v29_wt2_400k_solo_p1.log`](logs/v29_wt2_400k_solo_p1.log), [`logs/v29_wt2_400k_solo_p2.log`](logs/v29_wt2_400k_solo_p2.log), [`logs/v29_wt2_400k_fused.log`](logs/v29_wt2_400k_fused.log), [`logs/v29_wt2_full_q4.log`](logs/v29_wt2_full_q4.log), [`logs/v29_wt2_full_q4_tok.log`](logs/v29_wt2_full_q4_tok.log))*:
+
+| Regime & Model (2 Epochs, Symmetric `int64` L1-Adam) | Module MB | **Val-100KB CalBPB** | `Cls + Wrd` | `nat96` | `ExactT1` / `ClsT1` | Decode (`µs/tok`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **400k Solo (0 clauses!)** `Solo-Ref` (`v27-D` bipolar L1) | `0.86 MB` | `2.1637` | `1.4174 + 0.7464` | `2.1637` | `14.51%` / `18.75%` | `20.0` |
+| **400k Solo (0 clauses!)** **`Solo-Q4` (Sparse signed `int4` L1)** | **`0.86 MB`** | **`2.1103`** (`-0.0534`) | `1.4013 + 0.7090` | `2.1103` | `15.32%` / `19.48%` | **`18.3`** *(faster!)* |
+| **400k Solo (0 clauses!)** **`Solo-Q4+Tok` (`+int8 TokEmb`)** | `2.89 MB` | **`2.0612`** (`-0.1025`) | `1.3675 + 0.6937` | `2.0612` | **`16.30%`** / `20.71%` | `18.9` |
+| **400k Solo (0 clauses!)** **`Solo-Q4+Tok+Delta` (`+8 KB` SRAM)** | `2.95 MB` | **`2.0546`** (`-0.1091`) | `1.3640 + 0.6906` | `2.0546` | `16.26%` / **`20.72%`** | `30.8` |
+| **400k Solo (0 clauses!)** **`Solo-Q4+Tok+S2w128` (`H1_s2=128`)** | `3.39 MB` | **`2.0537`** (`-0.1100`) | `1.3717 + 0.6820` | `2.0537` | `16.07%` / `20.47%` | `20.7` |
+| **400k Solo (0 clauses!)** `Solo-Q4+Tok+L2q4` *(negative result)* | `4.08 MB` | `2.0969` (`+0.0357` vs Q4+Tok) | `1.3908 + 0.7060` | `2.0969` | `15.40%` / `19.81%` | `43.7` *(dropped)* |
+| **Full `2.70M` Fused** `v20 Full Frozen` (Baseline, `67.03 MB`) | `0.00 MB` | `1.6876` | `1.1985 + 0.4891` | `1.6974` | `26.90%` / `30.90%` | — |
+| **Full `2.70M` Fused** `v27-D Full` (`67.89 MB`, bipolar L1) | `0.86 MB` | `1.666` (`-0.022`) | `1.184 + 0.482` | `1.676` | — / `31.94%` | `24.1` *(L1+S2)* |
+| **Full `2.70M` Fused** **`v29-Q4` (SAME `67.89 MB`, Sparse `int4` L1)** | **`0.86 MB`** | **`1.6580`** (`-0.0296`) | **`1.1801 + 0.4779`** | **`1.6672`** | `27.84%` / `31.97%` | **`18.4`** *(`-24%`)* |
+| **Full `2.70M` Fused** **`v29-Q4+Tok` (`+int8 TokEmb`, CUDA winner)** | **`2.89 MB`** | **`1.6531`** (**`-0.0345`**) | **`1.1775 + 0.4757`** | **`1.6625`** | **`28.02%`** / **`32.12%`** | **`19.4`** *(`-20%`)* |
+
+- **Why Sparse Signed `int4` L1 (`s1 = clamp(m1 >> 5, -7, +7)`) Is a Breakthrough**: Exact zero silence (`|m1| < 32 → 0`) eliminates inactive-latch noise and skips zero rows in `O(nnz)` time (making it **20%–24% faster** than bipolar `{-1, +1}`), while removing the discontinuous `binary_ste_gate` cliff in `Int-eProp` — delivering **`-0.0534` BPB in Solo** and **`-0.0080` BPB over `v27-D` on Full WT2 (`1.6580` vs `1.666`) at 0 extra bytes (`0.86 MB`)**.
+- **Collision-Free `TokEmb` (`W1_tok_u[V,256] + W1_tok_gb[V,4]`, `+2.03 MB`)**: Eliminates Bloom-hash collisions across the `8,192` vocabulary at `O(1)` lookup cost, pushing Solo down another `-0.0491` BPB (`2.0612`) and setting a new pure-integer WT2 record at **`1.6531` CalBPB** (`-0.0345` vs `v20 Full`, **`+60%` larger residual gain** than `v27-D Full`).
+- **Honest Negative Result (Layer-2 `int4` SwiGLU Dropped)**: Adding a 2-hop backprop-free `Int-TP` layer (`H2=256`) degraded Solo by `+0.0357` BPB (`2.0612 → 2.0969`) and Fused (`1.6802 → 1.6808`) at `2.3×` decode latency, so only the proven winners (`WAVE=4096` Pass-1 + L1 + full 133-bit state/5-ch echo + Pass-3 4-head `__popcll` attn + `v29-Q4+Tok` + Hit-Weighted Impact Pruning + 1-ep GPU Masked Recalibration) were ported into `v28_scaling/` (`--arch v29`).
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -851,7 +887,7 @@ Epoch 4/8 | Val Acc:  94.6% | Avg Literals/Clause:  2.4 | Elapsed: 31.6s
 Prompt 'pip runs' -> pip runs fast on the cardputer. the sun rosembehind s e b yiy liy imy hmy hmy hmy hmy hm
 ```
 
-Full verbatim run logs for all twenty-eight iterations and controls are saved in [`logs/`](logs/).
+Full verbatim run logs for all twenty-nine iterations and controls are saved in [`logs/`](logs/).
 
 ## Running Locally
 
@@ -892,7 +928,8 @@ python3 tsetlin_lm_v24_stacked_depth.py --stage all                             
 python3 tsetlin_lm_v25_credit_assignment.py --task all --epochs 16                                      # v25 Option-A Kill-Test: Pure-Integer Int-eProp + Int-TP/Int-DFA (Nested-SVA & Dyck-2)
 python3 tsetlin_lm_v26_prose_bridge.py --track all --wt2-epochs 2 --ts-epochs 12                        # v26 Open-Domain Prose Bridge: v20 + v25 Int-eProp + Int-TP (WT2 + TinyStories)
 python3 tsetlin_lm_v27_stage2_steering.py --stage all --epochs 2                                        # v27 Joint Stage-1 + Stage-2 Recurrent Entity Steering (WT2 4M / 8M / Full)
-make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                                            # v28 Wall #3 Scaling Stack: CMS 0-FP + 4-way CPU/GPU bit-exact parity (see v28_scaling/README.md)
+python3 tsetlin_lm_v29_compositional.py --max-toks 0 --epochs 2 --only q4,q4_tok                        # v29 Compositional Upgrades: Sparse signed int4 L1 + TokEmb (WT2 Full, 0 FP)
+make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                                            # v28/v29 Wall #3 Scaling Stack: CMS 0-FP + 5-way CPU/GPU bit-exact parity (see v28_scaling/README.md)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
