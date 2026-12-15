@@ -1,0 +1,22 @@
+==============================================================================
+[v30] WT2 Solo CPU Proof-of-Concept Ablations (400,000 train toks, 2 ep, 0 clauses)
+==============================================================================
+
+--- [A] Leaky int8 Presynaptic Int-eProp & Bipolar-Delta Mode Isolation (L=1, H=256, H_s2=64) ---
+  (Reference v29 Solo-Q4+Tok 2ep on exact same 400k WT2 split: BPB=2.0612, 2.89 MB)
+  v30-1L-H256 (0H, 0KB SRAM)           |  2.77 MB | BPB=2.0892 (nat96=2.0894, Cls 1.3884 + Wrd 0.7009) | T1=15.60% |  17.5 us/tok | tr= 32.9s
+  v30-1L-H256 (4H, 8KB Hybrid-D)       |  2.77 MB | BPB=2.0782 (nat96=2.0782, Cls 1.3816 + Wrd 0.6966) | T1=15.82% |  33.7 us/tok | tr= 37.4s
+  v30-1L-H256 (8H, 16KB Hybrid-D)      |  2.77 MB | BPB=2.0501 (nat96=2.0501, Cls 1.3650 + Wrd 0.6851) | T1=17.24% |  38.0 us/tok | tr= 42.0s
+  v30-1L-H256 (16H, 32KB Hard-Delta)   |  2.77 MB | BPB=2.0452 (nat96=2.0452, Cls 1.3616 + Wrd 0.6836) | T1=17.36% |  58.9 us/tok | tr= 51.4s
+  v30-1L-H256 (16H, 32KB Hebbian)      |  2.77 MB | BPB=2.0273 (nat96=2.0273, Cls 1.3526 + Wrd 0.6747) | T1=18.17% |  61.0 us/tok | tr= 49.7s
+  v30-1L-H256 (16H, 32KB Hybrid-D)     |  2.77 MB | BPB=2.0296 (nat96=2.0296, Cls 1.3531 + Wrd 0.6765) | T1=18.07% |  61.3 us/tok | tr= 51.2s
+==============================================================================
+[v30] WT2 Solo CPU Proof-of-Concept Ablations (400,000 train toks, 2 ep, 0 clauses)
+==============================================================================
+
+--- [B] Equal-Byte Width vs Local-Loss Depth (~6.5 MB weights, 16H Hybrid-Delta) ---
+  v30-1L-Wide  (H=512, Hs2=256)        |  6.47 MB | BPB=1.9958 (nat96=1.9988, Cls 1.3511 + Wrd 0.6447) | T1=18.01% |  81.7 us/tok | tr=105.4s
+  v30-4L-Greed (H=256, Hs2=128)        |  6.70 MB | BPB=2.0578 (nat96=2.0605, Cls 1.3733 + Wrd 0.6845) | T1=17.03% | 123.1 us/tok | tr=132.3s
+  v30-4L-Casc  (H=256, Hs2=128)        |  6.70 MB | BPB=2.0891 (nat96=2.0999, Cls 1.3838 + Wrd 0.7053) | T1=16.83% | 125.8 us/tok | tr=182.1s
+  v30-4L-Joint (H=256, Hs2=128)        |  6.70 MB | BPB=2.0169 (nat96=2.0187, Cls 1.3517 + Wrd 0.6652) | T1=18.04% | 117.8 us/tok | tr=171.7s
+  v30-2L-Joint (H=512, Hs2=128)        |  6.88 MB | BPB=2.0012 (nat96=2.0021, Cls 1.3354 + Wrd 0.6658) | T1=18.50% | 138.0 us/tok | tr=182.9s

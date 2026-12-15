@@ -7,7 +7,7 @@ CUDA_ARCH ?= native
 CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
-.PHONY: all cpu cuda audit-fp test-cpu test-gpu clean
+.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 clean
 
 all: cpu
 
@@ -18,12 +18,24 @@ libv28_prefilter.so: v28_stream_prefilter.c v28_integer_math.h
 
 cuda: libv28_cuda.so
 
+cuda-v30: libv30_cuda.so
+
 libv28_cuda.so: v28_cuda_trainer.cu v28_integer_math.h
 	@if $(NVCC) $(NVCCFLAGS) -o $@ v28_cuda_trainer.cu; then \
 		echo "[v28_cuda] Built $@ with -arch=$(CUDA_ARCH)"; \
 	elif [ "$(CUDA_ARCH)" = "native" ]; then \
 		echo "[v28_cuda] -arch=native unsupported by this nvcc; falling back to PTX JIT (-arch=compute_89)..."; \
 		$(NVCC) -O3 -arch=compute_89 -Xcompiler -fPIC -shared -I. -o $@ v28_cuda_trainer.cu; \
+	else \
+		exit 1; \
+	fi
+
+libv30_cuda.so: v30_cuda_trainer.cu v28_integer_math.h v30_delta_mem.h
+	@if $(NVCC) $(NVCCFLAGS) -o $@ v30_cuda_trainer.cu; then \
+		echo "[v30_cuda] Built $@ with -arch=$(CUDA_ARCH)"; \
+	elif [ "$(CUDA_ARCH)" = "native" ]; then \
+		echo "[v30_cuda] -arch=native unsupported by this nvcc; falling back to PTX JIT (-arch=compute_89)..."; \
+		$(NVCC) -O3 -arch=compute_89 -Xcompiler -fPIC -shared -I. -o $@ v30_cuda_trainer.cu; \
 	else \
 		exit 1; \
 	fi
@@ -42,5 +54,8 @@ test-cpu: cpu audit-fp
 test-gpu: cpu cuda
 	$(PYTHON) v28_scaling_law_suite.py --mode verify_gpu --cuda-arch $(CUDA_ARCH)
 
+test-v30: cpu cuda-v30
+	$(PYTHON) v30_scaling_suite.py --mode verify_v30 --cuda-arch $(CUDA_ARCH)
+
 clean:
-	rm -f libv28_prefilter.so libv28_cuda.so
+	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so
