@@ -1,0 +1,41 @@
+
+=== [v32] Batch=b1 | toks=200,000 | ep=2 ===
+  v30 2L-Joint (H=256 Hs2=128) ctrl          |  4.41 MB | BPB=2.1122 (nat96=2.1227, Cls 1.3868 + Wrd 0.7254) | T1=16.68% | 100.6 us/tok | tr= 61.9s
+  v30 4L-Joint (H=256 Hs2=128) ctrl          |  6.70 MB | BPB=2.1428 (nat96=2.1681, Cls 1.3958 + Wrd 0.7470) | T1=16.41% | 137.2 us/tok | tr=102.0s
+  v32 4L DFA-Replace (tern rsh=3)            |  6.70 MB | BPB=2.1614 (nat96=2.2016, Cls 1.4016 + Wrd 0.7598) | T1=16.31% | 142.6 us/tok | tr=110.7s | rsh=3 oc=5 Wup_rms=10.4
+  v32 4L DFA-Add     (tern rsh=3)            |  6.70 MB | BPB=2.1633 (nat96=2.2028, Cls 1.4030 + Wrd 0.7603) | T1=16.00% | 145.9 us/tok | tr=116.2s | rsh=3 oc=5 Wup_rms=9.9
+
+=== [v32] Batch=b2 | toks=200,000 | ep=2 ===
+  v32 4L DFA-Top     (tern rsh=3, H256/128)  |  3.51 MB | BPB=2.3258 (nat96=2.3361, Cls 1.5063 + Wrd 0.8195) | T1=13.48% | 153.2 us/tok | tr= 71.6s | rsh=3 oc=4 Wup_rms=16.2
+  v32 4L DFA-Top     (tern rsh=4, H256/128)  |  3.51 MB | BPB=2.3220 (nat96=2.3363, Cls 1.5011 + Wrd 0.8210) | T1=13.49% | 146.2 us/tok | tr= 68.0s | rsh=4 oc=4 Wup_rms=17.8
+  v32 4L DFA-Top     (int8 rsh=8, H256/128)  |  3.51 MB | BPB=2.2886 (nat96=2.2970, Cls 1.4838 + Wrd 0.8047) | T1=14.36% | 147.3 us/tok | tr= 68.8s | rsh=8 oc=4 Wup_rms=12.5
+  v32 4L DFA-All     (tern rsh=3, H256/128)  |  6.70 MB | BPB=2.1878 (nat96=2.2389, Cls 1.4100 + Wrd 0.7779) | T1=15.58% | 135.3 us/tok | tr=102.1s | rsh=3 oc=5 Wup_rms=10.4
+
+=== [v32-ORACLE] Scratch Spatial-BP (0 BPTT, 0 FP) & Skip-Conn | toks=200,000 | ep=2 ===
+  v32 4L DFA-Top + res_skip (tern rsh=3)     |  3.51 MB | BPB=2.3062 (nat96=2.3155, Cls 1.4926 + Wrd 0.8136) | T1=13.69% | 153.3 us/tok | tr= 70.9s | rsh=3 oc=4 Wup_rms=15.2
+  v30 4L-Joint   + res_skip (dfa=0)          |  6.70 MB | BPB=2.2364 (nat96=2.3366, Cls 1.4147 + Wrd 0.8217) | T1=15.65% | 140.8 us/tok | tr=100.6s
+  ORACLE 4L-Joint + Spatial-BP (0 BPTT)      |  6.70 MB | BPB=2.2077 (nat96=2.2883, Cls 1.4089 + Wrd 0.7988) | T1=15.97% | 151.0 us/tok | tr=112.2s
+  ORACLE 4L-Top   + Spatial-BP + skip        |  3.51 MB | BPB=2.5686 (nat96=2.5705, Cls 1.7222 + Wrd 0.8464) | T1= 7.70% | 140.8 us/tok | tr= 79.6s | rsh=3 oc=4 Wup_rms=11.6
+
+=== [v32-Scale] Pure Stage-1 Cls (H=256, Hs2=0, 16H DeltaMem) | toks=400,000 ep=2 ===
+  v30 1L-Joint (ctrl)                | 0.4M(2e) | 2.27M | TrCls=1.3426 VaCls=1.3641 (gap=+0.0215) | Woc=11.2 Wup= 0.0 |  48.1s
+  v30 2L-Joint (ctrl)                | 0.4M(2e) | 2.41M | TrCls=1.3131 VaCls=1.3496 (gap=+0.0365) | Woc= 6.2 Wup= 9.1 |  79.0s
+  v30 4L-Joint (ctrl)                | 0.4M(2e) | 2.70M | TrCls=1.3527 VaCls=1.3701 (gap=+0.0174) | Woc= 7.6 Wup= 9.8 | 123.5s
+  v30 4L-Casc  (greedy lm=1)         | 0.4M(2e) | 2.70M | TrCls=1.4035 VaCls=1.4037 (gap=+0.0002) | Woc= 6.5 Wup= 9.1 | 123.5s
+  v32 4L DFA-Replace (tern s=3)      | 0.4M(2e) | 2.70M | TrCls=1.3783 VaCls=1.3831 (gap=+0.0048) | Woc= 7.3 Wup=15.3 | 135.6s
+  v32 4L DFA-Replace (int8 s=8)      | 0.4M(2e) | 2.70M | TrCls=1.3662 VaCls=1.3823 (gap=+0.0161) | Woc= 8.6 Wup= 9.6 | 128.1s
+  v32 4L DFA-Add     (tern s=4)      | 0.4M(2e) | 2.70M | TrCls=1.3435 VaCls=1.3626 (gap=+0.0192) | Woc= 7.2 Wup= 9.3 | 143.0s
+  v30 4L-Joint (ctrl, oc=4)          | 0.4M(2e) | oc=4 | TrCls=1.3329 VaCls=1.3680 (gap=+0.0351) | Woc= 6.0 Wup= 8.0 | 128.5s
+  v32 4L DFA-Add (tern s=4, oc=4)    | 0.4M(2e) | oc=4 | TrCls=1.3159 VaCls=1.3546 (gap=+0.0387) | Woc= 8.3 Wup= 8.9 | 142.7s
+  ORACLE 4L-Joint Spatial-BP (oc=4)  | 0.4M(2e) | oc=4 | TrCls=1.3169 VaCls=1.3518 (gap=+0.0349) | Woc= 5.4 Wup= 8.2 | 133.9s
+  v32 2L DFA-Add (tern s=4, oc=4)    | 0.4M(2e) | oc=4 | TrCls=1.3269 VaCls=1.3573 (gap=+0.0303) | Woc= 6.5 Wup= 9.0 |  82.9s
+  v30 4L-Joint   (ctrl, oc=4)        | 2.0M(1e) | oc=4 | TrCls=1.3017 VaCls=1.2881 (gap=-0.0136) | Woc= 9.5 Wup=10.1 | 309.9s
+  v32 4L DFA-Add (tern s=4, oc=4)    | 2.0M(1e) | oc=4 | TrCls=1.3118 VaCls=1.3034 (gap=-0.0084) | Woc=10.1 Wup= 9.9 | 352.0s
+  v30 1L-Joint   (ctrl, oc=4)        | 2.0M(1e) | oc=4 | TrCls=1.3291 VaCls=1.3142 (gap=-0.0149) | Woc=14.5 Wup= 0.0 | 118.8s
+  v30 2L-Joint   (ctrl, oc=4)        | 2.0M(1e) | oc=4 | TrCls=1.3011 VaCls=1.2914 (gap=-0.0097) | Woc= 8.9 Wup=10.5 | 197.7s
+  ORACLE 4L-Joint Spatial-BP (oc=4)  | 2.0M(1e) | oc=4 | TrCls=1.3010 VaCls=1.2925 (gap=-0.0085) | Woc= 7.2 Wup= 9.5 | 360.6s
+  v32 4L DFA-Add (anneal 4->6->off)  | 2.0M(1e) | oc=4 | TrCls=1.3014 VaCls=1.2933 (gap=-0.0080) | Woc= 9.8 Wup= 9.8 | 339.8s
+
+=== [v32-Diag] Optimizer & Saturation Probe (2.0M 1e, H=256 Hs2=0, oc=4) ===
+  v30 2L (wd=0, step=2x, bc=16)      | 2.0M(1e) | oc=4 | TrCls=1.2997 VaCls=1.3001 (gap=+0.0005) | Woc=16.9(max=127) Wup=18.0 | 197.0s
+  v30 2L (wd=10, step=1x, bc=8)      | 2.0M(1e) | oc=4 | TrCls=1.3026 VaCls=1.2971 (gap=-0.0055) | Woc=11.9(max=113) Wup=10.5 | 207.6s

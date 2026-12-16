@@ -65,6 +65,8 @@ def load_v30_kernel() -> ctypes.CDLL:
         p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32,
         # v31 ternary-latch controls + T_thr + stats_out
         c_i32, c_i32, c_i32, c_i32, p_i16, p_u64,
+        # v32 DFA controls + fixed random B_cls [L, H, V_cls]
+        c_i32, c_i32, p_i8,
     ]
     lib.train_v30_deep_epoch_c.restype = None
 
@@ -182,6 +184,9 @@ class V30DeepCompositionalModule:
         t_max: int = 248,
         shift_adj: int | None = None,
         rec_shift_adj: int = 0,
+        dfa_mode: int = 0,
+        dfa_rsh: int | None = None,
+        dfa_kind: str = "ternary",
     ):
         assert H >= 256 and (H % 256 == 0), f"H must be a multiple of 256 (got {H})"
         assert 0 <= H_s2 <= H and (H_s2 % 4 == 0), f"H_s2 must be 0..H and multiple of 4 (got {H_s2})"
@@ -189,6 +194,7 @@ class V30DeepCompositionalModule:
         assert n_mem_heads in (0, 4, 8, 16), f"n_mem_heads must be 0/4/8/16 (got {n_mem_heads})"
         assert ternary_mode in (0, 1, 2), f"ternary_mode must be 0/1/2 (got {ternary_mode})"
         assert 1 <= density_shift <= 5, f"density_shift must be 1..5 (got {density_shift})"
+        assert dfa_mode in (0, 1, 2, 3, 4), f"dfa_mode must be 0..4 (got {dfa_mode})"
 
         self.lib = lib
         self.N_in = int(N_in)
@@ -209,6 +215,12 @@ class V30DeepCompositionalModule:
             self.t_init = int(t_init)
         self.t_min = int(t_min)
         self.t_max = int(t_max)
+        self.dfa_mode = int(dfa_mode)
+        self.dfa_kind = str(dfa_kind)
+        if dfa_rsh is None:
+            self.dfa_rsh = {"ternary": 3, "bipolar": 4, "int8": 8, "ternary_s": 2}.get(self.dfa_kind, 3)
+        else:
+            self.dfa_rsh = int(dfa_rsh)
 
         # Scale-invariant pure-integer right shifts (accounts for total summed width across layers)
         self.in_u_sh = 1 if K_in >= 6 else 2
@@ -217,8 +229,8 @@ class V30DeepCompositionalModule:
         self.rec_g_rsh = 4 if H <= 256 else (5 if H <= 1024 else 6)
         self.up_u_rsh = 1 if H <= 512 else 2
         self.up_g_rsh = 4 if H <= 512 else 5
-        eff_H = H * (2 if n_layers >= 3 else 1)
-        eff_Hs2 = H_s2 * (2 if n_layers >= 3 else 1)
+        eff_H = H if self.dfa_mode == 2 else H * (2 if n_layers >= 3 else 1)
+        eff_Hs2 = H_s2 if self.dfa_mode == 2 else H_s2 * (2 if n_layers >= 3 else 1)
         self.out_cls_rsh = 4 if eff_H <= 256 else (5 if eff_H <= 1024 else 6)
         self.out_wrd_rsh = 2 if eff_Hs2 <= 64 else (3 if eff_Hs2 <= 256 else (4 if eff_Hs2 <= 1024 else 5))
         self.s2_cred_rsh = 6
@@ -239,6 +251,25 @@ class V30DeepCompositionalModule:
 
         # Per-latch int16 deadband threshold array for v31 homeostasis (even if ternary_mode == 0 for uniform ABI)
         self.T_thr = np.full((n_layers, H), self.t_init, dtype=np.int16)
+
+        # Fixed random training-only feedback matrix B_cls [L, H, V_cls] for v32 DFA (0 inference bytes!)
+        if self.dfa_mode > 0:
+            brng = np.random.default_rng(int(seed) + 7777)
+            if self.dfa_kind == "ternary":
+                b_arr = brng.integers(-1, 2, size=(n_layers, H, V_cls), dtype=np.int8)
+            elif self.dfa_kind == "bipolar":
+                b_arr = (brng.integers(0, 2, size=(n_layers, H, V_cls), dtype=np.int8) * np.int8(2) - np.int8(1))
+            elif self.dfa_kind == "ternary_s":
+                # Sparse ternary (~20% nonzero: 10% -1, 80% 0, 10% +1)
+                u = brng.integers(0, 10, size=(n_layers, H, V_cls), dtype=np.int8)
+                b_arr = np.where(u == 0, -1, np.where(u == 9, 1, 0)).astype(np.int8)
+            elif self.dfa_kind == "int8":
+                b_arr = brng.integers(-32, 33, size=(n_layers, H, V_cls), dtype=np.int8)
+            else:
+                raise ValueError(f"Unsupported dfa_kind: {self.dfa_kind}")
+            self.B_cls = np.ascontiguousarray(b_arr, dtype=np.int8)
+        else:
+            self.B_cls = None
 
         rng = np.random.default_rng(seed)
 
@@ -279,6 +310,12 @@ class V30DeepCompositionalModule:
             self.W_out_wrd = np.ascontiguousarray(rng.integers(-96, 97, size=(n_layers, H_s2, V_wrd), dtype=np.int16))
         else:
             self.W_out_wrd = np.zeros((1,), dtype=np.int16)
+        # In DFA-Top (dfa_mode == 2), only the final layer L-1 reads out; zero intermediate heads
+        # so existing eval kernels remain 100% bit-exact with zero ABI changes.
+        if self.dfa_mode == 2 and n_layers > 1:
+            self.W_out_cls[:-1].fill(0)
+            if H_s2 > 0:
+                self.W_out_wrd[:-1].fill(0)
 
         self.b_cls = np.zeros(V_cls, dtype=np.int32)
         self.b_wrd = np.zeros(V_wrd, dtype=np.int32)
@@ -297,13 +334,14 @@ class V30DeepCompositionalModule:
 
     def weight_param_count(self) -> int:
         n = self.W_u_in.size + self.W_g_in.size + self.W_u_rec.size + self.W_g_rec.size
-        n += self.b_u.size + self.b_g.size + self.W_out_cls.size + self.b_cls.size + self.b_wrd.size
+        n_head_layers = 1 if self.dfa_mode == 2 else self.n_layers
+        n += self.b_u.size + self.b_g.size + (n_head_layers * self.H * self.V_cls) + self.b_cls.size + self.b_wrd.size
         if self.use_tok_emb:
             n += self.W_tok_u.size + self.W_tok_gb.size
         if self.n_layers > 1:
             n += self.W_up.size + self.W_g_up.size
         if self.H_s2 > 0:
-            n += self.W_out_wrd.size
+            n += n_head_layers * self.H_s2 * self.V_wrd
         if self.n_mem_heads > 0:
             n += 2 * self.n_mem_heads
         if self.ternary_mode == 1:
@@ -319,9 +357,10 @@ class V30DeepCompositionalModule:
         if self.n_layers > 1:
             b += self.W_up.size + self.W_g_up.size
         b += self.W_u_rec.size + self.W_g_rec.size
-        b += self.W_out_cls.size
+        n_head_layers = 1 if self.dfa_mode == 2 else self.n_layers
+        b += n_head_layers * self.H * self.V_cls
         if self.H_s2 > 0:
-            b += self.W_out_wrd.size
+            b += n_head_layers * self.H_s2 * self.V_wrd
         if self.n_mem_heads > 0:
             b += 2 * self.n_mem_heads
         # int32 shifted biases
@@ -402,6 +441,7 @@ class V30DeepCompositionalModule:
             *w_args, *m_args, *v_args,
             self.ternary_mode, self.density_shift, self.t_min, self.t_max,
             _ptr(self.T_thr, ctypes.c_int16), _ptr(stats_arr, ctypes.c_uint64),
+            self.dfa_mode, self.dfa_rsh, _ptr(self.B_cls, ctypes.c_int8),
         )
         if stats_arr is None:
             return {}

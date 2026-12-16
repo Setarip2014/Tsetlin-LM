@@ -789,7 +789,11 @@ __global__ void v30_cuda_doc_scan_kernel(
     int32_t        *d_A_memw,     /* [16] */
     /* v31 Ternary-Latch Controls */
     int32_t         use_tern,     /* 0=v30 int4, 1=deadband T_thr */
-    const int16_t  *T_thr         /* [L, H] or NULL when use_tern == 0 */
+    const int16_t  *T_thr,        /* [L, H] or NULL when use_tern == 0 */
+    /* v32 Pure-Integer DFA Controls */
+    int32_t         use_dfa,      /* 0=off, 1=Replace, 2=Top, 3=Add, 4=All */
+    int32_t         dfa_rsh,      /* right shift on (B_cls @ err_c) */
+    const int8_t   *B_cls         /* [L, H, 256] fixed random ternary/int8 or NULL */
 ) {
     int32_t bi = (int32_t)blockIdx.x;
     if (bi >= sb_cnt) return;
@@ -1172,7 +1176,7 @@ __global__ void v30_cuda_doc_scan_kernel(
             __syncthreads();
 
             /* 4. Hardware __dp4a Residual Readout (Stage-1 256 classes in parallel + Stage-2 Mc words) */
-            {
+            if (use_dfa != 2 || l == end_layer) {
                 const int32_t *woc_i32 = (const int32_t *)(Wocls8_T + ((int64_t)l * 256 + tid) * H);
                 int32_t acc = 0;
                 for (int32_t j4 = 0; j4 < H4; j4++) {
@@ -1180,7 +1184,7 @@ __global__ void v30_cuda_doc_scan_kernel(
                 }
                 sh_sc_c[tid] += (out_cls_rsh > 0) ? v28_shr_trunc(acc, out_cls_rsh) : acc;
             }
-            if (do_s2 && H_s2 > 0 && tid < Mc) {
+            if ((use_dfa != 2 || l == end_layer) && do_s2 && H_s2 > 0 && tid < Mc) {
                 const int32_t *wow_i32 = (const int32_t *)(Wowrd8_T + ((int64_t)l * V_wrd + (coff + tid)) * H_s2);
                 const int32_t *s2_i32  = sh_s_cur_i32 + (s2_off >> 2);
                 int32_t H_s2_4 = H_s2 >> 2;
@@ -1346,25 +1350,46 @@ __global__ void v30_cuda_doc_scan_kernel(
                 if (tid < V30_ZONES) sh_dg_sum[tid] = 0;
                 __syncthreads();
 
+                const int32_t do_head_ul = (use_dfa != 2) || (ul == end_layer);
+                const int32_t is_hid     = (ul < end_layer);
+                const int32_t want_woc   = (use_dfa == 0) || (use_dfa == 3) || ((use_dfa == 1 || use_dfa == 2) && !is_hid);
+                const int32_t want_dfa   = (use_dfa == 4) || ((use_dfa >= 1 && use_dfa <= 3) && is_hid);
                 const int8_t *Woc_ul = Wocls8 + (int64_t)ul * H * 256;
-                const int8_t *Wow_ul = (do_s2 && H_s2 > 0) ? (Wowrd8 + (int64_t)ul * H_s2 * V_wrd) : NULL;
+                const int8_t *B_ul   = want_dfa ? (B_cls + (int64_t)ul * H * 256) : NULL;
+                const int8_t *Wow_ul = (do_head_ul && do_s2 && H_s2 > 0) ? (Wowrd8 + (int64_t)ul * H_s2 * V_wrd) : NULL;
                 int16_t *du_out = buf_Du + ((int64_t)ul * K_cap + pos) * H;
 
                 int32_t my_dg[4] = {0, 0, 0, 0};
                 for (int32_t j = tid; j < H; j += 256) {
-                    /* Exact byte-split __dp4a Stage-1 1-hop credit (64 x 2 __dp4a calls!) */
-                    const int32_t *wo_i32 = (const int32_t *)(Woc_ul + (int64_t)j * 256);
-                    int32_t alo = 0, ahi = 0;
-                    #pragma unroll 8
-                    for (int32_t c4 = 0; c4 < 64; c4++) {
-                        int32_t w4 = wo_i32[c4];
-                        alo = v30_dp4a_s8(w4, sh_err_c_lo[c4], alo);
-                        ahi = v30_dp4a_s8(w4, sh_err_c_hi[c4], ahi);
+                    int32_t dj = 0;
+                    if (want_woc) {
+                        /* Exact byte-split __dp4a Stage-1 1-hop credit (64 x 2 __dp4a calls!) */
+                        const int32_t *wo_i32 = (const int32_t *)(Woc_ul + (int64_t)j * 256);
+                        int32_t alo = 0, ahi = 0;
+                        #pragma unroll 8
+                        for (int32_t c4 = 0; c4 < 64; c4++) {
+                            int32_t w4 = wo_i32[c4];
+                            alo = v30_dp4a_s8(w4, sh_err_c_lo[c4], alo);
+                            ahi = v30_dp4a_s8(w4, sh_err_c_hi[c4], ahi);
+                        }
+                        int32_t d_sum = (int32_t)(((int64_t)ahi << 8) + (int64_t)alo);
+                        dj += v28_shr_trunc(d_sum, 8);
                     }
-                    int32_t d_sum = (int32_t)(((int64_t)ahi << 8) + (int64_t)alo);
-                    int32_t dj = v28_shr_trunc(d_sum, 8);
+                    if (want_dfa) {
+                        /* Exact byte-split __dp4a DFA fixed-random broadcast (0 weight transport!) */
+                        const int32_t *bo_i32 = (const int32_t *)(B_ul + (int64_t)j * 256);
+                        int32_t blo = 0, bhi = 0;
+                        #pragma unroll 8
+                        for (int32_t c4 = 0; c4 < 64; c4++) {
+                            int32_t b4 = bo_i32[c4];
+                            blo = v30_dp4a_s8(b4, sh_err_c_lo[c4], blo);
+                            bhi = v30_dp4a_s8(b4, sh_err_c_hi[c4], bhi);
+                        }
+                        int32_t b_sum = (int32_t)(((int64_t)bhi << 8) + (int64_t)blo);
+                        dj += (dfa_rsh > 0) ? v28_shr_trunc(b_sum, dfa_rsh) : b_sum;
+                    }
 
-                    if (do_s2 && H_s2 > 0 && j >= s2_off) {
+                    if (do_head_ul && do_s2 && H_s2 > 0 && j >= s2_off) {
                         const int8_t *ww = Wow_ul + (int64_t)(j - s2_off) * V_wrd + coff;
                         int32_t dw = 0;
                         for (int32_t m = 0; m < Mc; m++) dw += sh_err_w[m] * (int32_t)ww[m];
@@ -1892,7 +1917,11 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     int32_t         t_min,           /* min threshold clamp (e.g. 2) */
     int32_t         t_max,           /* max threshold clamp (e.g. 240) */
     int16_t        *h_T_thr,         /* [L * H] or NULL when ternary_mode == 0 */
-    uint64_t       *h_stats_out      /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
+    uint64_t       *h_stats_out,     /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
+    /* v32 Pure-Integer DFA Controls */
+    int32_t         dfa_mode,        /* 0=off, 1=Replace, 2=Top, 3=Add, 4=All */
+    int32_t         dfa_rsh,         /* right shift on (B_cls @ err_c) */
+    const int8_t   *h_B_cls          /* [L * H * 256] fixed random ternary/int8 or NULL */
 ) {
     (void)V_cls;
     if (n_layers < 1 || n_layers > V30_MAX_L || H < 256 || H > V30_MAX_H || (H & 255) != 0) return -2;
@@ -1904,6 +1933,9 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     if (t_max < t_min) t_max = t_min;
     const int32_t use_tern = (ternary_mode == 1 && h_T_thr != NULL) ? 1 : 0;
     const int32_t track_fires = (use_tern == 1 || h_stats_out != NULL) ? 1 : 0;
+    if (dfa_rsh < 0) dfa_rsh = 0;
+    if (dfa_rsh > 16) dfa_rsh = 16;
+    const int32_t use_dfa = (dfa_mode >= 1 && dfa_mode <= 4 && h_B_cls != NULL) ? dfa_mode : 0;
 
     const int32_t Hz = H / V30_ZONES;
     const int32_t n_banks = H / V30_HG;
@@ -2158,6 +2190,11 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     int16_t  *d_T_thr = NULL;
     int32_t  *d_fire_cnt = NULL;
     uint64_t *d_ep_fire = NULL;
+    int8_t   *d_B_cls = NULL;
+    if (use_dfa > 0) {
+        V30_CUDA_CHK(cudaMalloc(&d_B_cls, sz_ocls));
+        V30_CUDA_CHK(cudaMemcpy(d_B_cls, h_B_cls, sz_ocls, cudaMemcpyHostToDevice));
+    }
     if (use_tern == 1) {
         ALLOC_W16(d_T_thr, h_T_thr, sz_bu);
     }
@@ -2241,7 +2278,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                 d_buf_S, d_buf_Du, d_buf_Dg, d_buf_Zrec, d_buf_Zbu, d_buf_Zup, d_buf_Zin,
                 d_buf_ErrC, d_buf_ErrW, d_buf_Yc, d_buf_DoS2, d_buf_RingCnt, d_buf_RingId, d_buf_RingW,
                 d_cvis, d_tvis, d_Abc, d_Amc, d_Amw,
-                use_tern, d_T_thr
+                use_tern, d_T_thr, use_dfa, dfa_rsh, d_B_cls
             );
 
             /* 1b. v31 Zero-Atomic Per-Latch Fire Counting (all 0..end_layer) */
@@ -2266,10 +2303,12 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                 const int16_t *ErrC_l = d_buf_ErrC + (size_t)err_slot * K_cap * 256u;
 
                 /* A_out_cls[l]: [H, K_pad] @ [K_pad, 256] */
-                dim3 g_oc(v30_div_up(256, 32), v30_div_up(H, 32));
-                v30_cuda_gemm_i8_i16_add_kernel<<<g_oc, blk16>>>(
-                    H, 256, K_pad, S_l, H, ErrC_l, 256, d_Aocls + (size_t)l * H * 256u, 256
-                );
+                if (use_dfa != 2 || l == end_layer) {
+                    dim3 g_oc(v30_div_up(256, 32), v30_div_up(H, 32));
+                    v30_cuda_gemm_i8_i16_add_kernel<<<g_oc, blk16>>>(
+                        H, 256, K_pad, S_l, H, ErrC_l, 256, d_Aocls + (size_t)l * H * 256u, 256
+                    );
+                }
 
                 /* A_u_rec[l]: batched 64x64 bank GEMMs */
                 v30_cuda_gemm_urec_banks_kernel<<<n_banks * 4, blk16>>>(
@@ -2324,8 +2363,9 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                 v30_cuda_cls_bucket_scatter_kernel<<<v30_div_up(K_used, 256), 256>>>(K_used, d_buf_Yc, d_buf_DoS2, d_cls_cur, d_cls_list);
                 int32_t n_kt = (H_s2 > 0) ? ((H_s2 + 63) / 64) : 1;
                 dim3 g_s2(256, n_kt);
+                int32_t s2_lo = (use_dfa == 2) ? end_layer : rl_lo;
                 v30_cuda_reduce_owrd_bucketed_kernel<<<g_s2, 256>>>(
-                    rl_lo, rl_hi, H, H_s2, V_wrd, local_mode, K_cap,
+                    s2_lo, rl_hi, H, H_s2, V_wrd, local_mode, K_cap,
                     d_cls_off, d_cls_off_t, d_cls_list, d_buf_S, d_buf_ErrW,
                     d_Aowrd, d_Abw, (rl_lo == 0) ? 1 : 0
                 );
@@ -2379,13 +2419,16 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
             v30_l1adam_i16_dense_kernel<<<v30_div_up(H, 256), 256>>>(H, d_Wgrec + off_gr, d_Wgrec8 + off_gr, d_Agrec + off_gr, d_Mgrec + off_gr, d_Vgrec + off_gr, step_g, 64, wd_shift, 8128);
             v30_l1adam_i32_dense_kernel<<<v30_div_up(H, 256), 256>>>(H, d_bu + off_gr, d_bue + off_gr, 5, d_Abu + off_gr, d_Mbu + off_gr, d_Vbu + off_gr, step_w, 64, 16384);
             v30_l1adam_i32_dense_kernel<<<1, 32>>>(V30_ZONES, d_bg + off_bg, d_bge + off_bg, 6, d_Abg + off_bg, d_Mbg + off_bg, d_Vbg + off_bg, step_g, 64, 8192);
-            v30_l1adam_i16_dense_kernel<<<v30_div_up(n_oc, 256), 256>>>(n_oc, d_Wocls + off_oc, d_Wocls8 + off_oc, d_Aocls + off_oc, d_Mocls + off_oc, d_Vocls + off_oc, step_cls, 64, wd_shift, 8128);
-            v30_transpose_batched_i8_kernel<<<v30_div_up(n_oc, 256), 256>>>(1, H, 256, d_Wocls8 + off_oc, d_Wocls8T + off_oc);
+            if (use_dfa != 2 || l == end_layer) {
+                v30_l1adam_i16_dense_kernel<<<v30_div_up(n_oc, 256), 256>>>(n_oc, d_Wocls + off_oc, d_Wocls8 + off_oc, d_Aocls + off_oc, d_Mocls + off_oc, d_Vocls + off_oc, step_cls, 64, wd_shift, 8128);
+                v30_transpose_batched_i8_kernel<<<v30_div_up(n_oc, 256), 256>>>(1, H, 256, d_Wocls8 + off_oc, d_Wocls8T + off_oc);
+            }
         }
 
         if (has_s2) {
+            int32_t s2_lo = (use_dfa == 2) ? end_layer : rl_lo;
             v30_l1adam_s2_sparse_kernel<<<256, 256>>>(
-                rl_lo, rl_hi, H_s2, V_wrd, d_cvis, d_cls_off,
+                s2_lo, rl_hi, H_s2, V_wrd, d_cvis, d_cls_off,
                 d_Wowrd, d_Wowrd8, d_Wowrd8T, d_Aowrd, d_Mowrd, d_Vowrd,
                 d_bw, d_bwe, d_Abw, d_Mbw, d_Vbw, (rl_lo == 0) ? 1 : 0, step_wrd, wd_shift_wrd
             );
@@ -2514,6 +2557,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     if (d_T_thr)    cudaFree(d_T_thr);
     if (d_fire_cnt) cudaFree(d_fire_cnt);
     if (d_ep_fire)  cudaFree(d_ep_fire);
+    if (d_B_cls)    cudaFree(d_B_cls);
     return 0;
 }
 

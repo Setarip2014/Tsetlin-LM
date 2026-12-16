@@ -844,7 +844,7 @@ Verified **4/4 bit-exact CPU↔GPU parity (`max_abs_diff = 0` across all 48 weig
 
 ## `v31` Sparse Ternary-Latch (`s ∈ {-1, 0, +1}`) Phase 1 CPU Ablation ([`logs/v31_wt2_cpu_phase1.log`](logs/v31_wt2_cpu_phase1.log))
 
-To test whether `v30`'s flat scaling slope stems from dense activation interference (`87.5%` active `int4` latches overwriting shared weights on every token), `v31` adds per-latch `int16` deadband thresholds `T_thr[L, H]` with pure-integer minibatch homeostasis (`±1` toward `M >> density_shift`), keeping the `int8` storage and `__dp4a` GEMM kernels untouched. Bit-exact CPU↔GPU parity passes **`7/7` (`max_abs_diff = 0`)** in our local fiber CUDA emulator (pending hardware GPU run via `make test-v31`) across all 48 weight/optimizer tensors, `T_thr`, `stats_out`, multi-segment streaming eval, and `V30PureIntGenerator` (`0` FP instructions in C99 `.so`, `0` FP keywords in CUDA).
+To test whether `v30`'s flat scaling slope stems from dense activation interference (`87.5%` active `int4` latches overwriting shared weights on every token), `v31` adds per-latch `int16` deadband thresholds `T_thr[L, H]` with pure-integer minibatch homeostasis (`±1` toward `M >> density_shift`), keeping the `int8` storage and `__dp4a` GEMM kernels untouched. Bit-exact CPU↔GPU parity passes **`7/7` (`max_abs_diff = 0`)** on real `sm_120` hardware (`make test-v31`) across all 48 weight/optimizer tensors, `T_thr`, `stats_out`, multi-segment streaming eval, and `V30PureIntGenerator` (`0` FP instructions in C99 `.so`, `0` FP keywords in CUDA).
 
 | Config (`WT2`, `400k` toks, 2 ep, `2L-Joint H=512 Hs2=128`, 0 n-grams) | Weights | Val-100K BPB (Cls + Wrd) | Top-1 | Active Dens. | Dead Latches | Mean `T` | CPU Decode |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -857,7 +857,41 @@ To test whether `v30`'s flat scaling slope stems from dense activation interfere
 | `v31` `DB-BZ 12.5%` (`s=3`, initial ablation) | `6.89 MB` | `2.1536` (`1.4143 + 0.7393`) | `16.14%` | `18.9%` | `0 / 1024` | `201.8` | `86.8 us/tok` |
 
 - **Key Phase 1 Diagnostic (`DB-BZ → DB-STE`)**: With the initial boundary-zone credit gate (`|mn| ∈ [T/2, 2T]`), `T_thr` climbed from `16` to `202–225` (near the `±256` `tanh` rail), blocking Int-eProp in the entire linear `[0, ~110]` region of `tanh`. Switching `ternary_mode = 1` to straight-through Int-eProp (`ud_raw` / `gd_raw`), keeping `W_u_rec`/`W_g_rec` shifts at `v30` defaults (`rec_shift_adj = 0`), starting from density-matched `t_init` (`128 / 192 / 216`, `t_max = 248`), and compensating readout shifts (`-3` for `s ∈ {1, 2}`, `-4` for `s >= 3`) recovered **`-0.0671` BPB** at `25%` (`2.1141 → 2.0470`) and brought **`DB-STE 50%`** within **`+0.0074` BPB** of `v30 int4` while beating it on Stage-2 Word BPB (`0.6641` vs `0.6658`) with `0` dead latches and tight native `T = 96` calibration (`nat96 = 2.0130` at `50%`, exact at `25%` and `12.5%`).
-- **Phase 2 GPU Slope Gate (Pending)**: `python3 v30_scaling_suite.py --mode gate_v31 --data-dir ./v28_data --out-dir ./v28_results` tests `DB-STE 50%` & `25%` (`--density-shifts 1,2`) on `16 MB 2L-Joint (H=768, Hs2=480)` across `50m → 250m` (`1g` skipped) against `v30` (`1.7731 → 1.7583`, `Δ = -0.0148`). Go criterion: beat `v30` at `50m` (`< 1.7731`) OR drop `>= -0.035` BPB from `50m → 250m`.
+
+### `v31` Phase 2 FineWeb-Edu GPU Slope Gate (`50m → 250m`, `16 MB`, [`logs/v31_gate_fineweb_gpu.log`](logs/v31_gate_fineweb_gpu.log)) — **NO-GO**
+
+| Config (`2L-Joint H=768 Hs2=480`, `15.36 MB`) | `50m` Val-100K / 500K | `250m` Val-100K / 500K | `Δ100K` / `Δ500K` | `Cls` `50m → 250m` | `Wrd` `50m → 250m` | Dens. / Dead | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`v30` `int4 [-7,+7]` (ctrl)** | **`1.7731 / 1.8023`** | **`1.7583 / 1.7883`** | `-0.0148 / -0.0140` | `1.2599 → 1.2565` (`-0.0034`) | `0.5132 → 0.5018` (`-0.0114`) | `int4` / — | `CTRL` |
+| `v31` `DB-STE 50.0%` (`s=1`) | `1.8266 / 1.8531` | `1.8067 / 1.8397` | `-0.0199 / -0.0134` | `1.2923 → 1.2899` (`-0.0024`) | `0.5343 → 0.5168` (`-0.0175`) | `50.7%` / `0` | **`NO-GO`** |
+| `v31` `DB-STE 25.0%` (`s=2`) | `1.8651 / 1.8940` | `1.8569 / 1.8890` | `-0.0082 / -0.0050` | `1.3151 → 1.3145` (`-0.0006`) | `0.5500 → 0.5425` (`-0.0075`) | `28.6%` / `0` | **`NO-GO`** |
+
+- **Decisive Falsification**: Homeostasis held exact target densities (`49.3%–50.7%` and `28.0%–28.6%`) with `0 / 1536` dead latches at `266k tok/s` (`0` overhead vs. `v30`), yet sparser latches moved **monotonically worse** on both baseline BPB and `50m → 250m` `Δ500K` (`-0.0140 → -0.0134 → -0.0050`). Crucially, **Stage-1 `Cls` BPB is effectively frozen across `5×` more data (`-0.0006` to `-0.0034` BPB)** at every density — ruling out dense activation interference and isolating **Stage-1 credit depth / representation learning** as the bottleneck (`v32`).
+
+## `v32` Pure-Integer Direct Feedback Alignment (DFA) & Credit-Depth Falsification ([`logs/v32_dfa_wt2_cpu.log`](logs/v32_dfa_wt2_cpu.log)) — **NO-GO**
+
+To test whether spatial credit depth explains `v30`'s frozen Stage-1 `Cls` BPB, `v32` adds pure-integer Direct Feedback Alignment (fixed random ternary/`int8` training-only `B_cls[L, H, 256]`, `0` inference bytes, `0` FP, `0` weight transport) across 4 modes (`1 = DFA-Replace`, `2 = DFA-Top` final-layer readout only, `3 = DFA-Add` hybrid `W_out^T e + B_cls e`, `4 = DFA-All`) in both C99 (`FP_COUNT = 0`) and CUDA (reusing byte-split `__dp4a` `sh_err_c_lo/hi`, **`5/5` `max_abs_diff = 0`** in the local fiber CUDA emulator via `make test-v32`, pending real-GPU confirmation).
+
+We ran a zero-overfitting `5×` scaling check on **WikiText-2 pure Stage-1 `Cls` (`H=256, Hs2=0, 16H DeltaMem`, `0.4M (2e) → 2.0M (1e)`)**, matching the `50m → 250m` ratio, alongside a scratch-only **exact 1-step spatial integer backprop oracle** (`W_up^T @ du[l+1]`, `0` BPTT) and an `L1-Adam` weight-decay/step-size probe:
+
+| Model (`WT2`, `H=256, Hs2=0, oc=4` unless noted) | `0.4M (2e)` `TrCls / VaCls` | `2.0M (1e)` `TrCls / VaCls` | `Δ VaCls` (`5×`) | `W_out` RMS (`2.0M`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `v30 4L-Casc` (greedy `lm=1, oc=5`) | `1.4035 / 1.4037` | — | — | — |
+| `v30 4L-Joint` (default `oc=5`) | `1.3527 / 1.3701` | — | — | — |
+| `v30 1L-Joint` (`oc=4`) | `1.3426 / 1.3641` | `1.3291 / 1.3142` | `-0.0499` | `14.5` |
+| `v30 2L-Joint` (`oc=4`) | **`1.3131 / 1.3496`** | `1.3011 / 1.2914` | `-0.0582` | `8.9` |
+| **`v30 4L-Joint` (`oc=4`, control)** | `1.3329 / 1.3680` | `1.3017 /` **`1.2881`** | **`-0.0799`** | `9.5` |
+| `v32 4L DFA-Replace` (`int8 s=8, oc=5`; `tern s=3`) | `1.3662 / 1.3823` (`1.3831`) | — | — | — |
+| `v32 4L DFA-Add` (fixed `tern s=4, oc=4`) | `1.3159 / 1.3546` | `1.3118 / 1.3034` | `-0.0512` | `10.1` |
+| `v32 4L DFA-Add` (annealed `s=4→5→6→off, oc=4`) | — *(see fixed)* | `1.3014 / 1.2933` | `-0.0613`* | `9.8` |
+| `ORACLE 4L-Joint Spatial-BP` (`W_up^T`, `0` BPTT, scratch) | `1.3169 / 1.3518` | `1.3010 / 1.2925` | `-0.0593` | `7.2` |
+| `v30 2L-Joint` (`wd=0, step=2×, bc=16`, probe) | — | **`1.2997`** `/ 1.3001` | — | `16.9` (`max=127`) |
+| `v30 2L-Joint` (`wd=10, step=1×, bc=8`, probe) | — | `1.3026 / 1.2971` | — | `11.9` (`max=113`) |
+
+- **Decisive Six-Way Falsification (`TrCls = 1.301` Floor)**:
+  - **Early training (`0.4M`)**: `v32 4L DFA-Add` (`rsh=4`) beat `v30 4L-Joint` by **`-0.0134` `VaCls`** (`1.3546` vs `1.3680`, capturing `83%` of exact spatial backprop's `-0.0162` gain and beating it on `TrCls` `1.3159` vs `1.3169`) by breaking layer symmetry while `W_out_cls` is small.
+  - **At `5×` scale (`2.0M`)**: Un-annealed `DFA-Add` fell behind (`1.3034` vs `1.2881`) because fixed `B_cls >> 4` stayed stronger than learned `W_out_cls >> 8`. Annealing `rsh = 4 → 5 → 6 → off` recovered `-0.0101` (`1.2933`), matching exact spatial backprop (`1.2925`). **Crucially, even exact `W_up^T @ du[l+1]` spatial backprop (`TrCls = 1.3010`) and removing `L1-Adam` weight decay + doubling `step_q6` (`TrCls = 1.2997`, `max = 127`) collided with `v30 2L/4L` (`1.3011 / 1.3017`) to three decimal places.** (Classic `DFA-Top` with no early-exit readouts also lagged on `200k` at `2.2886` vs `2.1428`, though with a residual skip `2.3062` still beat un-normalized `ORACLE 4L-Top Spatial-BP` `2.5686`.)
+  - **Verdict**: **Spatial credit depth, dense activation interference (`v31`), and `L1-Adam` weight decay/step truncation are all ruled out** as the `1.301` floor (so we skip a full `v32` GPU sweep). Also note `v30 4L-Joint` **already** beats `2L-Joint` at `2.0M` (`1.2881` vs `1.2914`) once `out_cls_rsh` is kept at `4` instead of bumped to `5`. Remaining candidates for `v33`: **per-channel gating / multiplicative conjunctions (SwiGLU/bilinear latches)** and **learned-key memory / content-addressed attention** (plus temporal credit beyond 1-step `z`-traces).
 
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 

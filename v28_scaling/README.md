@@ -69,6 +69,9 @@ python3 v28_scaling_law_suite.py --mode report --out-dir ./v28_results
 # 1) 7-way bit-exact CPU<->GPU parity (48 tensors + T_thr + stats_out + eval + generator)
 make test-v31
 
+# (Optional) 5-way bit-exact CPU<->GPU parity for v32 pure-integer DFA modes 1..4
+make test-v32
+
 # 2) Fast 16 MB 2L-Joint (H=768, Hs2=480) 50m -> 250m slope gate (DB-STE 50% & 25%, ~13 min, skips 1g)
 python3 v30_scaling_suite.py \
     --mode gate_v31 \

@@ -263,7 +263,11 @@ void train_v30_deep_epoch_c(
     int32_t         t_min,           /* min threshold clamp (e.g. 2) */
     int32_t         t_max,           /* max threshold clamp (e.g. 240) */
     int16_t        *T_thr,           /* [L * H] or NULL when ternary_mode == 0 */
-    uint64_t       *stats_out        /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
+    uint64_t       *stats_out,       /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
+    /* v32 Pure-Integer Direct Feedback Alignment (DFA) / Top-Down Error Broadcast */
+    int32_t         dfa_mode,        /* 0=off, 1=DFA-Replace, 2=DFA-Top, 3=DFA-Add, 4=DFA-All */
+    int32_t         dfa_rsh,         /* right shift on (B_cls @ err_c), e.g. 3 for ternary {-1,0,+1} */
+    const int8_t   *B_cls            /* [L * H * V_cls] fixed random ternary/int8 feedback or NULL */
 ) {
     if (n_layers < 1) n_layers = 1;
     if (n_layers > V30_MAX_L) n_layers = V30_MAX_L;
@@ -276,6 +280,9 @@ void train_v30_deep_epoch_c(
     if (t_max < t_min) t_max = t_min;
     const int32_t use_tern = (ternary_mode == 1 && T_thr != NULL) ? 1 : ((ternary_mode == 2) ? 2 : 0);
     const int32_t s_trace_mul = (use_tern > 0) ? 127 : 18;
+    if (dfa_rsh < 0) dfa_rsh = 0;
+    if (dfa_rsh > 16) dfa_rsh = 16;
+    const int32_t use_dfa = (dfa_mode >= 1 && dfa_mode <= 4 && B_cls != NULL) ? dfa_mode : 0;
 
     const int32_t Hz = H / V30_ZONES;
     const int32_t n_banks = H / V30_HG;
@@ -667,7 +674,7 @@ void train_v30_deep_epoch_c(
                         }
 
                         /* 5. Add Layer l Residual Readout into Cumulative Stage-1 & Stage-2 Logits */
-                        {
+                        if (use_dfa != 2 || l == end_layer) {
                             const int8_t *Woc_l = Wocls8 + (size_t)l * (size_t)H * (size_t)V_cls;
                             int32_t l_sc[256];
                             memset(l_sc, 0, (size_t)V_cls * sizeof(int32_t));
@@ -681,7 +688,7 @@ void train_v30_deep_epoch_c(
                                 ws->sc_c[c] += (out_cls_rsh > 0) ? v28_shr_trunc(l_sc[c], out_cls_rsh) : l_sc[c];
                             }
                         }
-                        if (do_s2 && H_s2 > 0) {
+                        if ((use_dfa != 2 || l == end_layer) && do_s2 && H_s2 > 0) {
                             const int8_t *Wow_l = Wowrd8 + (size_t)l * (size_t)H_s2 * (size_t)V_wrd;
                             int32_t l_sw[128];
                             memset(l_sw, 0, (size_t)Mc * sizeof(int32_t));
@@ -776,21 +783,38 @@ void train_v30_deep_epoch_c(
                         int32_t u_lo = (local_mode == 2) ? 0 : l;
                         int32_t u_hi = l;
                         for (int32_t ul = u_lo; ul <= u_hi; ul++) {
-                            /* 7a. Update Layer ul readout heads + compute 1-hop latch credit d_lat */
+                            /* 7a. Update Layer ul readout heads + compute 1-hop / DFA latch credit d_lat */
+                            const int32_t do_head_ul = (use_dfa != 2) || (ul == end_layer);
+                            const int32_t is_hid     = (ul < end_layer);
+                            const int32_t want_woc   = (use_dfa == 0) || (use_dfa == 3) || ((use_dfa == 1 || use_dfa == 2) && !is_hid);
+                            const int32_t want_dfa   = (use_dfa == 4) || ((use_dfa >= 1 && use_dfa <= 3) && is_hid);
                             const int8_t *Woc_ul = Wocls8 + (size_t)ul * (size_t)H * (size_t)V_cls;
+                            const int8_t *B_ul   = want_dfa ? (B_cls + (size_t)ul * (size_t)H * (size_t)V_cls) : NULL;
                             int32_t *Aoc_ul = A_ocls + (size_t)ul * (size_t)H * (size_t)V_cls;
                             for (int32_t j = 0; j < H; j++) {
-                                int32_t sj = (int32_t)ws->s[ul][j];
-                                const int8_t *wo = Woc_ul + (size_t)j * (size_t)V_cls;
-                                int32_t d_sum = 0;
-                                for (int32_t c = 0; c < V_cls; c++) d_sum += ws->err_c[c] * (int32_t)wo[c];
-                                ws->d_lat[j] = v28_shr_trunc(d_sum, 8);
-                                if (sj != 0) {
-                                    int32_t *ao = Aoc_ul + (size_t)j * (size_t)V_cls;
-                                    for (int32_t c = 0; c < V_cls; c++) ao[c] += sj * ws->err_c[c];
+                                int32_t dj = 0;
+                                if (want_woc) {
+                                    const int8_t *wo = Woc_ul + (size_t)j * (size_t)V_cls;
+                                    int32_t d_sum = 0;
+                                    for (int32_t c = 0; c < V_cls; c++) d_sum += ws->err_c[c] * (int32_t)wo[c];
+                                    dj += v28_shr_trunc(d_sum, 8);
+                                }
+                                if (want_dfa) {
+                                    const int8_t *bo = B_ul + (size_t)j * (size_t)V_cls;
+                                    int32_t b_sum = 0;
+                                    for (int32_t c = 0; c < V_cls; c++) b_sum += ws->err_c[c] * (int32_t)bo[c];
+                                    dj += (dfa_rsh > 0) ? v28_shr_trunc(b_sum, dfa_rsh) : b_sum;
+                                }
+                                ws->d_lat[j] = dj;
+                                if (do_head_ul) {
+                                    int32_t sj = (int32_t)ws->s[ul][j];
+                                    if (sj != 0) {
+                                        int32_t *ao = Aoc_ul + (size_t)j * (size_t)V_cls;
+                                        for (int32_t c = 0; c < V_cls; c++) ao[c] += sj * ws->err_c[c];
+                                    }
                                 }
                             }
-                            if (do_s2 && H_s2 > 0) {
+                            if (do_head_ul && do_s2 && H_s2 > 0) {
                                 const int8_t *Wow_ul = Wowrd8 + (size_t)ul * (size_t)H_s2 * (size_t)V_wrd;
                                 int32_t *Aow_ul = A_owrd + (size_t)ul * (size_t)H_s2 * (size_t)V_wrd;
                                 for (int32_t k = 0; k < H_s2; k++) {
@@ -1055,20 +1079,22 @@ void train_v30_deep_epoch_c(
                                t_Abu[0] + off_gr, Mb_u + off_gr, Vb_u + off_gr, step_w, 64, 16384);
             v30_l1adam_i32_arr(V30_ZONES, b_g + off_bg, bg_e + off_bg, 6,
                                t_Abg[0] + off_bg, Mb_g + off_bg, Vb_g + off_bg, step_g, 64, 8192);
-            v30_l1adam_i16_arr((int64_t)H * (int64_t)V_cls, W_out_cls + off_oc, Wocls8 + off_oc,
-                               t_Aocls[0] + off_oc, M_out_cls + off_oc, V_out_cls + off_oc, step_cls, 64, wd_shift, 8128);
-            if (H_s2 > 0) {
-                size_t base_ow = (size_t)l * (size_t)H_s2 * (size_t)V_wrd;
-                for (int32_t c = 0; c < V_cls; c++) {
-                    if (!t_cvis[0][c]) continue;
-                    uint16_t coff = cls_off[c];
-                    int32_t Mc = (int32_t)(cls_off[c + 1] - coff);
-                    if (Mc <= 1) continue;
-                    for (int32_t k = 0; k < H_s2; k++) {
-                        size_t row = base_ow + (size_t)k * (size_t)V_wrd + coff;
-                        v30_l1adam_i16_arr(Mc, W_out_wrd + row, Wowrd8 + row,
-                                           t_Aowrd[0] + row, M_out_wrd + row, V_out_wrd + row,
-                                           step_wrd, 64, wd_shift_wrd, 8128);
+            if (use_dfa != 2 || l == end_layer) {
+                v30_l1adam_i16_arr((int64_t)H * (int64_t)V_cls, W_out_cls + off_oc, Wocls8 + off_oc,
+                                   t_Aocls[0] + off_oc, M_out_cls + off_oc, V_out_cls + off_oc, step_cls, 64, wd_shift, 8128);
+                if (H_s2 > 0) {
+                    size_t base_ow = (size_t)l * (size_t)H_s2 * (size_t)V_wrd;
+                    for (int32_t c = 0; c < V_cls; c++) {
+                        if (!t_cvis[0][c]) continue;
+                        uint16_t coff = cls_off[c];
+                        int32_t Mc = (int32_t)(cls_off[c + 1] - coff);
+                        if (Mc <= 1) continue;
+                        for (int32_t k = 0; k < H_s2; k++) {
+                            size_t row = base_ow + (size_t)k * (size_t)V_wrd + coff;
+                            v30_l1adam_i16_arr(Mc, W_out_wrd + row, Wowrd8 + row,
+                                               t_Aowrd[0] + row, M_out_wrd + row, V_out_wrd + row,
+                                               step_wrd, 64, wd_shift_wrd, 8128);
+                        }
                     }
                 }
             }

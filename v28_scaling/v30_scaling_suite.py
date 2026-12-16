@@ -111,6 +111,8 @@ def ensure_v30_cuda_so(arch: str = "native") -> ctypes.CDLL:
         *([vp] * 48),
         # v31 ternary-latch controls + T_thr + stats_out
         c_i32, c_i32, c_i32, c_i32, vp, vp,
+        # v32 DFA controls + fixed random B_cls [L, H, 256]
+        c_i32, c_i32, vp,
     ]
     lib.v30_cuda_train_deep_epoch.restype = c_i32
 
@@ -180,6 +182,7 @@ def train_v30_epoch_gpu(
         *w_ptrs, *m_ptrs, *v_ptrs,
         mod.ternary_mode, mod.density_shift, mod.t_min, mod.t_max,
         _cptr(mod.T_thr), _cptr(stats_arr),
+        mod.dfa_mode, mod.dfa_rsh, _cptr(mod.B_cls),
     )
     if rc != 0:
         raise RuntimeError(f"v30_cuda_train_deep_epoch failed with rc={rc}")
@@ -700,7 +703,14 @@ def train_and_eval_v30_run(
         t_min=cfg.get("t_min", 2),
         t_max=cfg.get("t_max", 248),
         shift_adj=cfg.get("shift_adj", None),
+        dfa_mode=cfg.get("dfa_mode", 0),
+        dfa_rsh=cfg.get("dfa_rsh", None),
+        dfa_kind=cfg.get("dfa_kind", "ternary"),
     )
+    if cfg.get("out_cls_rsh") is not None:
+        mod.out_cls_rsh = int(cfg["out_cls_rsh"])
+    base_dfa_mode, base_dfa_rsh = mod.dfa_mode, mod.dfa_rsh
+    dfa_anneal = bool(cfg.get("dfa_anneal", False))
     anchor_bytes = anchor.actual_bytes if anchor is not None else 0
     actual_mb = mod.footprint_bytes(include_fixed_tables=True, extra_anchor_bytes=anchor_bytes) / (1024.0 * 1024.0)
     local_mode = int(cfg["local_mode"])
@@ -811,6 +821,15 @@ def train_and_eval_v30_run(
                     bc, bw, wo = anchor.extract_base(sh_ids)
                 prog = float(pass_idx) / max(1, total_passes)
                 s_cls, s_wrd, s_w, s_g, s_tok, s_mem = _steps_for_progress(prog)
+                if dfa_anneal and base_dfa_mode > 0:
+                    if prog < 0.25:
+                        mod.dfa_mode, mod.dfa_rsh = base_dfa_mode, base_dfa_rsh
+                    elif prog < 0.50:
+                        mod.dfa_mode, mod.dfa_rsh = base_dfa_mode, base_dfa_rsh + 1
+                    elif prog < 0.75:
+                        mod.dfa_mode, mod.dfa_rsh = base_dfa_mode, base_dfa_rsh + 2
+                    else:
+                        mod.dfa_mode, mod.dfa_rsh = 0, base_dfa_rsh + 2
                 last_stats = train_v30_epoch_gpu(
                     lib_cu, mod, ch_off, cord, sh_ids, env["cls_tok"], env["loc_tok"],
                     env["cls_off"], wo, bc, bw, env["feat_table"], env["exp_lut"],
@@ -2083,9 +2102,84 @@ def run_gate_v31(
     print("  Go criterion: beat v30 on 50m Val-100K (< %.4f) OR cut >= -0.035 BPB from 50m -> 250m." % ctrl_50_100, flush=True)
 
 
+
+# =============================================================================
+# 9. MODE: verify_v32 (BIT-EXACT CPU<->GPU PARITY FOR v32 PURE-INTEGER DFA)
+# =============================================================================
+
+def run_verify_v32(arch: str = "native") -> None:
+    print("=" * 84)
+    print("[v32] MODE: verify_v32 (Bit-Exact CPU<->GPU Parity for Pure-Integer DFA Modes 1..4)")
+    print("=" * 84)
+    lib_cpu = load_v30_kernel()
+    lib_cu = ensure_v30_cuda_so(arch=arch)
+
+    rng = np.random.default_rng(3232)
+    V = 512
+    tok_to_cls = np.zeros(V, dtype=np.uint8)
+    tok_to_loc = np.zeros(V, dtype=np.uint8)
+    cls_sizes = np.array([1 if c < 24 else 2 for c in range(256)], dtype=np.uint16)
+    cls_sizes[255] = V - int(cls_sizes[:255].sum())
+    cls_off = np.zeros(257, dtype=np.uint16)
+    cls_off[1:] = np.cumsum(cls_sizes)
+    cls_members = np.arange(V, dtype=np.uint16)
+    for c in range(256):
+        for m, tok in enumerate(range(int(cls_off[c]), int(cls_off[c + 1]))):
+            tok_to_cls[tok] = c
+            tok_to_loc[tok] = m
+    feat_table = np.ascontiguousarray(rng.integers(0, 512, size=(V, 10), dtype=np.uint16))
+    mem_codes = build_v30_delta_mem_codes(V, tok_to_cls, cls_members, seed=3233)
+    exp_lut = np.ascontiguousarray(EXP_LUT_NP, dtype=np.int32)
+    N_tok = 2048
+    ids = np.ascontiguousarray(rng.integers(0, V, size=N_tok, dtype=np.uint16))
+    chunk_off = np.arange(0, N_tok + 1, 128, dtype=np.int32)
+    chunk_order = np.ascontiguousarray(rng.permutation(len(chunk_off) - 1), dtype=np.int32)
+    w_off = np.zeros(N_tok + 1, dtype=np.uint64)
+    w_off[1:] = np.cumsum(cls_sizes[tok_to_cls[ids]].astype(np.uint64))
+
+    cases = [
+        ("[1/5] v32 DFA-Replace (mode=1 tern s=3 L=4 H=256)", 4, 256, 64, 1, 3, "ternary", 0),
+        ("[2/5] v32 DFA-Top     (mode=2 int8 s=8 L=4 H=256)", 4, 256, 64, 2, 8, "int8",    0),
+        ("[3/5] v32 DFA-Add     (mode=3 tern s=4 L=3 H=256)", 3, 256, 64, 3, 4, "ternary", 0),
+        ("[4/5] v32 DFA-All     (mode=4 tern s=3 L=3 H=256)", 3, 256, 64, 4, 3, "ternary", 0),
+        ("[5/5] v32 DFA-Add+v31 (mode=3 tm=1 s=2 L=2 H=256)", 2, 256, 64, 3, 4, "ternary", 1),
+    ]
+    for tag, L, H, Hs2, dm, dr, dk, tm in cases:
+        mc = V30DeepCompositionalModule(lib_cpu, 512, 10, 256, V, L, H, Hs2, 1, 16, 2, seed=3250 + dm,
+                                        ternary_mode=tm, density_shift=2, dfa_mode=dm, dfa_rsh=dr, dfa_kind=dk)
+        mg = V30DeepCompositionalModule(lib_cpu, 512, 10, 256, V, L, H, Hs2, 1, 16, 2, seed=3250 + dm,
+                                        ternary_mode=tm, density_shift=2, dfa_mode=dm, dfa_rsh=dr, dfa_kind=dk)
+        t0 = time.perf_counter()
+        st_c = mc.train_epoch_cpu(chunk_off, chunk_order, ids, tok_to_cls, tok_to_loc, cls_off, None, None, None,
+                                  feat_table, exp_lut, mem_codes=mem_codes, local_mode=2, batch_chunks=8,
+                                  step_cls=20, step_wrd=20, step_w=16, step_g=12, step_tok=20, step_mem=16)
+        tc = (time.perf_counter() - t0) * 1000.0
+        t1 = time.perf_counter()
+        st_g = train_v30_epoch_gpu(lib_cu, mg, chunk_off, chunk_order, ids, tok_to_cls, tok_to_loc, cls_off, None, None, None,
+                                   feat_table, exp_lut, mem_codes=mem_codes, local_mode=2, batch_chunks=8,
+                                   step_cls=20, step_wrd=20, step_w=16, step_g=12, step_tok=20, step_mem=16)
+        tg = (time.perf_counter() - t1) * 1000.0
+        diffs = []
+        for k in mc._weight_names:
+            for grp, ac, ag in [(k, getattr(mc, k), getattr(mg, k)), (f"M.{k}", mc.M[k], mg.M[k]), (f"V.{k}", mc.V[k], mg.V[k])]:
+                d = int(np.max(np.abs(ac.astype(np.int64) - ag.astype(np.int64))))
+                if d > 0:
+                    diffs.append((d, grp))
+        td = int(np.max(np.abs(mc.T_thr.astype(np.int64) - mg.T_thr.astype(np.int64))))
+        if td > 0: diffs.append((td, "T_thr"))
+        sd = max(abs(int(st_c[k]) - int(st_g[k])) for k in ("total_fires", "latch_steps", "dead_latches", "sum_T"))
+        if sd > 0: diffs.append((sd, "stats_out"))
+        if dm == 2:
+            assert np.all(mg.W_out_cls[:-1] == 0) and np.all(mg.W_out_wrd[:-1] == 0), "DFA-Top intermediate heads must remain zero"
+        max_d = max((x[0] for x in diffs), default=0)
+        print(f"  {tag}: max_diff={max_d} (48+T+st) | CPU={tc:.1f}ms GPU={tg:.1f}ms [{'PASS' if max_d == 0 else 'FAIL'}]", flush=True)
+        assert max_d == 0, f"{tag} MISMATCH: {diffs[:8]}"
+    print("  [ALL PASS] v32 pure-integer DFA CUDA trainer is 100.000% BIT-EXACT with C99 CPU!\n")
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="v30/v31 Deep Local-Loss Compositional Tsetlin GPU Scaling Suite")
-    p.add_argument("--mode", required=True, choices=["verify_v30", "verify_v31", "gate_50m", "gate_v31", "sweep_scaling", "rollout_audit", "overnight"])
+    p = argparse.ArgumentParser(description="v30/v31/v32 Deep Local-Loss Compositional Tsetlin GPU Scaling Suite")
+    p.add_argument("--mode", required=True, choices=["verify_v30", "verify_v31", "verify_v32", "gate_50m", "gate_v31", "sweep_scaling", "rollout_audit", "overnight"])
     p.add_argument("--scales", default="50m,250m,1g")
     p.add_argument("--budgets", default="16,64")
     p.add_argument("--preset", default="auto", choices=["auto", "1L", "2L", "4L"])
@@ -2117,6 +2211,8 @@ def main() -> None:
         run_verify_v30(arch=args.cuda_arch)
     elif args.mode == "verify_v31":
         run_verify_v31(arch=args.cuda_arch)
+    elif args.mode == "verify_v32":
+        run_verify_v32(arch=args.cuda_arch)
     elif args.mode == "gate_v31":
         dshifts = [int(x.strip()) for x in args.density_shifts.split(",") if x.strip()]
         run_gate_v31(
