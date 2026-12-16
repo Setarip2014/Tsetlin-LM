@@ -1,0 +1,392 @@
+# v33.3 Live Rollout Audit on WikiText-2 Held-Out Val (15 x 80 toks, prompt_len=40, 0 FP)
+# Model: {'preset': '3t_8ks_4k_512', 'train_toks': 2698410, 'mb': 5.08, 'val_bpb': 1.7897, 'val_t1': 21.45, 'n_threads': 1}
+# Note: v30 reference (87.8% greedy / 40.3% top4 4g-Loop) was measured on FineWeb-Edu Val-500KB (61.54 MB 1g).
+
+=== [Rollout Audit] WT2 3t_8ks_4k_512 (5.08MB, BPB=1.7897) | W=2048/128 H3=w2048/sc64 | 15x80 toks ===
+  [TOP4_NR4  ] ParenBal= 93.3% (1/2) | QuoteBal= 80.0% (1/4) | TopicRet(tok/cls)= 93.3%/ 80.0% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 86.7% |   88.4 us/tok
+  [GREEDY_NR4] ParenBal= 93.3% (1/2) | QuoteBal= 66.7% (0/5) | TopicRet(tok/cls)= 93.3%/ 66.7% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 60.0% |   86.8 us/tok
+  [ANCESTRAL ] ParenBal= 60.0% (0/6) | QuoteBal= 80.0% (1/4) | TopicRet(tok/cls)= 26.7%/ 93.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 80.0% |   17.7 us/tok
+  [TOP4      ] ParenBal=100.0% (0/0) | QuoteBal= 86.7% (1/3) | TopicRet(tok/cls)= 66.7%/ 60.0% | 4g-Loop= 45.7% (ZeroLoop=  0.0%) | SentEnd= 53.3% |   76.8 us/tok
+  [GREEDY    ] ParenBal=100.0% (0/0) | QuoteBal= 93.3% (0/1) | TopicRet(tok/cls)= 40.0%/ 33.3% | 4g-Loop= 86.1% (ZeroLoop=  0.0%) | SentEnd= 13.3% |   21.6 us/tok
+
+--- MODE: GREEDY (top_k=1, beam_w=16, nr=0, 21.6 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  their numbers , and is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=83.1% SentEnd=0
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   : ious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/0 4g-Loop=80.5% SentEnd=0
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , the only one of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  1960s , and published in South America , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=84.4% SentEnd=0
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the 1960s , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=84.4% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  his own career , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamar
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=88.3% SentEnd=0
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  his daughter , Christa Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayz
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=89.6% SentEnd=0
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : zen of white air and white , and therefore identified by his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=76.6% SentEnd=0
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  News , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=83.1% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=96.1% SentEnd=0
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  and South America , where they are not known as a tropical depression to establish the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=76.6% SentEnd=0
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : laimed by the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=79.2% SentEnd=1
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=96.1% SentEnd=0
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = =
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : nika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mik
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+
+--- MODE: TOP4 (top_k=4, beam_w=16, nr=0, 76.8 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  the species of the species of the species of the species of the species of the species of the species , including the species of the species of the species of the species of the species of the species of the same year , and is also known as its first @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ up , and is
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=64.9% SentEnd=0
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   :  and his mother , and the " . The Crab and his mother , and was the first of the " , but it is not been a " in the " . \n Make " and the " , " , " , " , " , " , " , " , " , and the " , and the " . The Crab " , and was the " , " , "
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=35.1% SentEnd=1
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , and that the only one of its most @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=87.0% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  Order . The song was the Order . The song , was appointed to the British Empire 's Director and the Order of its own and in the Order of its own and the Order , the Order of its own , the Order . The song , was the British Empire 's Director and was the British Empire 's Director , which , the Order of its own , the Order of its own , and was the Order
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=33.8% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the United States , it had to be in late . The first year in the United States , it was moved to the main @-@ of the United States , it was the first year of the United States , which was moved to the main @-@ of the United States , which was moved to the main @-@ of the United States , which was moved to its main @-@ of the United States , which was moved
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=49.4% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  the Latis , and is also known to the Laras , and is the Laras , and is also known to the Latchi , the Naras , and is also known to the Latas , and is the Laras , and is also known to be the Laras , and is also known to the Laras , and is the L
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=57.1% SentEnd=0
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  this , and that it was the first to be a " , which was not a second of his life and the first to be a " and his life in 1935 . The field was not a second of his life and his life and the first to be a " , which was not a second of his life . " \n = = Background and his life , and the first to be a "
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=35.1% SentEnd=1
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ut of the show 's " and the show 's " , and the show 's " and the show 's " and the show 's " and the show 's " , and the show , and the show , and the show , and the show 's " and the show 's " , and the show , and the show 's " and the show 's " . It was the show 's " , and the
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=0/0 4g-Loop=74.0% SentEnd=1
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  @-@ on its own and in the city 's operating budget of the city , and in the city 's operating budget of its city 's operating budget of the city , was the city was also listed in the city , and was also listed in the city , and was not in the city , and was not in the city was also listed in the city 's operating , which had to the city , was a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=41.6% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , it , with the main @-@ of the show and his main work in his own work . However , the main work . The first @-@ of the show , and its main work , it was not been in the main work . The first @-@ of the show , and its main work , and its main work , the show and its main work , the main @-@ of the show , it was one
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=31.2% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  , and the second half of the surrounding area . Nanning , which were not to the same time . \n The area is also served by two military facilities , Naval Air Force , and was not by the second half of the second , in which were the surrounding area of its final , which were not only to the same time . \n The episode of the second half of which was also
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=11.7% SentEnd=1
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : in @-@ up to be a song , but he was the most of its own @-@ in which were also been selected by the most of its most of the Mississippi , which was the only of his own and the most of the Mississippi , but he was the most of the Mississippi , but it was the most of his most of his most of his most of his own to his most of his most of
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=27.3% SentEnd=0
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , which was not to his us , and his work on to his us , and the first time . It was not to his own to his own , but was not to his own , but he did not have to his own , but was not to his us , and his work in the first time . The Union and his own , but he was the most of the first time . The Union
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=31.2% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n Alkan 's ] in the USSM and the former @-@ n @-@ in the USSM and the USSM and the USSM and the USOM and the USSMM and the former 's ] , and the former 's ] , and the former 's ] , and is a former 's ] , which was the only one of the USSM and the former 's
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=42.9% SentEnd=0
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : no , and was the only three @-@ five @-@ year , and was in the same , and was in the same year , and was in the same , and was the only three @-@ five @-@ year , and was in the same year , and was in the same year , and was the same year , and was the same year , and was on a year , and was in the same year
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=63.6% SentEnd=0
+
+--- MODE: ANCESTRAL (top_k=0, beam_w=16, nr=0, 17.7 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  offer there is followed returnves out to six people , which threatened how its lackights to night of food offer related signones ignces to 10 his marked inspired noisy fromvenationsaniways , suchize its bomylisoes response andhere . We awaminted flesivityches to be bor story to moruring his consures vara .  = English storm that were
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   : ar told Crermusaldina and two appearancesened firm and stapping camps or different @-@ Yidge , Kat they below writers of replacinking Creek ( Matists firm 's somewhat Girl and woodsona Don hisne decre Productionices from providing her , describing the BakerGinator " Williamatse , [ the Union and a wide approbands off ( 1000ine )
+     STATS : ParenBal=0 QuoteBal=0 TopicRet=0/1 4g-Loop=0.0% SentEnd=0
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , is a part of the 1966 , marked his on the inst of finding it 's life of the encounterairs on Hamelsutes , then , but to Blyoth for his name . Offacks played the intersection at Olivier applied including the susination , It refusedists and the evidence . Istve Surff each daysessed , and established character in nine million human joinuing simple panious voice
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  2009 Dom after bothody of service opportunitiesifulility August . Many of the Victoria ... ... in dollarsownium unacing Haifa Stbar Phenllide , and rikeberants with three years it was affected to take mem have it to stop this mind a take horse between My Provine , Fallland , Busch . The . He deit six benasta fro
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  Latin York , and Charles mindits of thegeo and Jean and Emperor Princ bringing took to Midania to changing highrieificable as 94 @,@ T passing Sab on the Sun Game predecesso and ecg doari , this , you attend errown when the mission of mimppme and Sau , and several dogen again over 41 @,@ropriests the keyrations . Whature
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  original mod flow during the Egyptences as with continuing an attempt @-@ League50s and in their areasaled back specificallyn bordupus Islandco de or according to July 1871 center of Server . He wrote nothing in southern London , ) . City and cheoon , it of Southlerple trade and nominel Starance by theong Case of the show is blood apart from the crown
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  Suming ; it was also produced exact writing Liiction of nger aturt , itselfuingdorse and increasedration Icance , but true reviews reported that Mternure ; braws perhaps the 500 Junreamarheages it occurs avoid himself fixedoid , and disc 's equions , however ( 220 million criticism for both contains Romiets channel according of the size to daily reb
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ash and crose nor and channel 18501810ages , Dakeen Millica : about England de deliver those who and a thisquantly 's primarily have stands for Mayaminethi . Several Young 's is marked a success for the abilityahelyal " Lee Secridich 's reactions , Meanwhile around seems to bestlines , releasedies and attempt until resembake and crosed
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  Australia timesose , Barker Sky PlugASA 's surveyd1stealker : appearances herger . HMS Yam some who those of historicalon . His not widely is in addition there the trid of every ro tatured Davram [ donified hand down by his potentialase from a distance- . Peter agingly and Leree @-@ Middleens . This the part would fit to mission
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  declared that the given the decision led to use of Lord Creek and coulding wose from this old cloud "aste and I don usually purposeed in its pil winds and Shs his san and haveant . He is the even network ... someone know , his fellowatively , would have been the show ruleders to shows gatherers , Sas and the wing counterable there is progress introduzzn
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   : ued and Rogers have been had been elim and British advvelop that allows them ints placeunicating the Thunderbird 's Las Award and pick .day 18 , including those wars music in recently purchased the city of obz reve and devristol fun ( almost while , as won by their other competitions her morbi of their aut to have print to the leading ra . you compar
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=0/0 4g-Loop=0.0% SentEnd=1
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : o , and preced of gainaging Winduips Mu and Nightly , McCall pupilsatively can reach pres it goesformed Man than that , starting in the website found developing generation type , perhaps by Kesso " drama whether allowing her two jun seumoot , if passes , where Busch became were strengthening hist efforts Scienceically significant and marketently red drawn , Cert slidden it " English
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=0
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  Origins. break CostarKVEKRLIKA populations aired , praised As schem and significantenced foot strength station Veronica doYQ , in Tennyson begin of examples resulted and two sub @,@rate disments Hero grad with Fiere than 10 August on February 2 cm , Australia ; 15 Marchumible grad , but distinctovG , Septemberot on Suckes is recognized
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/1 4g-Loop=0.0% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : eding Mers Kaster with Streg , and theremarkwater , which ; U2 on the former between Storm Radio , five . World Comb Hall that died and project to several motors into marriage reports and Europicallyislers becomes energy to create which liveving ) and was redteen their typ ( up 2009 until Februaryper and hot on a earlybere ade . R.mit this was
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   :  grew thisirthador eventages and pl itself 1996 =aking and commercial History Walpole Club , in 1947 = 52 fly Bh claim humansiety ' notes that , exper , Noin , and Newways cathedral , where promote count except for Burge ) and New Zealand Park bought bymark , fac issues cast in 1990 critic , in Marchives off Port and 2004 , has announced in ( one . Jats
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+
+--- MODE: GREEDY_NR4 (top_k=1, beam_w=16, nr=4, 86.8 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  the eastern Atlantic . It is a species @-@ up to the eastern Atlantic , and the eastern Atlantic and the eastern front of the eastern front , and the European lobes , and the other of the eastern and the eastern and its first @-@ up to be the eastern Atlantic 's first @-@ up , and the two @-@ up to have been in the eastern Atlantic in the eastern front and the eastern of the eastern
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   :  , and was mentioned to the " . " , and was the " . \n Hus , and was not to the " , and is not to the film 's " . " . " The " , and the " . The " , " , and it was not to be the " . In the " , " . The song was not to have been in the " . He was not
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , and the only one of the only one , and the use of the only known to the only one million ( 1 @.@ 1 @,@ 000 @,@ 000 @,@ 200 @,@ 000 @,@ 1 @,@ 000 km ) , and the latter 's only one of his first @-@ year , and the show 's only one , which was the only one and the show , and the first @-@ year and the show and the show
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=0.0% SentEnd=1
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  British Empire , and the British Empire . The song was also known to the British Empire and the British Union , and the RAAF 's reality , and the latter 's reality , but it was also known as the British Union . The song is also known as a " , and the show 's reality , which was also known in the British Union and the British show 's reality and the British 's reality , the
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the United States , and the United States and the United Kingdom , and the first time of the United States . \n = = \n The first time of his first time of its first time of a new @-@ year , and the second time of the first time , and the third time of the second time , and was the first time to the first time in the United Kingdom . It was the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  the Naru , and in the Nararu , which is also known to the Naras , and in which are also known to be the Narus , and in other media . It is also known as the Naris , and in his first , and in this time , and in a time , and on the Narin , and in an attempt to the N
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  the 186th , and the 186th 's first , and the first , and his first , and its first , and it was the first , in which was the first to the 1860 , and his own to the 1861 , and his son , and his 1861 , in which were not to the 1865 , and his wife , and his mother , and his father , and his work
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=0
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ut of the show , and the show , which was the show , including the show , with the show , while the show , it was the show 's " , and the USS ) , and the CS ) , which was also known to the show , when it was the first to the show 's first to the first to his show , and it was the only one of the show 's
+     STATS : ParenBal=0 QuoteBal=0 TopicRet=1/0 4g-Loop=0.0% SentEnd=0
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  @-@ in the city 's only in the city , and the city 's due to the city 's first , and the National Reg Force , which was the city 's main and the city , which was a part of the city , the city 's run of the city 's city , and was the city , including the city , was the city of the city of its city , and is the city , with
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , and the first @-@ of the first @-@ year , and the second @-@ year , it was the first @-@ up to the first @-@ out of the first year , and its first @-@ year . It was the first year of the first season , and the show 's " , and the song 's " , which was the first season of the first time , and the bird 's " , it was not
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  , and the surrounding area of the surrounding and the surrounding and its surrounding area of its surrounding area , and the latter 's first @-@ up to the surrounding area , which was the surrounding area and the surrounding coast of the surrounding coast , and the first @-@ up , and the last of the surrounding States , and the second @-@ up to its surrounding area and its surrounding coast , which was also known to the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : ising the Mississippi , and in 2006 , and in the Mississippi , which was the first to the Mississippi , but it was the first of the Mississippi , it was the Mississippi , in the Mississippi and in the first of his first , and in which was the Mississippi and on the Mississippi , on the Mississippi and was the first , and on the first , it was also been selected by the Mississippi , was
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , and the latter , and the show , and the song , and the " . The Union , and the Union , and New York , and the Rock of the Rock of this , and the bird , and the Sun , and the author of the Rock , and the first of the Rock and the Sun and the Sun 's main and the Sun of the Sun , which was the first of this ,
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n = = \n The first of the former @-@ American lie , and the first of the first of his first , and the second of the first , and was the first of its first , and is the first of these year , and the two @-@ year , and is a first of the two @-@ American li , and the three @-@ year , which is the first , which is a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : n , and the Cran , and the Die Rodg , and the Sie Rodg and the Cry , and the Mayan , and his first @-@ year , and the first @-@ year . It is also known to the Cry 's first @-@ year @-@ year , which is also known as the Cry and the Cayan , which is the first @-@ in the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+
+--- MODE: TOP4_NR4 (top_k=4, beam_w=16, nr=4, 88.4 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  the species of the species and the species and is not in a single , but it is the species of a group @-@ ped in the species of its first half of the species are the species and its species are the first half of its first , and the species of this is a first half of this species and the first half @-@ set , and is not on the first half years . This
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   :  and his mother , and the " . The Crab of a " . \n Hemon , and the show , and his mother was not , and his show , and the song , and the mother of the mother of his show , the song is " The Cran " The Cri and his mother of " .  \n Mart of his show 's first @-@ of his show
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=0/0 4g-Loop=0.0% SentEnd=1
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  ( BAC ) , with which was on 27 August , and that the latter was not in the show , which was on 29 August and that the company 's not , and that there was on 29 March , when the latter was an important to the show that there was not to have to be the company of the latter and on the show , and the show , but was the only of the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  Order . The song was the Order . \n The song was appointed to the British Empire 's Director , while the British , which was also by the Order of his first , the Order of New York , the Order was appointed by his wife , which was appointed by the Order and its first , the first time of the British , including the British Empire , which was made to the Order , and its
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the United States , it had to be in late . The first year in the United , it was not to the new 's last @-@ year , it was moved to be the same , which was moved on the same year , it had not been on the same , it was announced that the same time , and it had not to his new 's last year , it is not be the same year in
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  the Latis , and is also known to the Laras , and is the Lararo , and is an in the same , which are not the same and is an attempt in the same time in the same year , and is now known to the same year and is now been in the same and manga in a same year and manga . It is now been known to
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  this , and that it was the first to be a " , which was not a second of his life and the first to the first of his life . \n Alkan 's death , the first was the only one of the first to become of the first of a second , which was named after the second of the first season of the second of his second , which is not a second , was not
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ut of the show 's " and the show 's main @-@ based in his first @-@ based , the show 's first single , and it was the show 's third single in the show 's second single in the first single , which was the show in the first @-@ year , and it has a massive FEI , and it is a massive FI . It was the show , including the show ,
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  @-@ on its own and in the city 's due to the National Eth , and the National Eg , the National Est of his first @-@ in @-@ year , and the show was the first @-@ on its peak , and it in the show was now by a number , but was not been in the city was the show was able to the National Lito , and was not by a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , it , with the main @-@ of the show and his main work in his own work . However , the main work . The first @-@ of the main work and his work . \n The first @-@ based @-@ based on November and its own work and his own work in his work and his main film , with the show and its own @-@ year , it , and it is a three @-@ based
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  , and the second half of the surrounding century . He , and the third of its own and three of the second half , which he had not been in which are the surrounding century and three of his own to the surrounding century , which was not to be the same . He , however , and the same . The song , and the latter was not to his own to be the surrounding century ; and
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : in @-@ up to be a song , but he was the most of its own @-@ in which were also been selected to be a single @-@ year and on the most of the Mississippi , and the Mississippi and the Mississippi , it has a very @-@ year , it has no longer than $ 1 @.@ 2 million in a single , but he 's only in the Mississippi , which was the first to be a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , which was not to his us , and his work on to his user and his work . The Union . It was not to the show , which was the show 's " , and his user of the show , and his wife , who was not known to his us and was not to be a show 's work and the show 's work was not to its show 's " I 've to
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n Alkan 's ] in the USSM and the former @-@ n @-@ in the USI and the USS ) , and the USI , which he had to the USI . He is not only to be a single @-@ nito , and the C @-@ nitia , and the S @-@ @-@ @-@ @-@ nitics , and the M @-@ @-@ @-@ American @-@ @-@ n
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : no , and was the only three @-@ five @-@ year , and was in the same , and was by this is located in its final , and the only three of the same . It is in the same . \n = = \n In the film of the same year , and the same year . It has been an in the same year and is not been in his same year . 
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+
+=== [Rollout Audit] WT2 3t_8ks_4k_512 (strict W=256 eval on same ckpt) | W=256/256 H3=w2048/sc64 | 15x80 toks ===
+  [TOP4_NR4  ] ParenBal= 93.3% (1/2) | QuoteBal= 80.0% (1/4) | TopicRet(tok/cls)= 93.3%/ 80.0% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 86.7% |   87.4 us/tok
+  [TOP4      ] ParenBal=100.0% (0/0) | QuoteBal= 86.7% (1/3) | TopicRet(tok/cls)= 66.7%/ 60.0% | 4g-Loop= 45.7% (ZeroLoop=  0.0%) | SentEnd= 53.3% |   78.0 us/tok
+  [GREEDY    ] ParenBal=100.0% (0/0) | QuoteBal= 93.3% (0/1) | TopicRet(tok/cls)= 40.0%/ 33.3% | 4g-Loop= 86.1% (ZeroLoop=  0.0%) | SentEnd= 13.3% |   17.5 us/tok
+
+--- MODE: GREEDY (top_k=1, beam_w=16, nr=0, 17.5 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  their numbers , and is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as the European lobster , is now known as
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=83.1% SentEnd=0
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   : ious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own career , and is mentioned in " The Crabious theme of his own
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/0 4g-Loop=80.5% SentEnd=0
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , the only one of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of its most of
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  1960s , and published in South America , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the same time , while the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=84.4% SentEnd=0
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the 1960s , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On September 2008 , and started in New Zealand . On
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=84.4% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  his own career , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamaru , Shikamar
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=88.3% SentEnd=0
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  his daughter , Christa Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayza Kayz
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=89.6% SentEnd=0
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : zen of white air and white , and therefore identified by his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority of his son , while the majority
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=76.6% SentEnd=0
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  News , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on the National Chavan , and is now been listed on
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=83.1% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North England , North
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=96.1% SentEnd=0
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  and South America , where they are not known as a tropical depression to establish the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area of the area
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=76.6% SentEnd=0
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : laimed by the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected as the future location of the Mississippi Arts . These was also selected
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=79.2% SentEnd=1
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North Carolina , North
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=96.1% SentEnd=0
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = = = Rartsnes = =
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : nika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mika 'ows , Mik
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=90.9% SentEnd=0
+
+--- MODE: TOP4 (top_k=4, beam_w=16, nr=0, 78.0 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  the species of the species of the species of the species of the species of the species of the species , including the species of the species of the species of the species of the species of the species of the same year , and is also known as its first @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ off @-@ up , and is
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=64.9% SentEnd=0
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   :  and his mother , and the " . The Crab and his mother , and was the first of the " , but it is not been a " in the " . \n Make " and the " , " , " , " , " , " , " , " , " , and the " , and the " . The Crab " , and was the " , " , "
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=35.1% SentEnd=1
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  , and that the only one of its most @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@ @-@
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=87.0% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  Order . The song was the Order . The song , was appointed to the British Empire 's Director and the Order of its own and in the Order of its own and the Order , the Order of its own , the Order . The song , was the British Empire 's Director and was the British Empire 's Director , which , the Order of its own , the Order of its own , and was the Order
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=33.8% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the United States , it had to be in late . The first year in the United States , it was moved to the main @-@ of the United States , it was the first year of the United States , which was moved to the main @-@ of the United States , which was moved to the main @-@ of the United States , which was moved to its main @-@ of the United States , which was moved
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=49.4% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  the Latis , and is also known to the Laras , and is the Laras , and is also known to the Latchi , the Naras , and is also known to the Latas , and is the Laras , and is also known to be the Laras , and is also known to the Laras , and is the L
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=57.1% SentEnd=0
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  this , and that it was the first to be a " , which was not a second of his life and the first to be a " and his life in 1935 . The field was not a second of his life and his life and the first to be a " , which was not a second of his life . " \n = = Background and his life , and the first to be a "
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=35.1% SentEnd=1
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ut of the show 's " and the show 's " , and the show 's " and the show 's " and the show 's " and the show 's " , and the show , and the show , and the show , and the show 's " and the show 's " , and the show , and the show 's " and the show 's " . It was the show 's " , and the
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=0/0 4g-Loop=74.0% SentEnd=1
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  @-@ on its own and in the city 's operating budget of the city , and in the city 's operating budget of its city 's operating budget of the city , was the city was also listed in the city , and was also listed in the city , and was not in the city , and was not in the city was also listed in the city 's operating , which had to the city , was a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=41.6% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , it , with the main @-@ of the show and his main work in his own work . However , the main work . The first @-@ of the show , and its main work , it was not been in the main work . The first @-@ of the show , and its main work , and its main work , the show and its main work , the main @-@ of the show , it was one
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=31.2% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  , and the second half of the surrounding area . Nanning , which were not to the same time . \n The area is also served by two military facilities , Naval Air Force , and was not by the second half of the second , in which were the surrounding area of its final , which were not only to the same time . \n The episode of the second half of which was also
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=11.7% SentEnd=1
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : in @-@ up to be a song , but he was the most of its own @-@ in which were also been selected by the most of its most of the Mississippi , which was the only of his own and the most of the Mississippi , but he was the most of the Mississippi , but it was the most of his most of his most of his most of his own to his most of his most of
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=27.3% SentEnd=0
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , which was not to his us , and his work on to his us , and the first time . It was not to his own to his own , but was not to his own , but he did not have to his own , but was not to his us , and his work in the first time . The Union and his own , but he was the most of the first time . The Union
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=31.2% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n Alkan 's ] in the USSM and the former @-@ n @-@ in the USSM and the USSM and the USSM and the USOM and the USSMM and the former 's ] , and the former 's ] , and the former 's ] , and is a former 's ] , which was the only one of the USSM and the former 's
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=42.9% SentEnd=0
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : no , and was the only three @-@ five @-@ year , and was in the same , and was in the same year , and was in the same , and was the only three @-@ five @-@ year , and was in the same year , and was in the same year , and was the same year , and was the same year , and was on a year , and was in the same year
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=0/0 4g-Loop=63.6% SentEnd=0
+
+--- MODE: TOP4_NR4 (top_k=4, beam_w=16, nr=4, 87.4 us/tok, pure-int 0-FP) ---
+[01] PROMPT:  Homarus gammarus , known as the European lobster or common lobster , is a species of clawed lobster from the eastern Atlantic Ocean , Mediterranean Sea and parts of
+     GEN   :  the species of the species and the species and is not in a single , but it is the species of a group @-@ ped in the species of its first half of the species are the species and its species are the first half of its first , and the species of this is a first half of this species and the first half @-@ set , and is not on the first half years . This
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[02] PROMPT:  = = Human consumption = = \n Homarus gammarus is traditionally " highly esteemed " as a foodstuff and was mentioned in " The Crab
+     GEN   :  and his mother , and the " . The Crab of a " . \n Hemon , and the show , and his mother was not , and his show , and the song , and the mother of the mother of his show , the song is " The Cran " The Cri and his mother of " .  \n Mart of his show 's first @-@ of his show
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=0/0 4g-Loop=0.0% SentEnd=1
+[03] PROMPT:  2 Squadron , before transferring to No. 1 Squadron on 29 August . Both units operated Ansons . \n = = World War II = = \n Following the outbreak of World War II
+     GEN   :  ( BAC ) , with which was on 27 August , and that the latter was not in the show , which was on 29 August and that the company 's not , and that there was on 29 March , when the latter was an important to the show that there was not to have to be the company of the latter and on the show , and the show , but was the only of the
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[04] PROMPT:  The latter assignment put him in charge of the RAAF 's Directorate of Intelligence . Headlam was appointed a Commander of the Order of the British Empire ( CBE ) in the
+     GEN   :  Order . The song was the Order . \n The song was appointed to the British Empire 's Director , while the British , which was also by the Order of his first , the Order of New York , the Order was appointed by his wife , which was appointed by the Order and its first , the first time of the British , including the British Empire , which was made to the Order , and its
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[05] PROMPT:  The highway was moved to a new alignment west of Ferry in late 1947 or early 1948 . Instead of heading northwesterly to Hart , it was continued west to end in
+     GEN   :  the United States , it had to be in late . The first year in the United , it was not to the new 's last @-@ year , it was moved to be the same , which was moved on the same year , it had not been on the same , it was announced that the same time , and it had not to his new 's last year , it is not be the same year in
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[06] PROMPT:  \n = = = Appearances in other media = = = \n Besides the Naruto anime and manga , Shikamaru is featured in seven of
+     GEN   :  the Latis , and is also known to the Laras , and is the Lararo , and is an in the same , which are not the same and is an attempt in the same time in the same year , and is now known to the same year and is now been in the same and manga in a same year and manga . It is now been known to
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[07] PROMPT:  Key Field is named after brothers Fred and Al Key , who set a world endurance flight record in 1935 . The field is now home to the 186th Air Refueling Wing of
+     GEN   :  this , and that it was the first to be a " , which was not a second of his life and the first to the first of his life . \n Alkan 's death , the first was the only one of the first to become of the first of a second , which was named after the second of the first season of the second of his second , which is not a second , was not
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[08] PROMPT:  Following a massive FBI investigation , their murdered bodies were found two months later , buried in an earthen dam . \n Seven Klansmen , including a dep
+     GEN   : ut of the show 's " and the show 's main @-@ based in his first @-@ based , the show 's first single , and it was the show 's third single in the show 's second single in the first single , which was the show in the first @-@ year , and it has a massive FEI , and it is a massive FI . It was the show , including the show ,
+     STATS : ParenBal=1 QuoteBal=0 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[09] PROMPT:  The city council is the legislative arm of the government , setting policy and annually adopting the city 's operating budget . \n City Hall , which has been listed on the National Register of Historic
+     GEN   :  @-@ on its own and in the city 's due to the National Eth , and the National Eg , the National Est of his first @-@ in @-@ year , and the show was the first @-@ on its peak , and it in the show was now by a number , but was not been in the city was the show was able to the National Lito , and was not by a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=0
+[10] PROMPT:  \n = = = Religion = = = \n The population of Meridian and its surrounds is fairly observant , with 65 @.@ 2 % of Lauderdale
+     GEN   :  , it , with the main @-@ of the show and his main work in his own work . However , the main work . The first @-@ of the main work and his work . \n The first @-@ based @-@ based on November and its own work and his own work in his work and his main film , with the show and its own @-@ year , it , and it is a three @-@ based
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[11] PROMPT:  \n The area is also served by two military facilities , Naval Air Station Meridian and Key Field , which supply over 4 @,@ 000 jobs to residents of the surrounding area . NAS
+     GEN   :  , and the second half of the surrounding century . He , and the third of its own and three of the second half , which he had not been in which are the surrounding century and three of his own to the surrounding century , which was not to be the same . He , however , and the same . The song , and the latter was not to his own to be the surrounding century ; and
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[12] PROMPT:  \n Meridian has also been selected as the future location of the Mississippi Arts and Entertainment Center ( MAEC ) . The Mississippi Legislature approved the idea in 2001 and in 2006 prom
+     GEN   : in @-@ up to be a song , but he was the most of its own @-@ in which were also been selected to be a single @-@ year and on the most of the Mississippi , and the Mississippi and the Mississippi , it has a very @-@ year , it has no longer than $ 1 @.@ 2 million in a single , but he 's only in the Mississippi , which was the first to be a
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[13] PROMPT: C. ; Charlotte , North Carolina ; Atlanta , Georgia ; Birmingham , Alabama ; and New Orleans , Louisiana . The Union Station Multi @-@ Modal Transportation Center
+     GEN   :  , which was not to his us , and his work on to his user and his work . The Union . It was not to the show , which was the show 's " , and his user of the show , and his wife , who was not known to his us and was not to be a show 's work and the show 's work was not to its show 's " I 've to
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/0 4g-Loop=0.0% SentEnd=1
+[14] PROMPT:  The former white library was renovated and converted into the Meridian Museum of Art in 1970 , and the former African @-@ American library was demolished on May 28 , 2008 . 
+     GEN   : \n Alkan 's ] in the USSM and the former @-@ n @-@ in the USI and the USS ) , and the USI , which he had to the USI . He is not only to be a single @-@ nito , and the C @-@ nitia , and the S @-@ @-@ @-@ @-@ nitics , and the M @-@ @-@ @-@ American @-@ @-@ n
+     STATS : ParenBal=0 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+[15] PROMPT:  The Jimmie Rodgers Museum is located in Meridian , and the Jimmie Rodgers Festival has been an annual Meridian event since 1953 . \n David Ruff
+     GEN   : no , and was the only three @-@ five @-@ year , and was in the same , and was by this is located in its final , and the only three of the same . It is in the same . \n = = \n In the film of the same year , and the same year . It has been an in the same year and is not been in his same year . 
+     STATS : ParenBal=1 QuoteBal=1 TopicRet=1/1 4g-Loop=0.0% SentEnd=1
+

@@ -1,0 +1,67 @@
+# v33.3 OpenMP Verification, Convergence Diagnostics & 16 MB Preset Benchmarks
+# Kernel: tsetlin_v33_3_kernel.c (C99 + OpenMP, 0 FP instructions, 0 float/double keywords)
+
+## 1. Bit-Exact T=1 Parity, T=2/4 Determinism & 400k Merge-Mode Sweep
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.61s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+=== [v33.3] OpenMP Verification & Merge-Mode Sweep (max_threads=2) ===
+  v33.2 ref 3t_8ks_4k_512 (100k)             | 5.05MB | Tr=1.7245 BPB=2.0048 (nat64=2.0048, d07=1.4237+d8p=0.5811) | T1=19.72% | 19.9us(3.3+9.7+6.3+0.7) | f=1350/670/115 | 10.3s
+    [GATES d<12/d>=12] H0u=65/50 H0b=71/67 H1=15/14 H2=17/13 H3=13/59
+  [1/3] T=1 vs v33.2 bit-exact parity: logit_max_abs_diff=0, pred_diffs=0 [PASS]
+        generate_batch(top_k=1) == bench_greedy on 4 causal prefixes: [102, 2258, 0, 102] [PASS]
+  [2/3] T=2 determinism (2 repeated runs): logit_max_abs_diff=0 [PASS]
+  [2/3] T=4 determinism (2 repeated runs): logit_max_abs_diff=0 [PASS]
+
+  [3/3] Merge-Mode & Thread-Count Sweep on WT2 400,000 (2t_4k_512, 2e, W1024/128, ta_warm=100k):
+    T= 1 mm=fedavg chunk=16384   | BPB=1.9275 (nat64=1.9275, d=+0.0000) | T1=20.25% | 15.5us | 27.9s
+    T= 2 mm=fedavg chunk=16384   | BPB=1.9397 (nat64=1.9397, d=+0.0122) | T1=20.40% | 15.0us | 17.4s
+    T= 2 mm=adapt  chunk=16384   | BPB=1.9334 (nat64=1.9334, d=+0.0058) | T1=20.39% | 14.5us | 13.8s
+    T= 4 mm=fedavg chunk=16384   | BPB=1.9552 (nat64=1.9552, d=+0.0277) | T1=20.32% | 14.7us | 13.9s
+    T= 4 mm=rsqrt  chunk=16384   | BPB=1.9428 (nat64=1.9428, d=+0.0153) | T1=20.33% | 14.9us | 13.8s
+    T= 4 mm=adapt  chunk=16384   | BPB=1.9436 (nat64=1.9436, d=+0.0161) | T1=20.32% | 14.6us | 14.0s
+    T= 8 mm=fedavg chunk=16384   | BPB=1.9682 (nat64=1.9682, d=+0.0407) | T1=20.27% | 15.8us | 14.3s
+    T= 8 mm=adapt  chunk=16384   | BPB=1.9526 (nat64=1.9526, d=+0.0251) | T1=20.29% | 14.6us | 14.3s
+    T=16 mm=fedavg chunk= 8192   | BPB=1.9784 (nat64=1.9784, d=+0.0509) | T1=20.26% | 15.1us | 14.7s
+    T=16 mm=adapt  chunk= 8192   | BPB=1.9585 (nat64=1.9585, d=+0.0309) | T1=20.24% | 15.4us | 14.9s
+    T=16 mm=rsqrt  chunk= 8192   | BPB=3.2158 (nat64=6.3553, d=+1.2883) | T1= 9.89% | 16.8us | 14.7s
+    T=16 mm=rawsum chunk= 8192   | BPB=15.4413 (nat64=46.6340, d=+13.5138) | T1= 1.91% | 15.5us | 14.0s
+
+## 2. 400k TA-Warmup vs step_w Multiplier Diagnostic
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.39s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+=== [Diag 1] 400k: Early TA freeze vs FedAvg vs step_w scaling ===
+  T=1  full TA ep0 (ref)                 | BPB=1.9275 (nat64=1.9275) | T1=20.25% | 28.3s
+  T=8  adapt chunk=8192  sw=1x           | BPB=1.9509 (nat64=1.9509) | T1=20.37% | 14.3s
+  T=8  adapt chunk=8192  sw=2x           | BPB=1.9474 (nat64=1.9474) | T1=20.16% | 14.8s
+  T=8  adapt chunk=8192  sw=2x warm=400k | BPB=1.9353 (nat64=1.9353) | T1=20.19% | 23.2s
+  T=16 adapt chunk=8192  sw=2x           | BPB=1.9550 (nat64=1.9550) | T1=19.94% | 14.9s
+  T=16 adapt chunk=8192  sw=3x           | BPB=1.9932 (nat64=1.9932) | T1=19.21% | 14.4s
+  T=16 adapt chunk=4096  sw=2x           | BPB=1.9492 (nat64=1.9492) | T1=20.19% | 14.7s
+  T=16 fedavg chunk=8192 sw=2x           | BPB=1.9734 (nat64=1.9734) | T1=19.91% | 14.6s
+  T=16 fedavg chunk=8192 sw=4x           | BPB=2.0081 (nat64=2.0081) | T1=18.16% | 14.5s
+
+## 3. 2.0M OpenMP T=8/16 Fidelity Check
+[WT2 prep] train=2,000,000 toks (8085/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=3.22s | Unigram BPB=2.6270 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.499,0.538] flips=15
+=== [v33.3] 2.0M OpenMP Fidelity Check (2t_4k_512, 2e, W1024/128, H3 w2048/sc64, warm=400k) ===
+  Ref T=1 (v33.2/v33.3 bit-exact): BPB=1.8072 (d07=1.3068+d8p=0.5004) | T1=19.97% | 13.9us | 134.4s
+  T= 8 adapt chunk=16384 sw=2.0x warm=400k | BPB=1.8129 (nat64=1.8129, d=+0.0057, d07=1.3130+d8p=0.4999) | T1=19.88% | 14.5us |  66.3s
+  T=16 adapt chunk=16384 sw=2.0x warm=400k | BPB=1.8222 (nat64=1.8222, d=+0.0150, d07=1.3188+d8p=0.5034) | T1=19.68% | 15.3us |  66.0s
+  T=16 adapt chunk= 8192 sw=2.0x warm=400k | BPB=1.8182 (nat64=1.8182, d=+0.0110, d07=1.3176+d8p=0.5006) | T1=19.70% | 14.7us |  67.4s
+
+## 4. 16 MB Preset Benchmark (400k, T=1, concurrent 2-core run)
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.73s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+=== [v33.3] 16 MB Preset Footprint & Single-Core Decode Check (WT2 400,000, T=1, mm=2) ===
+  2t_4k_512          |  4.98MB | W2048 BPB=1.9147 (d07=1.3782+d8p=0.5365) | 17.8us(6.9+5.1+4.8+0.7) | W256=1.9811 (13.4us) | f=669/116 | 32.5s
+  2t_4k_1920s        | 15.64MB | W2048 BPB=1.9170 (d07=1.3784+d8p=0.5386) | 18.8us(6.9+4.6+5.4+0.7) | W256=1.9839 (16.0us) | f=688/324 | 33.0s
+  2t_4k_1920s_wr4    | 15.64MB | W2048 BPB=1.9275 (d07=1.3784+d8p=0.5491) | 17.6us(6.9+4.7+5.3+0.7) | W256=1.9950 (13.5us) | f=688/324 | 32.6s
+  2t_4k_1920         | 15.65MB | W2048 BPB=1.9121 (d07=1.3790+d8p=0.5331) | 20.2us(6.9+6.6+5.4+0.7) | W256=1.9782 (15.8us) | f=687/383 | 38.1s
+  3t_6ks_3k_1920s    | 15.45MB | W2048 BPB=1.9165 (d07=1.3779+d8p=0.5386) | 23.0us(8.6+8.4+7.0+0.9) | W256=1.9828 (17.3us) | f=1021/506/310 | 38.8s
+  3t_8ks_4k_1792s    | 14.75MB | W2048 BPB=1.9161 (d07=1.3754+d8p=0.5407) | 23.8us(6.9+9.1+6.8+0.7) | W256=1.9834 (18.9us) | f=1359/676/299 | 47.9s
+  3t_8ks_4k_1792     | 14.75MB | W2048 BPB=1.9095 (d07=1.3748+d8p=0.5347) | 28.4us(7.6+12.4+7.5+0.8) | W256=1.9764 (21.3us) | f=1368/684/363 | 52.5s
+
+## 5. 16 MB Preset Benchmark (400k, T=1, uncontested single-core + W256 no-H3)
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.48s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+=== [v33.3] Uncontested Single-Core 16 MB Preset Check (WT2 400k, 2e, T=1) ===
+  2t_4k_1920       | 15.65MB | W2048=1.9121 (d07=1.3790+d8p=0.5331) | 19.7us(6.9+6.7+5.3+0.7) | W256=1.9782 (14.8us) | W256_noH3=2.0226 (14.3us) | 35.6s
+  3t_6ks_3k_1920   | 15.46MB | W2048=1.9117 (d07=1.3783+d8p=0.5334) | 23.0us(6.9+8.9+5.7+0.7) | W256=1.9781 (18.2us) | W256_noH3=2.0228 (17.2us) | 40.4s
+  3t_6ks_3k_1920s  | 15.45MB | W2048=1.9165 (d07=1.3779+d8p=0.5386) | 20.5us(6.9+7.0+5.6+0.7) | W256=1.9828 (15.9us) | W256_noH3=2.0282 (15.1us) | 36.5s
+  3t_8ks_4k_1920s  | 15.72MB | W2048=1.9131 (d07=1.3750+d8p=0.5381) | 23.5us(6.9+9.1+6.9+0.7) | W256=1.9796 (18.8us) | W256_noH3=2.0245 (19.0us) | 44.8s
+  3t_8ks_4k_1792   | 14.75MB | W2048=1.9095 (d07=1.3748+d8p=0.5347) | 26.3us(6.9+11.0+7.1+0.8) | W256=1.9764 (21.6us) | W256_noH3=2.0213 (23.3us) | 50.1s

@@ -7,7 +7,7 @@ CUDA_ARCH ?= native
 CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
-.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 clean
+.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 clean
 
 all: cpu
 
@@ -63,5 +63,21 @@ test-v31: cpu cuda-v30
 test-v32: cpu cuda-v30
 	$(PYTHON) v30_scaling_suite.py --mode verify_v32 --cuda-arch $(CUDA_ARCH)
 
+libv33_3_omp.so: ../tsetlin_v33_3_kernel.c
+	$(CC) $(CFLAGS) -o $@ ../tsetlin_v33_3_kernel.c
+
+audit-fp-v33_3: libv33_3_omp.so
+	@echo "[v33.3] Auditing libv33_3_omp.so for floating-point instructions..."
+	@FP_CNT=$$(objdump -d libv33_3_omp.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]{2}[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt)[ps][sd]|f(add|sub|mul|div|ld|st|com|chs|abs))/) c++ } END { print c+0 }'); \
+	echo "  FP instruction count = $$FP_CNT"; \
+	test "$$FP_CNT" -eq 0
+
+v33_3: libv33_3_omp.so audit-fp-v33_3
+
+test-v33_3: v33_3
+	$(PYTHON) -m py_compile ../tsetlin_lm_v33_3.py v33_3_fineweb_gate.py
+	$(PYTHON) ../tsetlin_lm_v33_3.py --help > /dev/null
+	$(PYTHON) v33_3_fineweb_gate.py --help > /dev/null
+
 clean:
-	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so
+	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so libv33_3_omp.so
