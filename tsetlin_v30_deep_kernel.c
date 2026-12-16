@@ -148,8 +148,37 @@ typedef struct {
     int32_t  err_w[128];
 } v30_ws_t;
 
+static inline int32_t v31_kwta_bank64(
+    const int32_t *mn_bank, int32_t k_wta, int8_t *s_bank_out, int32_t *out_idx
+) {
+    /* Exact per-bank k-WTA on 64 latches by |mn| with deterministic lowest-index tie-break. */
+    uint8_t used[V30_HG];
+    memset(used, 0, V30_HG);
+    memset(s_bank_out, 0, V30_HG);
+    int32_t kth_abs = 0;
+    for (int32_t r = 0; r < k_wta; r++) {
+        int32_t best_p = -1;
+        int32_t best_a = 0;
+        for (int32_t p = 0; p < V30_HG; p++) {
+            if (used[p]) continue;
+            int32_t v = mn_bank[p];
+            int32_t a = (v >= 0) ? v : -v;
+            if (a > best_a) {
+                best_a = a;
+                best_p = p;
+            }
+        }
+        if (best_p < 0) break;
+        used[best_p] = 1u;
+        s_bank_out[best_p] = (mn_bank[best_p] > 0) ? (int8_t)1 : (int8_t)-1;
+        kth_abs = best_a;
+        if (out_idx != NULL) out_idx[r] = best_p;
+    }
+    return kth_abs;
+}
+
 /* -------------------------------------------------------------------------
- * 1. v30 TRAINING EPOCH (PURE INTEGER, ZERO FLOATS, ZERO BPTT, BIT-EXACT!)
+ * 1. v30/v31 TRAINING EPOCH (PURE INTEGER, ZERO FLOATS, ZERO BPTT, BIT-EXACT!)
  * ------------------------------------------------------------------------- */
 void train_v30_deep_epoch_c(
     int32_t         n_chunks,
@@ -173,11 +202,11 @@ void train_v30_deep_epoch_c(
     int32_t         V_cls,           /* 256 */
     int32_t         V_wrd,           /* 8192 */
     int32_t         n_layers,        /* 1..6 */
-    int32_t         H,               /* 256..2048, multiple of 256 */
+    int32_t         H,               /* 256..4096, multiple of 256 */
     int32_t         H_s2,            /* 0..H, multiple of 4 */
     int32_t         use_tok_emb,     /* 0 or 1 */
     int32_t         n_mem_heads,     /* 0, 4, 8, or 16 */
-    int32_t         delta_overwrite, /* 1 = exact Delta-Rule, 0 = Hebbian control */
+    int32_t         delta_overwrite, /* 0 = Hebbian, 1 = Hard-Delta, 2 = Hybrid Soft-Delta */
     int32_t         local_mode,      /* 0 = greedy_freeze, 1 = simul_cascade, 2 = simul_joint */
     int32_t         active_layer,    /* used when local_mode == 0 (0..n_layers-1) */
     /* Shifts & Hyperparameters */
@@ -227,13 +256,26 @@ void train_v30_deep_epoch_c(
     int32_t *V_u_in,  int32_t *V_g_in,  int32_t *V_tok_u,   int32_t *V_tok_gb,
     int32_t *V_up,    int32_t *V_g_up,  int32_t *V_u_rec,   int32_t *V_g_rec,
     int32_t *Vb_u,    int32_t *Vb_g,    int32_t *V_out_cls, int32_t *V_out_wrd,
-    int32_t *Vb_cls,  int32_t *Vb_wrd,  int32_t *V_mem_cls, int32_t *V_mem_wrd
+    int32_t *Vb_cls,  int32_t *Vb_wrd,  int32_t *V_mem_cls, int32_t *V_mem_wrd,
+    /* v31 Ternary-Latch ({-1, 0, +1}) Controls & Homeostasis */
+    int32_t         ternary_mode,    /* 0=v30 int4, 1=deadband+homeostasis, 2=per-bank k-WTA (CPU) */
+    int32_t         density_shift,   /* target = M >> density_shift (2->25%, 3->12.5%) */
+    int32_t         t_min,           /* min threshold clamp (e.g. 2) */
+    int32_t         t_max,           /* max threshold clamp (e.g. 240) */
+    int16_t        *T_thr,           /* [L * H] or NULL when ternary_mode == 0 */
+    uint64_t       *stats_out        /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
 ) {
     if (n_layers < 1) n_layers = 1;
     if (n_layers > V30_MAX_L) n_layers = V30_MAX_L;
     if (n_mem_heads < 0) n_mem_heads = 0;
     if (n_mem_heads > V30_MAX_MEM_H) n_mem_heads = V30_MAX_MEM_H;
     if (batch_chunks < 1) batch_chunks = 16;
+    if (density_shift < 1) density_shift = 1;
+    if (density_shift > 5) density_shift = 5;
+    if (t_min < 1) t_min = 1;
+    if (t_max < t_min) t_max = t_min;
+    const int32_t use_tern = (ternary_mode == 1 && T_thr != NULL) ? 1 : ((ternary_mode == 2) ? 2 : 0);
+    const int32_t s_trace_mul = (use_tern > 0) ? 127 : 18;
 
     const int32_t Hz = H / V30_ZONES;
     const int32_t n_banks = H / V30_HG;
@@ -308,9 +350,11 @@ void train_v30_deep_epoch_c(
     int32_t *t_Auin[V30_MAX_T],  *t_Agin[V30_MAX_T],  *t_Atoku[V30_MAX_T], *t_Atokgb[V30_MAX_T];
     int32_t *t_Aup[V30_MAX_T],   *t_Agup[V30_MAX_T],  *t_Aurec[V30_MAX_T], *t_Agrec[V30_MAX_T];
     int32_t *t_Abu[V30_MAX_T],   *t_Abg[V30_MAX_T],   *t_Aocls[V30_MAX_T], *t_Aowrd[V30_MAX_T];
-    int32_t *t_Abc[V30_MAX_T],   *t_Abw[V30_MAX_T];
+    int32_t *t_Abc[V30_MAX_T],   *t_Abw[V30_MAX_T], *t_fire[V30_MAX_T];
     int32_t  t_Amemc[V30_MAX_T][V30_MAX_MEM_H], t_Amemw[V30_MAX_T][V30_MAX_MEM_H];
     uint8_t *t_cvis[V30_MAX_T],  *t_tvis[V30_MAX_T];
+    uint64_t *ep_fire = (uint64_t *)calloc(sz_bu, sizeof(uint64_t));
+    uint64_t total_toks_seen = 0ULL;
     v30_ws_t *t_ws[V30_MAX_T];
 
     for (int th = 0; th < V30_MAX_T; th++) {
@@ -328,6 +372,7 @@ void train_v30_deep_epoch_c(
         t_Aowrd[th]  = (int32_t *)calloc(sz_owrd,  sizeof(int32_t));
         t_Abc[th]    = (int32_t *)calloc((size_t)V_cls, sizeof(int32_t));
         t_Abw[th]    = (int32_t *)calloc((size_t)V_wrd, sizeof(int32_t));
+        t_fire[th]   = (int32_t *)calloc(sz_bu,    sizeof(int32_t));
         memset(t_Amemc[th], 0, sizeof(t_Amemc[th]));
         memset(t_Amemw[th], 0, sizeof(t_Amemw[th]));
         t_cvis[th]   = (uint8_t *)calloc((size_t)V_cls, 1);
@@ -350,6 +395,7 @@ void train_v30_deep_epoch_c(
             int32_t *Ab_u    = t_Abu[th],    *Ab_g    = t_Abg[th];
             int32_t *A_ocls  = t_Aocls[th],  *A_owrd  = t_Aowrd[th];
             int32_t *Ab_c    = t_Abc[th],    *Ab_w    = t_Abw[th];
+            int32_t *fire_cnt = t_fire[th];
             int32_t *A_memc  = t_Amemc[th],  *A_memw  = t_Amemw[th];
             uint8_t *cvis    = t_cvis[th],   *tvis    = t_tvis[th];
             int32_t  act_in[32];
@@ -495,13 +541,51 @@ void train_v30_deep_epoch_c(
                                 int32_t ur = bu_l[j] + ru + iu;
                                 int32_t u  = v28_int_tanh_q8(ur);
                                 int32_t mp = ws->m[l][j];
-                                int32_t ud_raw = 256 - ((u * u) >> 8);
-                                if (ud_raw < 8) ud_raw = 8;
-                                ws->ud[l][j] = ud_raw;
-                                ws->gd[l][j] = v28_clamp_i32(v28_shr_trunc((mp - u) * ad, 7), -256, 256);
                                 int32_t mn = v28_shr4_round(al * mp + (16 - al) * u);
                                 ws->m[l][j] = mn;
-                                ws->s[l][j] = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                                int32_t ud_raw = 256 - ((u * u) >> 8);
+                                if (ud_raw < 8) ud_raw = 8;
+                                int32_t gd_raw = v28_clamp_i32(v28_shr_trunc((mp - u) * ad, 7), -256, 256);
+                                if (use_tern == 0) {
+                                    ws->ud[l][j] = ud_raw;
+                                    ws->gd[l][j] = gd_raw;
+                                    int8_t sj = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                                    ws->s[l][j] = sj;
+                                    if (sj != 0) fire_cnt[(size_t)l * (size_t)H + (size_t)j]++;
+                                } else if (use_tern == 1) {
+                                    int32_t ti = (int32_t)T_thr[(size_t)l * (size_t)H + (size_t)j];
+                                    int8_t sj = (mn > ti) ? (int8_t)1 : ((mn < -ti) ? (int8_t)-1 : (int8_t)0);
+                                    /* Straight-through Int-eProp: T_thr can reach ~100..230 on saturated tanh [-256,256],
+                                     * so gating out |mn| < T/2 would block the entire linear tanh region (ud_raw=256). */
+                                    ws->ud[l][j] = ud_raw;
+                                    ws->gd[l][j] = gd_raw;
+                                    ws->s[l][j] = sj;
+                                    if (sj != 0) fire_cnt[(size_t)l * (size_t)H + (size_t)j]++;
+                                } else {
+                                    /* Store raw derivatives; k-WTA loop below applies bank threshold & gating */
+                                    ws->ud[l][j] = ud_raw;
+                                    ws->gd[l][j] = gd_raw;
+                                }
+                            }
+                        }
+                        if (use_tern == 2) {
+                            int32_t k_wta = V30_HG >> density_shift;
+                            if (k_wta < 1) k_wta = 1;
+                            for (int32_t g = 0; g < n_banks; g++) {
+                                int32_t base = g * V30_HG;
+                                int32_t ti = v31_kwta_bank64(ws->m[l] + base, k_wta, ws->s[l] + base, NULL);
+                                int32_t lo_t = ti >> 1;
+                                int32_t hi_t = ti << 1;
+                                for (int32_t p = 0; p < V30_HG; p++) {
+                                    int32_t j = base + p;
+                                    int32_t mv = ws->m[l][j];
+                                    int32_t am = (mv >= 0) ? mv : -mv;
+                                    if (!(am >= lo_t && am <= hi_t)) {
+                                        ws->ud[l][j] = 0;
+                                        ws->gd[l][j] = 0;
+                                    }
+                                    if (ws->s[l][j] != 0) fire_cnt[(size_t)l * (size_t)H + (size_t)j]++;
+                                }
                             }
                         }
 
@@ -521,7 +605,7 @@ void train_v30_deep_epoch_c(
                                     int32_t omp = 16 - al;
                                     int32_t p0 = ts * Hz, p1 = p0 + Hz;
                                     for (int32_t p = p0; p < p1; p++) {
-                                        int32_t zv = v28_shr4_round((int32_t)ws->z_rec[l][p] * al + omp * ((int32_t)ws->s_prev[l][p] * 18));
+                                        int32_t zv = v28_shr4_round((int32_t)ws->z_rec[l][p] * al + omp * ((int32_t)ws->s_prev[l][p] * s_trace_mul));
                                         ws->z_rec[l][p] = (int8_t)v28_clamp_i32(zv, -127, 127);
                                     }
                                 }
@@ -575,7 +659,7 @@ void train_v30_deep_epoch_c(
                                     int32_t omp = 16 - al;
                                     int8_t *zp = ws->z_up[l][ts];
                                     for (int32_t i = 0; i < H; i++) {
-                                        int32_t zv = v28_shr4_round((int32_t)zp[i] * al + omp * ((int32_t)sp_lo[i] * 18));
+                                        int32_t zv = v28_shr4_round((int32_t)zp[i] * al + omp * ((int32_t)sp_lo[i] * s_trace_mul));
                                         zp[i] = (int8_t)v28_clamp_i32(zv, -127, 127);
                                     }
                                 }
@@ -995,12 +1079,63 @@ void train_v30_deep_epoch_c(
             v30_l1adam_i16_arr(n_mem_heads, W_mem_wrd, Wmw8, t_Amemw[0], M_mem_wrd, V_mem_wrd, step_mem, 64, 0, 8128);
         }
 
+        /* v31 Minibatch Fire-Count Reduction & Pure-Integer Homeostasis */
+        {
+            int32_t mb_toks = 0;
+            for (int32_t bi = 0; bi < nb; bi++) {
+                int32_t cid = chunk_order[b0 + bi];
+                int32_t cl = chunk_off[cid + 1] - chunk_off[cid];
+                if (cl >= 2) mb_toks += (cl - 1);
+            }
+            total_toks_seen += (uint64_t)mb_toks;
+            int32_t target = mb_toks >> density_shift;
+            for (int32_t l = 0; l <= end_layer; l++) {
+                size_t loff = (size_t)l * (size_t)H;
+                for (int32_t j = 0; j < H; j++) {
+                    int32_t fc = t_fire[0][loff + j];
+                    t_fire[0][loff + j] = 0;
+                    if (n_th > 1) {
+                        fc += t_fire[1][loff + j];
+                        t_fire[1][loff + j] = 0;
+                    }
+                    ep_fire[loff + j] += (uint64_t)(uint32_t)fc;
+                    if (use_tern == 1 && l >= rl_lo && l <= rl_hi) {
+                        int32_t nt = (int32_t)T_thr[loff + j];
+                        if (fc > target) {
+                            nt = (nt + 1 > t_max) ? t_max : (nt + 1);
+                            T_thr[loff + j] = (int16_t)nt;
+                        } else if (fc < target) {
+                            nt = (nt - 1 < t_min) ? t_min : (nt - 1);
+                            T_thr[loff + j] = (int16_t)nt;
+                        }
+                    }
+                }
+            }
+        }
+
         for (int th = 0; th < V30_MAX_T; th++) {
             memset(t_cvis[th], 0, (size_t)V_cls);
             memset(t_tvis[th], 0, (size_t)V_wrd);
         }
     }
 
+    if (stats_out != NULL) {
+        uint64_t tot_f = 0ULL, dead = 0ULL, sum_t = 0ULL;
+        size_t n_act_lat = (size_t)(end_layer + 1) * (size_t)H;
+        for (size_t i = 0; i < n_act_lat; i++) {
+            tot_f += ep_fire[i];
+            if (ep_fire[i] == 0ULL) dead++;
+        }
+        if (T_thr != NULL) {
+            for (size_t i = 0; i < sz_bu; i++) sum_t += (uint64_t)(int64_t)T_thr[i];
+        }
+        stats_out[0] = tot_f;
+        stats_out[1] = total_toks_seen * (uint64_t)n_act_lat;
+        stats_out[2] = dead;
+        stats_out[3] = sum_t;
+    }
+
+    free(ep_fire);
     free(Wuin8); free(Wgin8); free(Wtoku8); free(Wtokg8);
     free(Wup8); free(Wgup8); free(Wurec8); free(Wgrec8);
     free(Wocls8); free(Wowrd8);
@@ -1009,7 +1144,7 @@ void train_v30_deep_epoch_c(
         free(t_Auin[th]); free(t_Agin[th]); free(t_Atoku[th]); free(t_Atokgb[th]);
         free(t_Aup[th]);  free(t_Agup[th]); free(t_Aurec[th]); free(t_Agrec[th]);
         free(t_Abu[th]);  free(t_Abg[th]);  free(t_Aocls[th]); free(t_Aowrd[th]);
-        free(t_Abc[th]);  free(t_Abw[th]);
+        free(t_Abc[th]);  free(t_Abw[th]);  free(t_fire[th]);
         free(t_cvis[th]); free(t_tvis[th]); free(t_ws[th]);
     }
 }
@@ -1061,13 +1196,19 @@ void eval_v30_int8_stream_c(
     /* Outputs (residual logits to add to optional base_cls/base_wrd) */
     int32_t        *out_cls,         /* [N * V_cls] */
     int32_t        *out_wrd,         /* [wrd_off[N]] or NULL */
-    uint64_t       *out_ns
+    uint64_t       *out_ns,
+    int32_t         ternary_mode,    /* 0=v30 int4, 1=deadband T_thr, 2=per-bank k-WTA */
+    int32_t         density_shift,   /* k_wta = 64 >> density_shift when ternary_mode == 2 */
+    const int16_t  *T_thr            /* [n_layers * H] or NULL when ternary_mode != 1 */
 ) {
     struct timespec ts0, ts1;
     clock_gettime(CLOCK_MONOTONIC, &ts0);
 
     if (eval_layers < 1) eval_layers = 1;
     if (eval_layers > n_layers) eval_layers = n_layers;
+    if (density_shift < 1) density_shift = 1;
+    if (density_shift > 5) density_shift = 5;
+    const int32_t use_tern = (ternary_mode == 1 && T_thr != NULL) ? 1 : ((ternary_mode == 2) ? 2 : 0);
     const int32_t Hz = H / V30_ZONES;
     const int32_t n_banks = H / V30_HG;
     const int32_t s2_off = H - H_s2;
@@ -1205,7 +1346,20 @@ void eval_v30_int8_stream_c(
                     int32_t u  = v28_int_tanh_q8(ur);
                     int32_t mn = v28_shr4_round(al * ws->m[l][j] + (16 - al) * u);
                     ws->m[l][j] = mn;
-                    ws->s[l][j] = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                    if (use_tern == 0) {
+                        ws->s[l][j] = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                    } else if (use_tern == 1) {
+                        int32_t ti = (int32_t)T_thr[(size_t)l * (size_t)H + (size_t)j];
+                        ws->s[l][j] = (mn > ti) ? (int8_t)1 : ((mn < -ti) ? (int8_t)-1 : (int8_t)0);
+                    }
+                }
+            }
+            if (use_tern == 2) {
+                int32_t k_wta = V30_HG >> density_shift;
+                if (k_wta < 1) k_wta = 1;
+                for (int32_t g = 0; g < n_banks; g++) {
+                    int32_t base = g * V30_HG;
+                    v31_kwta_bank64(ws->m[l] + base, k_wta, ws->s[l] + base, NULL);
                 }
             }
 

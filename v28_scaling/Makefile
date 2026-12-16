@@ -7,7 +7,7 @@ CUDA_ARCH ?= native
 CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
-.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 clean
+.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 clean
 
 all: cpu
 
@@ -56,6 +56,9 @@ test-gpu: cpu cuda
 
 test-v30: cpu cuda-v30
 	$(PYTHON) v30_scaling_suite.py --mode verify_v30 --cuda-arch $(CUDA_ARCH)
+
+test-v31: cpu cuda-v30
+	$(PYTHON) v30_scaling_suite.py --mode verify_v31 --cuda-arch $(CUDA_ARCH)
 
 clean:
 	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so

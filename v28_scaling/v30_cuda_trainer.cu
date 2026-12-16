@@ -661,6 +661,53 @@ __global__ void v30_cuda_reduce_tokemb_bucketed_kernel(
  *    - 16-Head Bipolar-Delta Memory lives 100% in per-thread registers!
  *    - Writes compact trace/delta slabs for zero-atomic tiled GEMMs & bucketed reduces!
  * ------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------
+ * 6b. v31 Zero-Atomic Per-Latch Fire Counting & Integer Homeostasis Kernels
+ * ------------------------------------------------------------------------- */
+__global__ void v31_cuda_count_fires_kernel(
+    int32_t       H,
+    int32_t       K_used,
+    const int8_t *S_l,
+    int32_t      *fire_cnt_l,
+    uint64_t     *ep_fire_l
+) {
+    int32_t j = (int32_t)blockIdx.x * 256 + (int32_t)threadIdx.x;
+    if (j >= H) return;
+    int32_t fc = 0;
+    for (int32_t k = 0; k < K_used; k++) {
+        if (S_l[(int64_t)k * H + j] != 0) fc++;
+    }
+    if (fc != 0) {
+        fire_cnt_l[j] += fc;
+        ep_fire_l[j]  += (uint64_t)(uint32_t)fc;
+    }
+}
+
+__global__ void v31_cuda_homeostasis_kernel(
+    int32_t  H,
+    int32_t  target,
+    int32_t  t_min,
+    int32_t  t_max,
+    int32_t  update_t,
+    int32_t *fire_cnt_l,
+    int16_t *T_thr_l
+) {
+    int32_t j = (int32_t)blockIdx.x * 256 + (int32_t)threadIdx.x;
+    if (j >= H) return;
+    int32_t fc = fire_cnt_l[j];
+    fire_cnt_l[j] = 0;
+    if (update_t) {
+        int32_t nt = (int32_t)T_thr_l[j];
+        if (fc > target) {
+            nt = (nt + 1 > t_max) ? t_max : (nt + 1);
+            T_thr_l[j] = (int16_t)nt;
+        } else if (fc < target) {
+            nt = (nt - 1 < t_min) ? t_min : (nt - 1);
+            T_thr_l[j] = (int16_t)nt;
+        }
+    }
+}
+
 __global__ void v30_cuda_doc_scan_kernel(
     int32_t         sb_cnt,
     const int32_t  *sb_cids,       /* [sb_cnt] */
@@ -739,7 +786,10 @@ __global__ void v30_cuda_doc_scan_kernel(
     uint8_t        *d_tvis,       /* [V_wrd] */
     int32_t        *d_Ab_c,       /* [256] */
     int32_t        *d_A_memc,     /* [16] */
-    int32_t        *d_A_memw      /* [16] */
+    int32_t        *d_A_memw,     /* [16] */
+    /* v31 Ternary-Latch Controls */
+    int32_t         use_tern,     /* 0=v30 int4, 1=deadband T_thr */
+    const int16_t  *T_thr         /* [L, H] or NULL when use_tern == 0 */
 ) {
     int32_t bi = (int32_t)blockIdx.x;
     if (bi >= sb_cnt) return;
@@ -760,6 +810,7 @@ __global__ void v30_cuda_doc_scan_kernel(
                             tok_val_u32 != NULL && cls_val_u16 != NULL && wrd_val_u16 != NULL &&
                             end_layer == n_layers - 1);
     const int32_t train_0 = (local_mode != 0) || (active_layer == 0);
+    const int32_t s_trace_mul = (use_tern > 0) ? 127 : 18;
 
     /* Compact <= 26 KB static shared memory (guarantees >= 2 blocks/SM across sm_80..sm_120!) */
     __shared__ int32_t  sh_s_prev_i32[V30_MAX_H / 4];
@@ -987,13 +1038,26 @@ __global__ void v30_cuda_doc_scan_kernel(
                 int32_t ud_raw = 256 - ((u * u) >> 8);
                 if (ud_raw < 8) ud_raw = 8;
                 int32_t mn = v28_shr4_round(al * mp + (16 - al) * u);
-                int8_t  sj = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                int32_t gd_raw = v28_clamp_i32(v28_shr_trunc((mp - u) * ad, 7), -256, 256);
+                int8_t  sj;
+                int16_t ud_v, gd_v;
+                if (use_tern == 0) {
+                    sj   = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                    ud_v = (int16_t)ud_raw;
+                    gd_v = (int16_t)gd_raw;
+                } else {
+                    int32_t ti = (int32_t)T_thr[(size_t)l * (size_t)H + (size_t)j];
+                    sj = (mn > ti) ? (int8_t)1 : ((mn < -ti) ? (int8_t)-1 : (int8_t)0);
+                    /* Straight-through Int-eProp (bit-exact with C99 train_v30_deep_epoch_c) */
+                    ud_v = (int16_t)ud_raw;
+                    gd_v = (int16_t)gd_raw;
+                }
 
                 m_blk[(int64_t)l * H + j]  = mn;
                 s_blk[(int64_t)l * H + j]  = sj;
                 sh_s_cur[j]                = sj;
-                ud_blk[(int64_t)l * H + j] = (int16_t)ud_raw;
-                gd_blk[(int64_t)l * H + j] = (int16_t)v28_clamp_i32(v28_shr_trunc((mp - u) * ad, 7), -256, 256);
+                ud_blk[(int64_t)l * H + j] = ud_v;
+                gd_blk[(int64_t)l * H + j] = gd_v;
 
                 /* Record s[l] for zero-atomic GEMMs (A_out_cls, A_out_wrd) */
                 buf_S[((int64_t)l * K_cap + pos) * H + j] = sj;
@@ -1003,7 +1067,7 @@ __global__ void v30_cuda_doc_scan_kernel(
                     int8_t zr = 0;
                     if (rec_act) {
                         int32_t zv = v28_shr4_round((int32_t)zrec_blk[(int64_t)l * H + j] * al
-                                                    + (16 - al) * ((int32_t)sh_s_prev[j] * 18));
+                                                    + (16 - al) * ((int32_t)sh_s_prev[j] * s_trace_mul));
                         zr = (int8_t)v28_clamp_i32(zv, -127, 127);
                         zrec_blk[(int64_t)l * H + j] = zr;
                     }
@@ -1097,7 +1161,7 @@ __global__ void v30_cuda_doc_scan_kernel(
                         int8_t *zp_st  = zup_blk + up_st_off + (int64_t)ts * H;
                         int8_t *zp_buf = buf_Zup + (((int64_t)(l - 1) * V30_ZONES + ts) * K_cap + pos) * H;
                         for (int32_t i = tid; i < H; i += 256) {
-                            int32_t zv = v28_shr4_round((int32_t)zp_st[i] * al + omp * ((int32_t)sh_s_lo[i] * 18));
+                            int32_t zv = v28_shr4_round((int32_t)zp_st[i] * al + omp * ((int32_t)sh_s_lo[i] * s_trace_mul));
                             int8_t z8 = (int8_t)v28_clamp_i32(zv, -127, 127);
                             zp_st[i] = z8;
                             zp_buf[i] = z8;
@@ -1441,7 +1505,9 @@ __global__ void v30_cuda_eval_segments_kernel(
     int32_t        *st_m,     /* [n_segs, L, H] */
     int8_t         *st_s,     /* [n_segs, L, H] */
     int32_t        *out_cls,  /* [N, 256] */
-    int32_t        *out_wrd   /* [wrd_off[N]] */
+    int32_t        *out_wrd,  /* [wrd_off[N]] */
+    int32_t         use_tern, /* 0=v30 int4, 1=deadband T_thr */
+    const int16_t  *T_thr     /* [L, H] or NULL when use_tern == 0 */
 ) {
     int32_t si = (int32_t)blockIdx.x;
     if (si >= n_segs) return;
@@ -1609,7 +1675,13 @@ __global__ void v30_cuda_eval_segments_kernel(
                     : v28_shr_trunc(in_acc, up_u_rsh);
                 int32_t u  = v28_int_tanh_q8(bu_l[j] + ru + iu);
                 int32_t mn = v28_shr4_round(al * m_seg[(int64_t)l * H + j] + (16 - al) * u);
-                int8_t  sj = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                int8_t  sj;
+                if (use_tern == 0) {
+                    sj = (int8_t)v28_clamp_i32(v28_shr_trunc(mn, 5), -7, 7);
+                } else {
+                    int32_t ti = (int32_t)T_thr[(size_t)l * (size_t)H + (size_t)j];
+                    sj = (mn > ti) ? (int8_t)1 : ((mn < -ti) ? (int8_t)-1 : (int8_t)0);
+                }
                 m_seg[(int64_t)l * H + j] = mn;
                 s_seg[(int64_t)l * H + j] = sj;
                 sh_s_cur[j] = sj;
@@ -1813,11 +1885,25 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     int32_t *h_V_u_in,    int32_t *h_V_g_in,    int32_t *h_V_tok_u,   int32_t *h_V_tok_gb,
     int32_t *h_V_up,      int32_t *h_V_g_up,    int32_t *h_V_u_rec,   int32_t *h_V_g_rec,
     int32_t *h_Vb_u,      int32_t *h_Vb_g,      int32_t *h_V_out_cls, int32_t *h_V_out_wrd,
-    int32_t *h_Vb_cls,    int32_t *h_Vb_wrd,    int32_t *h_V_mem_cls, int32_t *h_V_mem_wrd
+    int32_t *h_Vb_cls,    int32_t *h_Vb_wrd,    int32_t *h_V_mem_cls, int32_t *h_V_mem_wrd,
+    /* v31 Ternary-Latch ({-1, 0, +1}) Controls & Homeostasis */
+    int32_t         ternary_mode,    /* 0=v30 int4, 1=deadband+homeostasis, 2=unsupported (-3) */
+    int32_t         density_shift,   /* target = M >> density_shift (2->25%, 3->12.5%) */
+    int32_t         t_min,           /* min threshold clamp (e.g. 2) */
+    int32_t         t_max,           /* max threshold clamp (e.g. 240) */
+    int16_t        *h_T_thr,         /* [L * H] or NULL when ternary_mode == 0 */
+    uint64_t       *h_stats_out      /* NULL or [4]: fires, latch_steps, dead_latches, sum_T */
 ) {
     (void)V_cls;
     if (n_layers < 1 || n_layers > V30_MAX_L || H < 256 || H > V30_MAX_H || (H & 255) != 0) return -2;
+    if (ternary_mode == 2) return -3;
     if (batch_chunks < 1) batch_chunks = 64;
+    if (density_shift < 1) density_shift = 1;
+    if (density_shift > 5) density_shift = 5;
+    if (t_min < 1) t_min = 1;
+    if (t_max < t_min) t_max = t_min;
+    const int32_t use_tern = (ternary_mode == 1 && h_T_thr != NULL) ? 1 : 0;
+    const int32_t track_fires = (use_tern == 1 || h_stats_out != NULL) ? 1 : 0;
 
     const int32_t Hz = H / V30_ZONES;
     const int32_t n_banks = H / V30_HG;
@@ -2068,6 +2154,20 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     V30_CUDA_CHK(cudaMalloc(&d_tok_ppos,    (size_t)K_cap * V30_TOK_RING * sizeof(int32_t)));
     V30_CUDA_CHK(cudaMalloc(&d_tok_pw,      (size_t)K_cap * V30_TOK_RING * sizeof(uint32_t)));
 
+    /* v31 device thresholds & zero-atomic fire counters */
+    int16_t  *d_T_thr = NULL;
+    int32_t  *d_fire_cnt = NULL;
+    uint64_t *d_ep_fire = NULL;
+    if (use_tern == 1) {
+        ALLOC_W16(d_T_thr, h_T_thr, sz_bu);
+    }
+    if (track_fires) {
+        ALLOC_Z32(d_fire_cnt, sz_bu);
+        V30_CUDA_CHK(cudaMalloc(&d_ep_fire, sz_bu * sizeof(uint64_t)));
+        V30_CUDA_CHK(cudaMemset(d_ep_fire, 0, sz_bu * sizeof(uint64_t)));
+    }
+    uint64_t total_toks_seen = 0ULL;
+
     int32_t *h_sb_cids = (int32_t *)malloc((size_t)max_sb * sizeof(int32_t));
     int32_t *h_sb_off  = (int32_t *)malloc((size_t)max_sb * sizeof(int32_t));
 
@@ -2077,6 +2177,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     for (int32_t b0 = 0; b0 < n_chunks; b0 += batch_chunks) {
         int32_t nb = n_chunks - b0;
         if (nb > batch_chunks) nb = batch_chunks;
+        int32_t mb_toks = 0;
 
         V30_CUDA_CHK(cudaMemset(d_cvis, 0, 256u));
         V30_CUDA_CHK(cudaMemset(d_tvis, 0, (size_t)V_wrd));
@@ -2094,6 +2195,7 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                 if (cl >= 2) K_used += (cl - 1);
             }
             if (K_used == 0) continue;
+            mb_toks += K_used;
             int32_t K_pad = ((K_used + 3) / 4) * 4;
 
             V30_CUDA_CHK(cudaMemcpy(d_sb_cids, h_sb_cids, (size_t)sb_cnt * sizeof(int32_t), cudaMemcpyHostToDevice));
@@ -2138,8 +2240,20 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
                 d_st_m, d_st_s, d_st_zrec, d_st_zup, d_st_ud, d_st_gd,
                 d_buf_S, d_buf_Du, d_buf_Dg, d_buf_Zrec, d_buf_Zbu, d_buf_Zup, d_buf_Zin,
                 d_buf_ErrC, d_buf_ErrW, d_buf_Yc, d_buf_DoS2, d_buf_RingCnt, d_buf_RingId, d_buf_RingW,
-                d_cvis, d_tvis, d_Abc, d_Amc, d_Amw
+                d_cvis, d_tvis, d_Abc, d_Amc, d_Amw,
+                use_tern, d_T_thr
             );
+
+            /* 1b. v31 Zero-Atomic Per-Latch Fire Counting (all 0..end_layer) */
+            if (track_fires) {
+                for (int32_t l = 0; l <= end_layer; l++) {
+                    size_t loff = (size_t)l * (size_t)H;
+                    v31_cuda_count_fires_kernel<<<v30_div_up(H, 256), 256>>>(
+                        H, K_used, d_buf_S + (size_t)l * K_cap * H,
+                        d_fire_cnt + loff, d_ep_fire + loff
+                    );
+                }
+            }
 
             /* 2. ZERO-ATOMIC Tiled __dp4a GEMMs per active layer */
             for (int32_t l = rl_lo; l <= rl_hi; l++) {
@@ -2281,6 +2395,20 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
             v30_l1adam_i16_dense_kernel<<<1, 32>>>(n_mem_heads, d_Wmc, d_Wmc8, d_Amc, d_Mmc, d_Vmc, step_mem, 64, 0, 8128);
             v30_l1adam_i16_dense_kernel<<<1, 32>>>(n_mem_heads, d_Wmw, d_Wmw8, d_Amw, d_Mmw, d_Vmw, step_mem, 64, 0, 8128);
         }
+
+        /* v31 Pure-Integer Minibatch Homeostasis & Counter Reset */
+        total_toks_seen += (uint64_t)mb_toks;
+        if (track_fires) {
+            int32_t target = mb_toks >> density_shift;
+            for (int32_t l = 0; l <= end_layer; l++) {
+                int32_t upd = (use_tern == 1 && l >= rl_lo && l <= rl_hi) ? 1 : 0;
+                size_t loff = (size_t)l * (size_t)H;
+                v31_cuda_homeostasis_kernel<<<v30_div_up(H, 256), 256>>>(
+                    H, target, t_min, t_max, upd,
+                    d_fire_cnt + loff, d_T_thr ? (d_T_thr + loff) : NULL
+                );
+            }
+        }
     }
 
     V30_CUDA_CHK(cudaDeviceSynchronize());
@@ -2315,6 +2443,27 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     COPY_BACK_I32(h_V_out_cls, d_Vocls, sz_ocls);COPY_BACK_I32(h_V_out_wrd, d_Vowrd, sz_owrd);
     COPY_BACK_I32(h_Vb_cls, d_Vbc, 256u);        COPY_BACK_I32(h_Vb_wrd, d_Vbw, (size_t)V_wrd);
     COPY_BACK_I32(h_V_mem_cls, d_Vmc, 16u);      COPY_BACK_I32(h_V_mem_wrd, d_Vmw, 16u);
+    if (use_tern == 1) {
+        COPY_BACK_W16(h_T_thr, d_T_thr, sz_bu);
+    }
+    if (h_stats_out != NULL) {
+        uint64_t *h_epf = (uint64_t *)malloc(sz_bu * sizeof(uint64_t));
+        V30_CUDA_CHK(cudaMemcpy(h_epf, d_ep_fire, sz_bu * sizeof(uint64_t), cudaMemcpyDeviceToHost));
+        uint64_t tot_f = 0ULL, dead = 0ULL, sum_t = 0ULL;
+        size_t n_act_lat = (size_t)(end_layer + 1) * (size_t)H;
+        for (size_t i = 0; i < n_act_lat; i++) {
+            tot_f += h_epf[i];
+            if (h_epf[i] == 0ULL) dead++;
+        }
+        if (h_T_thr != NULL) {
+            for (size_t i = 0; i < sz_bu; i++) sum_t += (uint64_t)(int64_t)h_T_thr[i];
+        }
+        h_stats_out[0] = tot_f;
+        h_stats_out[1] = total_toks_seen * (uint64_t)n_act_lat;
+        h_stats_out[2] = dead;
+        h_stats_out[3] = sum_t;
+        free(h_epf);
+    }
 
 #undef ALLOC_W16
 #undef ALLOC_I32
@@ -2362,6 +2511,9 @@ extern "C" int32_t v30_cuda_train_deep_epoch(
     cudaFree(d_cvis); cudaFree(d_tvis);
     cudaFree(d_cls_cnt); cudaFree(d_cls_off_t); cudaFree(d_cls_cur); cudaFree(d_cls_list);
     cudaFree(d_tok_cnt); cudaFree(d_tok_off_t); cudaFree(d_tok_cur); cudaFree(d_tok_ppos); cudaFree(d_tok_pw);
+    if (d_T_thr)    cudaFree(d_T_thr);
+    if (d_fire_cnt) cudaFree(d_fire_cnt);
+    if (d_ep_fire)  cudaFree(d_ep_fire);
     return 0;
 }
 
@@ -2406,10 +2558,16 @@ extern "C" int32_t v30_cuda_eval_int8_stream(
     const int32_t  *h_bc_e,   const int32_t *h_bw_e,
     const int8_t   *h_Wmc8,   const int8_t  *h_Wmw8,
     int32_t        *h_out_cls,
-    int32_t        *h_out_wrd
+    int32_t        *h_out_wrd,
+    int32_t         ternary_mode,    /* 0=v30 int4, 1=deadband T_thr, 2=unsupported (-3) */
+    int32_t         density_shift,   /* unused on GPU */
+    const int16_t  *h_T_thr          /* [L * H] or NULL when ternary_mode != 1 */
 ) {
     (void)V_cls;
+    (void)density_shift;
+    if (ternary_mode == 2) return -3;
     if (N <= 0) return 0;
+    const int32_t use_tern = (ternary_mode == 1 && h_T_thr != NULL) ? 1 : 0;
     if (eval_layers < 1) eval_layers = 1;
     if (eval_layers > n_layers) eval_layers = n_layers;
 
@@ -2529,6 +2687,11 @@ extern "C" int32_t v30_cuda_eval_int8_stream(
     V30_CUDA_CHK(cudaMalloc(&d_st_m, (size_t)n_segs * n_layers * H * sizeof(int32_t)));
     V30_CUDA_CHK(cudaMalloc(&d_st_s, (size_t)n_segs * n_layers * H));
     V30_CUDA_CHK(cudaMalloc(&d_oc, (size_t)N * 256u * sizeof(int32_t)));
+    int16_t *d_T_thr = NULL;
+    if (use_tern == 1) {
+        V30_CUDA_CHK(cudaMalloc(&d_T_thr, sz_bu * sizeof(int16_t)));
+        V30_CUDA_CHK(cudaMemcpy(d_T_thr, h_T_thr, sz_bu * sizeof(int16_t), cudaMemcpyHostToDevice));
+    }
 
     v30_cuda_eval_segments_kernel<<<n_segs, 256>>>(
         n_segs, d_s0, d_s1, d_ids, d_feat,
@@ -2538,7 +2701,7 @@ extern "C" int32_t v30_cuda_eval_int8_stream(
         in_u_sh, in_g_rsh, rec_u_rsh, rec_g_rsh, up_u_rsh, up_g_rsh, out_cls_rsh, out_wrd_rsh,
         d_Wuin8, d_Wgin8, d_Wtoku8, d_Wtokg8, d_Wup8T, d_Wgup8T, d_Wurec8T, d_Wgrec8,
         d_bue, d_bge, d_Wocls8T, d_Wowrd8T, d_bce, d_bwe, d_Wmc8, d_Wmw8,
-        d_st_m, d_st_s, d_oc, d_ow
+        d_st_m, d_st_s, d_oc, d_ow, use_tern, d_T_thr
     );
 
     V30_CUDA_CHK(cudaDeviceSynchronize());
@@ -2562,5 +2725,6 @@ extern "C" int32_t v30_cuda_eval_int8_stream(
     cudaFree(d_bue); cudaFree(d_bge); cudaFree(d_Wocls8); cudaFree(d_Wocls8T);
     cudaFree(d_Wowrd8); cudaFree(d_Wowrd8T); cudaFree(d_bce); cudaFree(d_bwe);
     cudaFree(d_Wmc8); cudaFree(d_Wmw8); cudaFree(d_st_m); cudaFree(d_st_s); cudaFree(d_oc);
+    if (d_T_thr) cudaFree(d_T_thr);
     return 0;
 }

@@ -822,7 +822,42 @@ Verified **4/4 bit-exact CPU↔GPU parity (`max_abs_diff = 0` across all 48 weig
 | `v30-C 16H` (`32 KB` Hebbian ctrl, 2L-Joint) | `15.36 MB` | `1.7786` (`1.7792`) | `1.2614 + 0.5171` | `1.8086` | `17.38%` | `145.2s` |
 | `v30-Hyb 90%/10%` (`13.36 MB` v30 + `1.91 MB` 34.9k n-gram anchor) | `15.27 MB` | `1.7921` (`1.7958`) | `1.2734 + 0.5188` | `1.8238` | `17.61%` | `152.6s` |
 
-- **Gate Findings**: (1) **100% Compositional (`0` n-grams) beat 90%/10% Anchor by `-0.0215` BPB** (`1.8023` vs `1.8238`); (2) **Multi-layer `simul_joint` (`2L-Joint` `1.8023`, `4L-Joint` `1.8139`) beat equal-byte `1L-Wide` (`1.8153`)**, while `greedy_freeze` (`1.8512`) and `simul_cascade` (`1.8580`) lagged; (3) **Zero diminishing returns on Fast-Weight Memory scaling**: `0H → 4H → 8H → 16H Hybrid-Delta` delivered `-0.0142 → -0.0169 → -0.0167` BPB per doubling (`-0.0478` BPB / `+1.84%` Top-1 total at `+6%` runtime and `0` weight bytes), beating both Hard-Delta (`1.7829`) and Hebbian (`1.7786`). Ready for overnight `50m → 250m → 1g` scaling sweep (`--mode overnight`).
+- **Gate Findings**: (1) **100% Compositional (`0` n-grams) beat 90%/10% Anchor by `-0.0215` BPB** (`1.8023` vs `1.8238`); (2) **Multi-layer `simul_joint` (`2L-Joint` `1.8023`, `4L-Joint` `1.8139`) beat equal-byte `1L-Wide` (`1.8153`)**, while `greedy_freeze` (`1.8512`) and `simul_cascade` (`1.8580`) lagged; (3) **Zero diminishing returns on Fast-Weight Memory scaling**: `0H → 4H → 8H → 16H Hybrid-Delta` delivered `-0.0142 → -0.0169 → -0.0167` BPB per doubling (`-0.0478` BPB / `+1.84%` Top-1 total at `+6%` runtime and `0` weight bytes), beating both Hard-Delta (`1.7829`) and Hebbian (`1.7786`).
+
+### FineWeb-Edu `50m → 250m → 1g` Wall #3 Scaling Sweep (`16 MB` & `64 MB`, [`logs/v30_overnight_fineweb_scaling.log`](logs/v30_overnight_fineweb_scaling.log))
+
+| Budget | Model (`100%` Compositional `v30` vs. Controls) | `50m` (`13.1M`) Val-100K / 500K | `250m` (`64.0M`) Val-100K / 500K | `1g` (`254.2M`) Val-100K / 500K | Slope `α` (`500K`) | `Δ BPB` (`50m→1g`) |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`16 MB`** | `transformer_bf16` (`15.94 MB`) | `1.5342 / 1.5594` | `1.3957 / 1.4295` | **`1.2617 / 1.2949`** | `+0.0624` | `-0.2645` |
+| **`16 MB`** | `deltanet_bf16` (`15.92 MB`) | `1.5777 / 1.6031` | `1.4803 / 1.5082` | `1.2836 / 1.3138` | **`+0.0663`** | **`-0.2893`** |
+| **`16 MB`** | `tsetlin_v29_1` (95% n-gram, `15.99 MB`) | `1.7335 / 1.7600` | `1.8081 / 1.8403` | `1.7980 / 1.8296` | `-0.0134` | `+0.0696` |
+| **`16 MB`** | **`tsetlin_v30` (`2L-Joint`, `15.36 MB`, 0 n-grams)** | `1.7731 / 1.8023` | `1.7583 / 1.7883` | `1.7675 / 1.7998` | **`+0.0006`** | `-0.0025` |
+| **`64 MB`** | `transformer_bf16` (`63.65 MB`) | `1.4776 / 1.5033` | `1.3147 / 1.3486` | **`1.1482 / 1.1808`** | `+0.0810` | `-0.3225` |
+| **`64 MB`** | `deltanet_bf16` (`63.17 MB`) | `1.5115 / 1.5403` | `1.3617 / 1.3897` | `1.1576 / 1.1909` | **`+0.0861`** | **`-0.3494`** |
+| **`64 MB`** | `tsetlin_v29_1` (95% n-gram, `62.24 MB`) | `1.7028 / 1.7298` | `1.7184 / 1.7490` | `1.6143 / 1.6400` | `+0.0173` | `-0.0898` |
+| **`64 MB`** | **`tsetlin_v30` (`2L-Joint`, `61.54 MB`, 0 n-grams)** | `1.7394 / 1.7699` | `1.7145 / 1.7467` | `1.7105 / 1.7451` | `+0.0048` | `-0.0248` |
+| **`64 MB`** | **`tsetlin_v30_4L` (`4L-Joint`, `61.87 MB`, 0 n-grams)** | `1.7562 / 1.7856` | — | `1.7255 / 1.7550` | `+0.0058` | `-0.0306` |
+
+- **Honest Overnight Verdict (Why `v31` Targets Sparse Ternary `{-1, 0, +1}` Latches)**:
+  - **What worked**: At `16 MB`, `v30` eliminated `v29.1`'s pruning collapse (`α = -0.0134 → +0.0006`, beating `v29.1` `1.7998` vs `1.8296` at `1g`). At `64 MB`, `v30` beat `v20+v27` (`1.7105` vs `1.7182` Val-100K) with **zero n-gram clauses**, and `4L-Joint` scaled slightly steeper than `2L-Joint` (`α = +0.0058` vs `+0.0048`). Raw `15 × 80`-tok `1g 64 MB` rollouts (`Top-4`, zero floats, unfiltered) hit `QuoteBal = 100.0%` / `ParenBal = 93.3%` / `TopicRet = 46.7%/53.3%` (`2L-Joint`, tracking topics like `"federal government"` and `"global warming"`).
+  - **What stalled**: `v30`'s scaling slope (`α = +0.0048`–`+0.0058`) remains **14×–18× flatter** than `transformer_bf16` (`+0.0810`) and `deltanet_bf16` (`+0.0861`), with `1g` (`1.7105`) barely below `250m` (`1.7145`) because dense active latches (`s ∈ [-7, +7]`) share and overwrite weights on every token (and unfiltered rollouts loop heavily: `GREEDY 4g-Loop = 87.8%`, `TOP4 = 40.3%`). Also `64 MB 2L-Joint` (`H=2560`) dropped to `33.5k tok/s` when `max_sb` fell from `64 → 32` (`4L-Joint H=1536` held `51.3k tok/s`).
+
+## `v31` Sparse Ternary-Latch (`s ∈ {-1, 0, +1}`) Phase 1 CPU Ablation ([`logs/v31_wt2_cpu_phase1.log`](logs/v31_wt2_cpu_phase1.log))
+
+To test whether `v30`'s flat scaling slope stems from dense activation interference (`87.5%` active `int4` latches overwriting shared weights on every token), `v31` adds per-latch `int16` deadband thresholds `T_thr[L, H]` with pure-integer minibatch homeostasis (`±1` toward `M >> density_shift`), keeping the `int8` storage and `__dp4a` GEMM kernels untouched. Bit-exact CPU↔GPU parity passes **`7/7` (`max_abs_diff = 0`)** in our local fiber CUDA emulator (pending hardware GPU run via `make test-v31`) across all 48 weight/optimizer tensors, `T_thr`, `stats_out`, multi-segment streaming eval, and `V30PureIntGenerator` (`0` FP instructions in C99 `.so`, `0` FP keywords in CUDA).
+
+| Config (`WT2`, `400k` toks, 2 ep, `2L-Joint H=512 Hs2=128`, 0 n-grams) | Weights | Val-100K BPB (Cls + Wrd) | Top-1 | Active Dens. | Dead Latches | Mean `T` | CPU Decode |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`v30` `int4 [-7,+7]` (control)** | `6.88 MB` | **`2.0012`** (`1.3354 + 0.6658`) | **`18.50%`** | `87.5%` | `0 / 1024` | — | `143.1 us/tok` |
+| **`v31` `DB-STE 50.0%` (`s=1`)** | `6.89 MB` | **`2.0086`** (`1.3445 +` **`0.6641`**) | `18.32%` | `50.5%` | `0 / 1024` | `95.0` | `124.1 us/tok` (`1.15×`) |
+| **`v31` `DB-STE 25.0%` (`s=2`)** | `6.89 MB` | `2.0470` (`1.3755 + 0.6715`) | `17.16%` | `26.4%` | `0 / 1024` | `171.8` | `97.2 us/tok` (`1.47×`) |
+| `v31` `k-WTA 12.5%` (`s=3`, CPU-only, BZ) | `6.88 MB` | `2.0521` (`1.3713 + 0.6808`) | `16.95%` | `12.5%` | `0 / 1024` | — | `108.4 us/tok` (`1.32×`) |
+| `v31` `DB-STE 12.5%` (`s=3`) | `6.89 MB` | `2.0988` (`1.3985 + 0.7003`) | `16.27%` | `13.2%` | `0 / 1024` | `180.0` | **`86.3 us/tok`** (`1.66×`) |
+| `v31` `DB-BZ 25.0%` (`s=2`, initial ablation) | `6.89 MB` | `2.1141` (`1.4028 + 0.7113`) | `16.45%` | `35.3%` | `0 / 1024` | `224.7` | `105.3 us/tok` |
+| `v31` `DB-BZ 12.5%` (`s=3`, initial ablation) | `6.89 MB` | `2.1536` (`1.4143 + 0.7393`) | `16.14%` | `18.9%` | `0 / 1024` | `201.8` | `86.8 us/tok` |
+
+- **Key Phase 1 Diagnostic (`DB-BZ → DB-STE`)**: With the initial boundary-zone credit gate (`|mn| ∈ [T/2, 2T]`), `T_thr` climbed from `16` to `202–225` (near the `±256` `tanh` rail), blocking Int-eProp in the entire linear `[0, ~110]` region of `tanh`. Switching `ternary_mode = 1` to straight-through Int-eProp (`ud_raw` / `gd_raw`), keeping `W_u_rec`/`W_g_rec` shifts at `v30` defaults (`rec_shift_adj = 0`), starting from density-matched `t_init` (`128 / 192 / 216`, `t_max = 248`), and compensating readout shifts (`-3` for `s ∈ {1, 2}`, `-4` for `s >= 3`) recovered **`-0.0671` BPB** at `25%` (`2.1141 → 2.0470`) and brought **`DB-STE 50%`** within **`+0.0074` BPB** of `v30 int4` while beating it on Stage-2 Word BPB (`0.6641` vs `0.6658`) with `0` dead latches and tight native `T = 96` calibration (`nat96 = 2.0130` at `50%`, exact at `25%` and `12.5%`).
+- **Phase 2 GPU Slope Gate (Pending)**: `python3 v30_scaling_suite.py --mode gate_v31 --data-dir ./v28_data --out-dir ./v28_results` tests `DB-STE 50%` & `25%` (`--density-shifts 1,2`) on `16 MB 2L-Joint (H=768, Hs2=480)` across `50m → 250m` (`1g` skipped) against `v30` (`1.7731 → 1.7583`, `Δ = -0.0148`). Go criterion: beat `v30` at `50m` (`< 1.7731`) OR drop `>= -0.035` BPB from `50m → 250m`.
 
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 

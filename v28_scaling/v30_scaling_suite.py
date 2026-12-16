@@ -109,6 +109,8 @@ def ensure_v30_cuda_so(arch: str = "native") -> ctypes.CDLL:
         vp, c_i32,
         # 16 weights + 16 M + 16 V = 48 pointers
         *([vp] * 48),
+        # v31 ternary-latch controls + T_thr + stats_out
+        c_i32, c_i32, c_i32, c_i32, vp, vp,
     ]
     lib.v30_cuda_train_deep_epoch.restype = c_i32
 
@@ -119,6 +121,8 @@ def ensure_v30_cuda_so(arch: str = "native") -> ctypes.CDLL:
         *([c_i32] * 19),
         # 16 quantized weight/bias pointers + 2 outputs
         *([vp] * 18),
+        # v31 ternary-latch controls + T_thr
+        c_i32, c_i32, vp,
     ]
     lib.v30_cuda_eval_int8_stream.restype = c_i32
     return lib
@@ -150,13 +154,15 @@ def train_v30_epoch_gpu(
     step_mem: int = 18,
     wd_shift: int = 10,
     wd_shift_wrd: int = 9,
-) -> None:
+    collect_stats: bool = True,
+) -> dict[str, Any]:
     tk_k = ck_k = tv_u = cv_u = wv_u = None
     if mem_codes is not None:
         tk_k, ck_k, tv_u, cv_u, wv_u = mem_codes
     w_ptrs = [_cptr(getattr(mod, k)) for k in mod._weight_names]
     m_ptrs = [_cptr(mod.M[k]) for k in mod._weight_names]
     v_ptrs = [_cptr(mod.V[k]) for k in mod._weight_names]
+    stats_arr = np.zeros(4, dtype=np.uint64) if collect_stats else None
     rc = lib_cu.v30_cuda_train_deep_epoch(
         len(ids), len(chunk_order),
         _cptr(chunk_off), _cptr(chunk_order), _cptr(ids),
@@ -172,9 +178,28 @@ def train_v30_epoch_gpu(
         int(step_tok), int(step_mem), int(wd_shift), int(wd_shift_wrd),
         _cptr(exp_lut), len(exp_lut),
         *w_ptrs, *m_ptrs, *v_ptrs,
+        mod.ternary_mode, mod.density_shift, mod.t_min, mod.t_max,
+        _cptr(mod.T_thr), _cptr(stats_arr),
     )
     if rc != 0:
         raise RuntimeError(f"v30_cuda_train_deep_epoch failed with rc={rc}")
+    if stats_arr is None:
+        return {}
+    fires = int(stats_arr[0])
+    steps = int(stats_arr[1])
+    dead = int(stats_arr[2])
+    sum_t = int(stats_arr[3])
+    end_layer = int(active_layer) if int(local_mode) == 0 else (mod.n_layers - 1)
+    tot_act_lat = (end_layer + 1) * mod.H
+    return {
+        "total_fires": fires,
+        "latch_steps": steps,
+        "density_pct": (100.0 * fires / steps) if steps > 0 else 0.0,
+        "dead_latches": dead,
+        "total_latches": tot_act_lat,
+        "sum_T": sum_t,
+        "mean_T": float(sum_t) / max(1, mod.n_layers * mod.H),
+    }
 
 
 def eval_v30_stream_gpu(
@@ -213,6 +238,7 @@ def eval_v30_stream_gpu(
         _cptr(q["bu_e"]), _cptr(q["bg_e"]), _cptr(q["Wocls8"]), _cptr(q["Wowrd8"]),
         _cptr(q["bc_e"]), _cptr(q["bw_e"]), _cptr(q["Wmc8"]), _cptr(q["Wmw8"]),
         _cptr(out_cls), _cptr(out_wrd),
+        mod.ternary_mode, mod.density_shift, _cptr(mod.T_thr),
     )
     dt = time.perf_counter() - t0
     if rc != 0:
@@ -631,6 +657,8 @@ def save_v30_int8_ckpt(
         "rec_u_rsh": mod.rec_u_rsh, "rec_g_rsh": mod.rec_g_rsh,
         "up_u_rsh": mod.up_u_rsh, "up_g_rsh": mod.up_g_rsh,
         "out_cls_rsh": mod.out_cls_rsh, "out_wrd_rsh": mod.out_wrd_rsh,
+        "ternary_mode": mod.ternary_mode, "density_shift": mod.density_shift,
+        "t_init": mod.t_init, "t_min": mod.t_min, "t_max": mod.t_max,
         **meta,
     }
     np.savez(ckpt_path, meta_json=np.array(json.dumps(full_meta)), **q)
@@ -666,6 +694,12 @@ def train_and_eval_v30_run(
         n_mem_heads=cfg["n_mem_heads"],
         delta_overwrite=cfg["delta_mode"],
         seed=seed,
+        ternary_mode=cfg.get("ternary_mode", 0),
+        density_shift=cfg.get("density_shift", 2),
+        t_init=cfg.get("t_init", None),
+        t_min=cfg.get("t_min", 2),
+        t_max=cfg.get("t_max", 248),
+        shift_adj=cfg.get("shift_adj", None),
     )
     anchor_bytes = anchor.actual_bytes if anchor is not None else 0
     actual_mb = mod.footprint_bytes(include_fixed_tables=True, extra_anchor_bytes=anchor_bytes) / (1024.0 * 1024.0)
@@ -727,6 +761,7 @@ def train_and_eval_v30_run(
         )
 
     t_start = time.time()
+    last_stats: dict[str, Any] = {}
     if local_mode == 0 and mod.n_layers > 1:
         # Greedy freeze: train layer 0..L-1 sequentially
         pass_idx = 0
@@ -748,7 +783,7 @@ def train_and_eval_v30_run(
                         bc, bw, wo = anchor.extract_base(sh_ids)
                     prog = float(pass_idx) / max(1, total_g)
                     s_cls, s_wrd, s_w, s_g, s_tok, s_mem = _steps_for_progress(prog)
-                    train_v30_epoch_gpu(
+                    last_stats = train_v30_epoch_gpu(
                         lib_cu, mod, ch_off, cord, sh_ids, env["cls_tok"], env["loc_tok"],
                         env["cls_off"], wo, bc, bw, env["feat_table"], env["exp_lut"],
                         mem_codes=env["mem_codes"], local_mode=0, active_layer=al,
@@ -760,6 +795,8 @@ def train_and_eval_v30_run(
         pass_idx = 0
         for ep in range(n_epochs):
             t_ep = time.time()
+            ep_fires = 0
+            ep_steps = 0
             for si, s0 in enumerate(range(0, N_all, shard_toks)):
                 s1 = min(N_all, s0 + shard_toks)
                 sh_ids = np.ascontiguousarray(ids_all[s0:s1], dtype=np.uint16)
@@ -774,23 +811,35 @@ def train_and_eval_v30_run(
                     bc, bw, wo = anchor.extract_base(sh_ids)
                 prog = float(pass_idx) / max(1, total_passes)
                 s_cls, s_wrd, s_w, s_g, s_tok, s_mem = _steps_for_progress(prog)
-                train_v30_epoch_gpu(
+                last_stats = train_v30_epoch_gpu(
                     lib_cu, mod, ch_off, cord, sh_ids, env["cls_tok"], env["loc_tok"],
                     env["cls_off"], wo, bc, bw, env["feat_table"], env["exp_lut"],
                     mem_codes=env["mem_codes"], local_mode=local_mode, active_layer=0,
                     batch_chunks=batch_chunks, step_cls=s_cls, step_wrd=s_wrd,
                     step_w=s_w, step_g=s_g, step_tok=s_tok, step_mem=s_mem,
                 )
+                ep_fires += int(last_stats.get("total_fires", 0))
+                ep_steps += int(last_stats.get("latch_steps", 0))
                 pass_idx += 1
                 si_1 = si + 1
                 if n_shards >= 8 and (si_1 % max(1, n_shards // 4) == 0 or si_1 == n_shards):
                     el = time.time() - t_ep
                     tps = s1 / max(1e-6, el)
-                    print(f"      shard {si_1:2d}/{n_shards} (step={s_cls}/{s_w}) | {tps/1e3:6.1f}k tok/s | {el:5.1f}s", flush=True)
+                    tinfo = ""
+                    if mod.ternary_mode > 0 and last_stats:
+                        tinfo = f" | dens={last_stats['density_pct']:4.1f}% dead={last_stats['dead_latches']} meanT={last_stats['mean_T']:5.1f}"
+                    print(f"      shard {si_1:2d}/{n_shards} (step={s_cls}/{s_w}) | {tps/1e3:6.1f}k tok/s | {el:5.1f}s{tinfo}", flush=True)
                 if eval_every_shards > 0 and n_shards >= eval_every_shards and (si_1 % eval_every_shards == 0) and (si_1 < n_shards):
                     _eval_val100k_mid(ep, si_1, ep * N_all + s1, s_cls, s_w, time.time() - t_start)
             ep_s = time.time() - t_ep
-            print(f"    ep {ep+1}/{n_epochs} done in {ep_s:.1f}s ({N_all / max(1e-6, ep_s) / 1e3:.1f}k tok/s)", flush=True)
+            ep_tinfo = ""
+            if last_stats:
+                ep_dens = (100.0 * ep_fires / ep_steps) if ep_steps > 0 else 0.0
+                ep_tinfo = (
+                    f" | dens={last_stats['density_pct']:4.1f}% (ep={ep_dens:4.1f}%) "
+                    f"dead={last_stats['dead_latches']}/{last_stats['total_latches']} meanT={last_stats['mean_T']:5.1f}"
+                )
+            print(f"    ep {ep+1}/{n_epochs} done in {ep_s:.1f}s ({N_all / max(1e-6, ep_s) / 1e3:.1f}k tok/s){ep_tinfo}", flush=True)
 
     train_sec = time.time() - t_start
 
@@ -845,6 +894,20 @@ def train_and_eval_v30_run(
     }
     if val_100k_curve:
         res["val_100k_curve"] = val_100k_curve
+    if last_stats:
+        res["v31_stats"] = {
+            "final_shard_density_pct": round(float(last_stats["density_pct"]), 3),
+            "final_shard_dead_latches": int(last_stats["dead_latches"]),
+            "total_latches": int(last_stats["total_latches"]),
+            "mean_T": round(float(last_stats["mean_T"]), 3),
+            "min_T": int(mod.T_thr.min()) if mod.ternary_mode == 1 else 0,
+            "max_T": int(mod.T_thr.max()) if mod.ternary_mode == 1 else 0,
+            "shifts": {
+                "rec_u": mod.rec_u_rsh, "rec_g": mod.rec_g_rsh,
+                "up_u": mod.up_u_rsh, "up_g": mod.up_g_rsh,
+                "out_cls": mod.out_cls_rsh, "out_wrd": mod.out_wrd_rsh,
+            },
+        }
 
     if save_ckpt_path is not None:
         save_v30_int8_ckpt(save_ckpt_path, mod, {
@@ -1196,6 +1259,12 @@ class V30PureIntGenerator:
         self.up_g_rsh = int(meta["up_g_rsh"])
         self.out_cls_rsh = int(meta["out_cls_rsh"])
         self.out_wrd_rsh = int(meta["out_wrd_rsh"])
+        self.ternary_mode = int(meta.get("ternary_mode", 0))
+        self.density_shift = int(meta.get("density_shift", 2))
+        if self.ternary_mode == 1 and "T_thr" in q:
+            self.T_thr = q["T_thr"].reshape(self.n_layers, self.H).astype(np.int32)
+        else:
+            self.T_thr = None
 
         # Quantized int8 weights & shifted int32 biases
         self.Wuin8 = q["Wuin8"].reshape(self.N_in, self.H)
@@ -1337,7 +1406,11 @@ class V30PureIntGenerator:
             u = _int_tanh_q8_i32(self.bu_e[l] + ru + iu)
             al_h = np.repeat(al, self.Hz)
             mn = _shr4_round_i32(al_h * self.m[l] + (np.int32(16) - al_h) * u)
-            sj = np.clip(_shr_trunc_i32(mn, 5), -7, 7).astype(np.int8)
+            if self.ternary_mode == 1 and self.T_thr is not None:
+                ti = self.T_thr[l]
+                sj = np.where(mn > ti, 1, np.where(mn < -ti, -1, 0)).astype(np.int8)
+            else:
+                sj = np.clip(_shr_trunc_i32(mn, 5), -7, 7).astype(np.int8)
             self.m[l] = mn
             self.s[l] = sj
 
@@ -1706,9 +1779,313 @@ def run_overnight(data_dir: Path, out_dir: Path, arch: str = "native", eval_ever
     print(f"\n[v30] Overnight suite completed in {(time.time() - t0)/3600.0:.2f} hours!", flush=True)
 
 
+
+# =============================================================================
+# 7. MODE: verify_v31 (BIT-EXACT CPU<->GPU PARITY FOR v31 TERNARY LATCHES)
+# =============================================================================
+
+def run_verify_v31(arch: str = "native") -> None:
+    print("=" * 84)
+    print("[v31] MODE: verify_v31 (Bit-Exact CPU<->GPU Parity: 48 Tensors + T_thr + Stats + Eval)")
+    print("=" * 84)
+    if torch.cuda.is_available():
+        cc = torch.cuda.get_device_capability(0)
+        props = torch.cuda.get_device_properties(0)
+        print(f"  CUDA Device: sm_{cc[0]}{cc[1]} | {props.multi_processor_count} SMs | {props.total_memory / (1024**3):.2f} GiB VRAM")
+
+    lib_cpu = load_v30_kernel()
+    lib_cu = ensure_v30_cuda_so(arch=arch)
+
+    rng = np.random.default_rng(3131)
+    V = 512
+    tok_to_cls = np.zeros(V, dtype=np.uint8)
+    tok_to_loc = np.zeros(V, dtype=np.uint8)
+    cls_sizes = np.zeros(256, dtype=np.uint16)
+    for c in range(256):
+        cls_sizes[c] = 1 if c < 24 else 2
+    cls_sizes[255] = V - int(cls_sizes[:255].sum())
+    cls_off = np.zeros(257, dtype=np.uint16)
+    cls_off[1:] = np.cumsum(cls_sizes)
+    cls_members = np.arange(V, dtype=np.uint16)
+    for c in range(256):
+        o0, o1 = int(cls_off[c]), int(cls_off[c + 1])
+        for m, tok in enumerate(range(o0, o1)):
+            tok_to_cls[tok] = c
+            tok_to_loc[tok] = m
+    feat_table = np.ascontiguousarray(rng.integers(0, 512, size=(V, 10), dtype=np.uint16))
+    mem_codes = build_v30_delta_mem_codes(V, tok_to_cls, cls_members, seed=3132)
+    exp_lut = np.ascontiguousarray(EXP_LUT_NP, dtype=np.int32)
+
+    N_tok = 4096
+    ids = np.ascontiguousarray(rng.integers(0, V, size=N_tok, dtype=np.uint16))
+    chunk_off = np.arange(0, N_tok + 1, 128, dtype=np.int32)
+    chunk_order = np.ascontiguousarray(rng.permutation(len(chunk_off) - 1), dtype=np.int32)
+    w_off = np.zeros(N_tok + 1, dtype=np.uint64)
+    w_off[1:] = np.cumsum(cls_sizes[tok_to_cls[ids]].astype(np.uint64))
+    base_cls = np.ascontiguousarray(rng.integers(-200, 201, size=(N_tok, 256), dtype=np.int16))
+    base_wrd = np.ascontiguousarray(rng.integers(-200, 201, size=int(w_off[-1]), dtype=np.int16))
+
+    # One-time PTX JIT warm-up
+    _mw = V30DeepCompositionalModule(
+        lib_cpu, 512, 10, 256, V, 1, 256, 64, 1, 4, 2, seed=3100, ternary_mode=1, density_shift=2,
+    )
+    eval_v30_stream_gpu(lib_cu, _mw, ids[:16], feat_table, tok_to_cls, cls_off, w_off[:17], mem_codes=mem_codes)
+
+    def _check(tag, L, H, Hs2, n_mem, dmode, lmode, al, use_base, tmode, dshift, co=chunk_off, cord=chunk_order, xids=ids, bc_n=8):
+        m_c = V30DeepCompositionalModule(
+            lib_cpu, 512, 10, 256, V, L, H, Hs2, 1, n_mem, dmode,
+            seed=3150 + lmode * 11 + tmode * 3 + dshift,
+            ternary_mode=tmode, density_shift=dshift, t_init=16, t_min=2, t_max=240,
+        )
+        m_g = V30DeepCompositionalModule(
+            lib_cpu, 512, 10, 256, V, L, H, Hs2, 1, n_mem, dmode,
+            seed=3150 + lmode * 11 + tmode * 3 + dshift,
+            ternary_mode=tmode, density_shift=dshift, t_init=16, t_min=2, t_max=240,
+        )
+        bc = base_cls if use_base else None
+        bw = base_wrd if use_base else None
+        wo = w_off if use_base else None
+        t0 = time.perf_counter()
+        st_c = m_c.train_epoch_cpu(
+            co, cord, xids, tok_to_cls, tok_to_loc, cls_off, wo, bc, bw,
+            feat_table, exp_lut, mem_codes=mem_codes if n_mem > 0 else None,
+            local_mode=lmode, active_layer=al, batch_chunks=bc_n,
+            step_cls=20, step_wrd=20, step_w=16, step_g=12, step_tok=20, step_mem=16,
+        )
+        tc = (time.perf_counter() - t0) * 1000.0
+        t1 = time.perf_counter()
+        st_g = train_v30_epoch_gpu(
+            lib_cu, m_g, co, cord, xids, tok_to_cls, tok_to_loc, cls_off, wo, bc, bw,
+            feat_table, exp_lut, mem_codes=mem_codes if n_mem > 0 else None,
+            local_mode=lmode, active_layer=al, batch_chunks=bc_n,
+            step_cls=20, step_wrd=20, step_w=16, step_g=12, step_tok=20, step_mem=16,
+        )
+        tg = (time.perf_counter() - t1) * 1000.0
+
+        diffs = []
+        for k in m_c._weight_names:
+            for grp, ac, ag in [
+                (k, getattr(m_c, k), getattr(m_g, k)),
+                (f"M.{k}", m_c.M[k], m_g.M[k]),
+                (f"V.{k}", m_c.V[k], m_g.V[k]),
+            ]:
+                d = int(np.max(np.abs(ac.astype(np.int64) - ag.astype(np.int64))))
+                if d > 0:
+                    diffs.append((d, grp))
+        td = int(np.max(np.abs(m_c.T_thr.astype(np.int64) - m_g.T_thr.astype(np.int64))))
+        if td > 0:
+            diffs.append((td, "T_thr"))
+        sd = max(abs(int(st_c[k]) - int(st_g[k])) for k in ("total_fires", "latch_steps", "dead_latches", "sum_T"))
+        if sd > 0:
+            diffs.append((sd, "stats_out"))
+        diffs.sort(reverse=True)
+        max_d = diffs[0][0] if diffs else 0
+        t_moved = int(np.count_nonzero(m_g.T_thr != 16))
+        print(
+            f"  {tag}: max_diff={max_d} (48+T+st) | dens={st_g['density_pct']:4.1f}% dead={st_g['dead_latches']} "
+            f"meanT={st_g['mean_T']:4.1f} moved={t_moved}/{m_g.T_thr.size} | CPU={tc:.1f}ms GPU={tg:.1f}ms "
+            f"[{'PASS' if max_d == 0 else 'FAIL'}]",
+            flush=True,
+        )
+        assert max_d == 0, f"{tag} MISMATCH: {diffs[:8]} (st_c={st_c}, st_g={st_g})"
+        return m_g, st_g
+
+    _check("[1/7] v30 compat  (tm=0, L=2 H=256 Hs2=64  8H +base)", 2, 256, 64, 8, 2, 2, 0, True, 0, 2)
+    m_eval, _ = _check("[2/7] v31 joint   (tm=1 s=2 25% L=3 H=256 Hs2=128 +b)", 3, 256, 128, 16, 2, 2, 0, True, 1, 2)
+    assert np.any(m_eval.T_thr != 16), "Expected homeostasis to move T_thr in [2/7]"
+    _check("[3/7] v31 casc    (tm=1 s=3 12% L=2 H=512 Hs2=128)   ", 2, 512, 128, 8, 1, 1, 0, False, 1, 3)
+    m_gr, _ = _check("[4/7] v31 greedy  (tm=1 s=2 25% L=2 H=256 al=1)      ", 2, 256, 64, 16, 0, 0, 1, False, 1, 2)
+    assert np.all(m_gr.T_thr[0] == 16), "Frozen layer 0 T_thr must stay unchanged in greedy_frz"
+    assert np.any(m_gr.T_thr[1] != 16), "Active layer 1 T_thr must update in greedy_frz"
+
+    co_odd = np.array([0, 31, 61, 90, 125, 162, 199], dtype=np.int32)
+    ord_odd = np.array([5, 1, 3, 0, 4], dtype=np.int32)
+    _check("[5/7] v31 oddKpad (tm=1 s=3 subset bc=3)             ", 2, 256, 64, 4, 2, 2, 0, False, 1, 3, co_odd, ord_odd, ids[:256], 3)
+
+    reset_flags = np.zeros(N_tok, dtype=np.uint8)
+    reset_flags[512] = 1
+    reset_flags[1777] = 1
+    reset_flags[1778] = 1
+    reset_flags[3000] = 1
+    oc_c, ow_c, _ = m_eval.eval_stream_int8_cpu(ids, feat_table, tok_to_cls, cls_off, w_off, reset_flags=reset_flags, mem_codes=mem_codes)
+    oc_g, ow_g, _ = eval_v30_stream_gpu(lib_cu, m_eval, ids, feat_table, tok_to_cls, cls_off, w_off, reset_flags=reset_flags, mem_codes=mem_codes)
+    cd = int(np.max(np.abs(oc_c.astype(np.int64) - oc_g.astype(np.int64))))
+    wd = int(np.max(np.abs(ow_c.astype(np.int64) - ow_g.astype(np.int64))))
+    print(f"  [6/7] v31 Eval Stream (multi-seg resets): cls_diff={cd}, wrd_diff={wd} [{'PASS' if (cd == 0 and wd == 0) else 'FAIL'}]", flush=True)
+    assert cd == 0 and wd == 0
+
+    # [7/7] V30PureIntGenerator parity + ternary_mode=2 GPU rc==-3 check
+    q = m_eval.export_quantized_int8()
+    meta = {
+        "N_in": 512, "K_in": 10, "V_cls": 256, "V_wrd": V,
+        "n_layers": m_eval.n_layers, "H": m_eval.H, "H_s2": m_eval.H_s2,
+        "use_tok_emb": m_eval.use_tok_emb, "n_mem_heads": m_eval.n_mem_heads,
+        "delta_overwrite": m_eval.delta_overwrite,
+        "in_u_sh": m_eval.in_u_sh, "in_g_rsh": m_eval.in_g_rsh,
+        "rec_u_rsh": m_eval.rec_u_rsh, "rec_g_rsh": m_eval.rec_g_rsh,
+        "up_u_rsh": m_eval.up_u_rsh, "up_g_rsh": m_eval.up_g_rsh,
+        "out_cls_rsh": m_eval.out_cls_rsh, "out_wrd_rsh": m_eval.out_wrd_rsh,
+        "ternary_mode": m_eval.ternary_mode, "density_shift": m_eval.density_shift,
+    }
+    env_syn = {"feat_table": feat_table, "cls_tok": tok_to_cls, "cls_off": cls_off, "cls_members": cls_members, "exp_lut": exp_lut, "mem_codes": mem_codes}
+    gen = V30PureIntGenerator(q, meta, env_syn)
+    gen_cd = gen_wd = 0
+    for t in range(1, 64):
+        sc_c = gen.forward_step(int(ids[t - 1]))
+        gen_cd = max(gen_cd, int(np.max(np.abs(sc_c - oc_c[t]))))
+        yc = int(tok_to_cls[int(ids[t])])
+        if int(cls_sizes[yc]) > 1:
+            sc_w = gen.score_class_words(yc)
+            o0, o1 = int(w_off[t]), int(w_off[t + 1])
+            gen_wd = max(gen_wd, int(np.max(np.abs(sc_w - ow_c[o0:o1]))))
+        gen.commit_next_token(int(ids[t]))
+    m_kwta = V30DeepCompositionalModule(lib_cpu, 512, 10, 256, V, 1, 256, 64, 1, 0, 2, seed=3199, ternary_mode=2, density_shift=3)
+    kwta_rejected = False
+    try:
+        train_v30_epoch_gpu(lib_cu, m_kwta, co_odd[:3], np.array([0, 1], dtype=np.int32), ids[:128], tok_to_cls, tok_to_loc, cls_off, None, None, None, feat_table, exp_lut, batch_chunks=2)
+    except RuntimeError as e:
+        kwta_rejected = ("rc=-3" in str(e))
+    ok7 = (gen_cd == 0 and gen_wd == 0 and kwta_rejected)
+    print(f"  [7/7] PureIntGen parity (cls={gen_cd}, wrd={gen_wd}) + GPU k-WTA rc=-3 ({kwta_rejected}) [{'PASS' if ok7 else 'FAIL'}]", flush=True)
+    assert ok7
+    print("  [ALL PASS] v31 ternary-latch CUDA trainer, evaluator & generator are 100.000% BIT-EXACT!\n")
+
+
+# =============================================================================
+# 8. MODE: gate_v31 (PHASE 2 FINEWEB-EDU GPU SLOPE GATE: 50m -> 250m, 16 MB)
+# =============================================================================
+
+def run_gate_v31(
+    data_dir: Path,
+    out_dir: Path,
+    arch: str = "native",
+    density_shifts: list[int] | None = None,
+    t_init: int | None = None,
+    t_min: int = 2,
+    t_max: int = 248,
+    shift_adj: int | None = None,
+    epochs_50m: int = 3,
+    wide_sparse: bool = False,
+) -> None:
+    if not density_shifts:
+        density_shifts = [1, 2]
+    gate_dir = out_dir / "v31_gate"
+    gate_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load verified v30 16 MB 2L-Joint control (50m -> 250m) if present, else use exact archived values
+    ctrl_50_100, ctrl_50_500 = 1.7731, 1.8023
+    ctrl_250_100, ctrl_250_500 = 1.7583, 1.7883
+    p50 = out_dir / "tsetlin_v30_50m_16mb.json"
+    p250 = out_dir / "tsetlin_v30_250m_16mb.json"
+    if p50.exists():
+        d50 = json.loads(p50.read_text())
+        ctrl_50_100, ctrl_50_500 = float(d50["val_100k_bpb"]), float(d50["val_500k_bpb"])
+    if p250.exists():
+        d250 = json.loads(p250.read_text())
+        ctrl_250_100, ctrl_250_500 = float(d250["val_100k_bpb"]), float(d250["val_500k_bpb"])
+
+    print("=" * 92)
+    print(f"[v31] MODE: gate_v31 | Phase 2 FineWeb-Edu 16 MB 2L-Joint Slope Gate (50m -> 250m, skip 1g)")
+    print(f"  density_shifts={density_shifts} | T_init={t_init} T=[{t_min},{t_max}] | shift_adj={shift_adj} | wide_sparse={wide_sparse}")
+    print(f"  v30 Control (2L-Joint 15.36 MB): 50m={ctrl_50_100:.4f}/{ctrl_50_500:.4f} -> 250m={ctrl_250_100:.4f}/{ctrl_250_500:.4f} (d100={ctrl_250_100-ctrl_50_100:+.4f}, d500={ctrl_250_500-ctrl_50_500:+.4f})")
+    print("=" * 92, flush=True)
+
+    lib_cpu = load_v30_kernel()
+    lib_cu = ensure_v30_cuda_so(arch=arch)
+    env = load_v28_cached_env(data_dir)
+
+    specs: list[tuple[str, str, int, dict[str, Any]]] = []
+    for ds in density_shifts:
+        pct_lbl = {1: "50", 2: "25", 3: "12p5", 4: "6p25", 5: "3p1"}[ds]
+        tag = f"tsetlin_v31_d{pct_lbl}"
+        lbl = f"v31-2L deadband {100.0/(1<<ds):.1f}% (s={ds}, H=768)"
+        cfg = {
+            "preset": "2L", "n_layers": 2, "H": 768, "H_s2": 480,
+            "local_mode": 2, "n_mem_heads": 16, "delta_mode": 2,
+            "ternary_mode": 1, "density_shift": ds,
+            "t_init": t_init, "t_min": t_min, "t_max": t_max,
+            "shift_adj": shift_adj,
+        }
+        specs.append((tag, lbl, 16, cfg))
+    if wide_sparse:
+        ds_w = density_shifts[-1]
+        pct_lbl = {1: "50", 2: "25", 3: "12p5", 4: "6p25", 5: "3p1"}[ds_w]
+        specs.append((
+            f"tsetlin_v31_wide_d{pct_lbl}",
+            f"v31-2L wide {100.0/(1<<ds_w):.1f}% (s={ds_w}, H=1536)",
+            32,
+            {
+                "preset": "2L", "n_layers": 2, "H": 1536, "H_s2": 480,
+                "local_mode": 2, "n_mem_heads": 16, "delta_mode": 2,
+                "ternary_mode": 1, "density_shift": ds_w,
+                "t_init": t_init, "t_min": t_min, "t_max": t_max,
+                "shift_adj": shift_adj,
+            },
+        ))
+
+    summary_rows = []
+    for tag, lbl, bmb, cfg in specs:
+        by_scale: dict[str, dict[str, Any]] = {}
+        for sc in ("50m", "250m"):
+            fp = gate_dir / f"{tag}_{sc}_{bmb}mb.json"
+            if fp.exists():
+                res = json.loads(fp.read_text())
+                st = res.get("v31_stats", {})
+                print(
+                    f"  [Resume] {tag} {sc}: {res['actual_mb']:.2f} MB | Val-100K={res['val_100k_bpb']:.4f} "
+                    f"Val-500K={res['val_500k_bpb']:.4f} | dens={st.get('final_shard_density_pct', 0):.1f}% "
+                    f"dead={st.get('final_shard_dead_latches', 0)} meanT={st.get('mean_T', 0):.1f}",
+                    flush=True,
+                )
+            else:
+                print(f"\n  >>> [{tag} | {sc} | {lbl}]", flush=True)
+                res = train_and_eval_v30_run(
+                    lib_cpu, lib_cu, env, data_dir, sc, cfg,
+                    epochs_50m=epochs_50m, eval_every_shards=0,
+                )
+                res["model"] = tag
+                res["budget_mb"] = bmb
+                res["label"] = lbl
+                fp.write_text(json.dumps(res, indent=2))
+                st = res.get("v31_stats", {})
+                print(
+                    f"  [Done]   {tag} {sc} | {res['actual_mb']:.2f} MB | "
+                    f"Val-100K={res['val_100k_bpb']:.4f} (nat96={res['val_100k_nat96_bpb']:.4f}, "
+                    f"Cls {res['val_100k_cls_bpb']:.4f}+Wrd {res['val_100k_wrd_bpb']:.4f}, T1={res['val_100k_top1']:.2f}%) | "
+                    f"Val-500K={res['val_500k_bpb']:.4f} | dens={st.get('final_shard_density_pct', 0):.1f}% "
+                    f"dead={st.get('final_shard_dead_latches', 0)}/{st.get('total_latches', 0)} "
+                    f"meanT={st.get('mean_T', 0):.1f} [{st.get('min_T', 0)}..{st.get('max_T', 0)}] | tr={res['train_sec']:.1f}s",
+                    flush=True,
+                )
+            by_scale[sc] = res
+        r50, r250 = by_scale["50m"], by_scale["250m"]
+        d100 = r250["val_100k_bpb"] - r50["val_100k_bpb"]
+        d500 = r250["val_500k_bpb"] - r50["val_500k_bpb"]
+        beat_50 = r50["val_100k_bpb"] < ctrl_50_100
+        steep = d100 <= -0.035 or d500 <= -0.035
+        verdict = "GO" if (beat_50 or steep) else "NO-GO"
+        summary_rows.append((lbl, r50, r250, d100, d500, verdict))
+
+    print("\n" + "=" * 116)
+    print("v31 PHASE 2 FINEWEB-EDU GPU SLOPE GATE SUMMARY (50m -> 250m, 2L-Joint, 0 n-grams)")
+    print("=" * 116)
+    print(f"{'Config':<34s} | {'Size':>5s} | {'50m 100K/500K':>15s} | {'250m 100K/500K':>15s} | {'d100K':>7s} | {'d500K':>7s} | {'Dens':>5s} | {'Dead':>4s} | {'Verdict':>7s}")
+    print("-" * 116)
+    print(f"{'v30-2L int4 [-7,+7] (control)':<34s} | {'15.4M':>5s} | {ctrl_50_100:7.4f}/{ctrl_50_500:<7.4f} | {ctrl_250_100:7.4f}/{ctrl_250_500:<7.4f} | {ctrl_250_100-ctrl_50_100:+7.4f} | {ctrl_250_500-ctrl_50_500:+7.4f} | {'int4':>5s} | {'-':>4s} | {'CTRL':>7s}")
+    for lbl, r50, r250, d100, d500, verdict in summary_rows:
+        st = r250.get("v31_stats", {})
+        print(
+            f"{lbl:<34s} | {r250['actual_mb']:4.1f}M | {r50['val_100k_bpb']:7.4f}/{r50['val_500k_bpb']:<7.4f} | "
+            f"{r250['val_100k_bpb']:7.4f}/{r250['val_500k_bpb']:<7.4f} | {d100:+7.4f} | {d500:+7.4f} | "
+            f"{st.get('final_shard_density_pct', 0):4.1f}% | {st.get('final_shard_dead_latches', 0):4d} | {verdict:>7s}"
+        )
+    print("=" * 116)
+    print("  Go criterion: beat v30 on 50m Val-100K (< %.4f) OR cut >= -0.035 BPB from 50m -> 250m." % ctrl_50_100, flush=True)
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="v30 Deep Local-Loss Compositional Tsetlin GPU Scaling Suite")
-    p.add_argument("--mode", required=True, choices=["verify_v30", "gate_50m", "sweep_scaling", "rollout_audit", "overnight"])
+    p = argparse.ArgumentParser(description="v30/v31 Deep Local-Loss Compositional Tsetlin GPU Scaling Suite")
+    p.add_argument("--mode", required=True, choices=["verify_v30", "verify_v31", "gate_50m", "gate_v31", "sweep_scaling", "rollout_audit", "overnight"])
     p.add_argument("--scales", default="50m,250m,1g")
     p.add_argument("--budgets", default="16,64")
     p.add_argument("--preset", default="auto", choices=["auto", "1L", "2L", "4L"])
@@ -1724,6 +2101,12 @@ def main() -> None:
     p.add_argument("--gen-len", type=int, default=80)
     p.add_argument("--data-dir", default="./v28_data")
     p.add_argument("--out-dir", default="./v28_results")
+    p.add_argument("--density-shifts", default="1,2", help="Comma-separated v31 density_shift values for gate_v31 (1=50%%, 2=25%%, 3=12.5%%)")
+    p.add_argument("--t-init", type=int, default=None, help="Initial T_thr (default: auto 128/192/216 for s=1/2/3)")
+    p.add_argument("--t-min", type=int, default=2)
+    p.add_argument("--t-max", type=int, default=248)
+    p.add_argument("--shift-adj", type=int, default=None)
+    p.add_argument("--wide-sparse", action="store_true", help="Also test 2x wider H=1536 sparse run in gate_v31")
     p.add_argument("--cuda-arch", default="native")
     args = p.parse_args()
 
@@ -1732,6 +2115,15 @@ def main() -> None:
 
     if args.mode == "verify_v30":
         run_verify_v30(arch=args.cuda_arch)
+    elif args.mode == "verify_v31":
+        run_verify_v31(arch=args.cuda_arch)
+    elif args.mode == "gate_v31":
+        dshifts = [int(x.strip()) for x in args.density_shifts.split(",") if x.strip()]
+        run_gate_v31(
+            Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch,
+            density_shifts=dshifts, t_init=args.t_init, t_min=args.t_min, t_max=args.t_max,
+            shift_adj=args.shift_adj, epochs_50m=args.epochs_50m, wide_sparse=args.wide_sparse,
+        )
     elif args.mode == "gate_50m":
         run_gate_50m(Path(args.data_dir), Path(args.out_dir), arch=args.cuda_arch, epochs_50m=args.epochs_50m)
     elif args.mode == "sweep_scaling":

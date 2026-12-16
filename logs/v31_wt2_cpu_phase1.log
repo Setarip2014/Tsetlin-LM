@@ -1,0 +1,15 @@
+==============================================================================
+[v30] WT2 Solo CPU Proof-of-Concept Ablations (400,000 train toks, 2 ep, 0 clauses)
+==============================================================================
+
+--- [v31] Phase 1 Ternary-Latch Ablation (2L-Joint, H=512, Hs2=128, 16H Hybrid-D, T=[2,240]) ---
+  (t_init=16, shift_adj=None; sh = rec_u/up_u/out_cls/out_wrd)
+  v30-2L-Joint  int4 [-7,+7] (ctrl)      |  6.88 MB | BPB=2.0012 (nat96=2.0021, Cls 1.3354 + Wrd 0.6658) | T1=18.50% | 143.1 us/tok | tr=184.4s | dens= 87.5% dead=0/1024 meanT= 16.0 sh=1/1/5/3
+  v31-2L-Joint  deadband 25.0% (s=2)     |  6.89 MB | BPB=2.1141 (nat96=2.1141, Cls 1.4028 + Wrd 0.7113) | T1=16.45% | 105.3 us/tok | tr=158.3s | dens= 35.3% dead=0/1024 meanT=224.7 sh=-1/0/3/1
+  v31-2L-Joint  deadband 12.5% (s=3)     |  6.89 MB | BPB=2.1536 (nat96=2.1536, Cls 1.4143 + Wrd 0.7393) | T1=16.14% |  86.8 us/tok | tr=135.8s | dens= 18.9% dead=0/1024 meanT=201.8 sh=-1/0/2/0
+  v31-2L-Joint  k-WTA    12.5% (s=3)     |  6.88 MB | BPB=2.0521 (nat96=2.0521, Cls 1.3713 + Wrd 0.6808) | T1=16.95% | 108.4 us/tok | tr=130.2s | dens= 12.5% dead=0/1024 meanT= 16.0 sh=-1/0/2/0
+
+--- [v31-fix] DB-STE (straight-through ud_raw, rec_sa=0, warm t_init, T=[2,248]) ---
+  v31-2L-Joint  DB-STE   50.0% (s=1)     |  6.89 MB | BPB=2.0086 (nat96=2.0130, Cls 1.3445 + Wrd 0.6641) | T1=18.32% | 124.1 us/tok | tr=164.1s | dens= 50.5% dead=0/1024 meanT= 95.0 [27..248] sh=1/0/2/0
+  v31-2L-Joint  DB-STE   25.0% (s=2)     |  6.89 MB | BPB=2.0470 (nat96=2.0470, Cls 1.3755 + Wrd 0.6715) | T1=17.16% |  97.2 us/tok | tr=133.0s | dens= 26.4% dead=0/1024 meanT=171.8 [106..248] sh=1/0/2/0
+  v31-2L-Joint  DB-STE   12.5% (s=3)     |  6.89 MB | BPB=2.0988 (nat96=2.0988, Cls 1.3985 + Wrd 0.7003) | T1=16.27% |  86.3 us/tok | tr=124.9s | dens= 13.2% dead=0/1024 meanT=180.0 [60..248] sh=1/0/1/0

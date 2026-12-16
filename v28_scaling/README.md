@@ -64,6 +64,19 @@ python3 v30_scaling_suite.py \
 python3 v28_scaling_law_suite.py --mode report --out-dir ./v28_results
 ```
 
+### 3b. Run `v31` Ternary-Latch Verification & Phase 2 `50m -> 250m` GPU Gate
+```bash
+# 1) 7-way bit-exact CPU<->GPU parity (48 tensors + T_thr + stats_out + eval + generator)
+make test-v31
+
+# 2) Fast 16 MB 2L-Joint (H=768, Hs2=480) 50m -> 250m slope gate (DB-STE 50% & 25%, ~13 min, skips 1g)
+python3 v30_scaling_suite.py \
+    --mode gate_v31 \
+    --density-shifts 1,2 \
+    --data-dir ./v28_data \
+    --out-dir ./v28_results
+```
+
 ### 4. Legacy `v29.1` Flat-Hybrid & Matched Neural Controls
 ```bash
 python3 v28_scaling_law_suite.py --mode sweep_tsetlin --arch v29_1 --scales 50m,250m,1g --budgets 16,64 --data-dir ./v28_data --out-dir ./v28_results

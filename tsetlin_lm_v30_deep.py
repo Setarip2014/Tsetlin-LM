@@ -63,6 +63,8 @@ def load_v30_kernel() -> ctypes.CDLL:
         # 16 V buffers
         p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32,
         p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32, p_i32,
+        # v31 ternary-latch controls + T_thr + stats_out
+        c_i32, c_i32, c_i32, c_i32, p_i16, p_u64,
     ]
     lib.train_v30_deep_epoch_c.restype = None
 
@@ -78,6 +80,8 @@ def load_v30_kernel() -> ctypes.CDLL:
         p_i32, p_i32, p_i8, p_i8, p_i32, p_i32, p_i8, p_i8,
         # Outputs
         p_i32, p_i32, p_u64,
+        # v31 ternary-latch controls + T_thr
+        c_i32, c_i32, p_i16,
     ]
     lib.eval_v30_int8_stream_c.restype = None
     return lib
@@ -171,11 +175,20 @@ class V30DeepCompositionalModule:
         n_mem_heads: int = 16,
         delta_overwrite: int = 1,
         seed: int = 3000,
+        ternary_mode: int = 0,
+        density_shift: int = 2,
+        t_init: int | None = None,
+        t_min: int = 2,
+        t_max: int = 248,
+        shift_adj: int | None = None,
+        rec_shift_adj: int = 0,
     ):
         assert H >= 256 and (H % 256 == 0), f"H must be a multiple of 256 (got {H})"
         assert 0 <= H_s2 <= H and (H_s2 % 4 == 0), f"H_s2 must be 0..H and multiple of 4 (got {H_s2})"
         assert 1 <= n_layers <= 6, f"n_layers must be 1..6 (got {n_layers})"
         assert n_mem_heads in (0, 4, 8, 16), f"n_mem_heads must be 0/4/8/16 (got {n_mem_heads})"
+        assert ternary_mode in (0, 1, 2), f"ternary_mode must be 0/1/2 (got {ternary_mode})"
+        assert 1 <= density_shift <= 5, f"density_shift must be 1..5 (got {density_shift})"
 
         self.lib = lib
         self.N_in = int(N_in)
@@ -188,6 +201,14 @@ class V30DeepCompositionalModule:
         self.use_tok_emb = int(use_tok_emb)
         self.n_mem_heads = int(n_mem_heads)
         self.delta_overwrite = int(delta_overwrite)
+        self.ternary_mode = int(ternary_mode)
+        self.density_shift = int(density_shift)
+        if t_init is None:
+            self.t_init = {1: 128, 2: 192, 3: 216}.get(self.density_shift, 192)
+        else:
+            self.t_init = int(t_init)
+        self.t_min = int(t_min)
+        self.t_max = int(t_max)
 
         # Scale-invariant pure-integer right shifts (accounts for total summed width across layers)
         self.in_u_sh = 1 if K_in >= 6 else 2
@@ -201,6 +222,23 @@ class V30DeepCompositionalModule:
         self.out_cls_rsh = 4 if eff_H <= 256 else (5 if eff_H <= 1024 else 6)
         self.out_wrd_rsh = 2 if eff_Hs2 <= 64 else (3 if eff_Hs2 <= 256 else (4 if eff_Hs2 <= 1024 else 5))
         self.s2_cred_rsh = 6
+
+        # v31: Ternary s in {-1, 0, +1} at 12.5%-50% density shrinks RMS(s) ~5x-8.5x vs v30 int4 [-7,+7].
+        # Keep rec shifts at v30 defaults (rec_shift_adj=0) to avoid slamming W_u_rec into the +-256 tanh
+        # rail, and compensate readout/upward shifts to preserve native T=96 Boltzmann calibration.
+        if self.ternary_mode > 0:
+            adj = (3 if self.density_shift <= 2 else 4) if shift_adj is None else int(shift_adj)
+            radj = int(rec_shift_adj)
+            if radj != 0:
+                self.rec_u_rsh = max(-2, self.rec_u_rsh - min(2, radj))
+                self.rec_g_rsh = max(0, self.rec_g_rsh - radj)
+            self.up_u_rsh = max(0, self.up_u_rsh - min(2, adj))
+            self.up_g_rsh = max(0, self.up_g_rsh - min(2, adj))
+            self.out_cls_rsh = max(0, self.out_cls_rsh - adj)
+            self.out_wrd_rsh = max(0, self.out_wrd_rsh - adj)
+
+        # Per-latch int16 deadband threshold array for v31 homeostasis (even if ternary_mode == 0 for uniform ABI)
+        self.T_thr = np.full((n_layers, H), self.t_init, dtype=np.int16)
 
         rng = np.random.default_rng(seed)
 
@@ -268,6 +306,8 @@ class V30DeepCompositionalModule:
             n += self.W_out_wrd.size
         if self.n_mem_heads > 0:
             n += 2 * self.n_mem_heads
+        if self.ternary_mode == 1:
+            n += self.T_thr.size
         return int(n)
 
     def footprint_bytes(self, include_fixed_tables: bool = True, extra_anchor_bytes: int = 0) -> int:
@@ -286,6 +326,8 @@ class V30DeepCompositionalModule:
             b += 2 * self.n_mem_heads
         # int32 shifted biases
         b += 4 * (self.b_u.size + self.b_g.size + self.b_cls.size + self.b_wrd.size)
+        if self.ternary_mode == 1:
+            b += 2 * self.T_thr.size
         if include_fixed_tables:
             # Shared BPE-8192 vocab (~128 KB) + hierarchy & MH tables (~128 KB)
             b += 256 * 1024
@@ -320,7 +362,8 @@ class V30DeepCompositionalModule:
         step_mem: int = 12,
         wd_shift: int = 10,
         wd_shift_wrd: int = 9,
-    ) -> None:
+        collect_stats: bool = True,
+    ) -> dict[str, float | int]:
         tk_k = ck_k = tv_u = cv_u = wv_u = None
         if mem_codes is not None:
             tk_k, ck_k, tv_u, cv_u, wv_u = mem_codes
@@ -330,6 +373,7 @@ class V30DeepCompositionalModule:
         ]
         m_args = [_ptr(self.M[k], ctypes.c_int32) for k in self._weight_names]
         v_args = [_ptr(self.V[k], ctypes.c_int32) for k in self._weight_names]
+        stats_arr = np.zeros(4, dtype=np.uint64) if collect_stats else None
         self.lib.train_v30_deep_epoch_c(
             len(chunk_order),
             _ptr(chunk_off, ctypes.c_int32),
@@ -356,10 +400,28 @@ class V30DeepCompositionalModule:
             int(step_tok), int(step_mem), int(wd_shift), int(wd_shift_wrd),
             _ptr(exp_lut, ctypes.c_int32), len(exp_lut),
             *w_args, *m_args, *v_args,
+            self.ternary_mode, self.density_shift, self.t_min, self.t_max,
+            _ptr(self.T_thr, ctypes.c_int16), _ptr(stats_arr, ctypes.c_uint64),
         )
+        if stats_arr is None:
+            return {}
+        fires = int(stats_arr[0])
+        steps = int(stats_arr[1])
+        dead = int(stats_arr[2])
+        sum_t = int(stats_arr[3])
+        end_layer = int(active_layer) if int(local_mode) == 0 else (self.n_layers - 1)
+        return {
+            "total_fires": fires,
+            "latch_steps": steps,
+            "density_pct": (100.0 * fires / steps) if steps > 0 else 0.0,
+            "dead_latches": dead,
+            "total_latches": (end_layer + 1) * self.H,
+            "sum_T": sum_t,
+            "mean_T": float(sum_t) / max(1, self.n_layers * self.H),
+        }
 
     def export_quantized_int8(self) -> dict[str, np.ndarray]:
-        return {
+        out = {
             "Wuin8":  _q6_to_i8_np(self.W_u_in),
             "Wgin8":  _q6_to_i8_np(self.W_g_in),
             "Wtoku8": _q6_to_i8_np(self.W_tok_u),
@@ -377,6 +439,9 @@ class V30DeepCompositionalModule:
             "Wmc8":   _q6_to_i8_np(self.W_mem_cls),
             "Wmw8":   _q6_to_i8_np(self.W_mem_wrd),
         }
+        if self.ternary_mode == 1:
+            out["T_thr"] = np.ascontiguousarray(self.T_thr, dtype=np.int16)
+        return out
 
     def eval_stream_int8_cpu(
         self,
@@ -428,6 +493,7 @@ class V30DeepCompositionalModule:
             _ptr(out_cls, ctypes.c_int32),
             _ptr(out_wrd, ctypes.c_int32),
             _ptr(out_ns, ctypes.c_uint64),
+            self.ternary_mode, self.density_shift, _ptr(self.T_thr, ctypes.c_int16),
         )
         us_tok = float(out_ns[0]) / (1000.0 * max(1, N - 1))
         return out_cls, out_wrd, us_tok
@@ -503,7 +569,15 @@ def eval_bpb_from_logits(
     }
 
 
-def run_wt2_cpu_ablations(train_toks: int = 400_000, epochs: int = 2, part: str = "all") -> None:
+def run_wt2_cpu_ablations(
+    train_toks: int = 400_000,
+    epochs: int = 2,
+    part: str = "all",
+    t_init: int | None = None,
+    t_min: int = 2,
+    t_max: int = 248,
+    shift_adj: int | None = None,
+) -> None:
     """
     Fast CPU proof-of-concept ablation suite on WikiText-2 (100% solo, 0 n-gram clauses!):
       1. Bank-Gated Presynaptic Int-eProp parity vs v29 Solo-Q4+Tok (2.0612 BPB)
@@ -554,21 +628,28 @@ def run_wt2_cpu_ablations(train_toks: int = 400_000, epochs: int = 2, part: str 
     va_wo = np.zeros(len(va_sub) + 1, dtype=np.uint64)
     va_wo[1:] = np.cumsum(va_wl)
 
-    def _run_cfg(name, n_layers, H, H_s2, n_mem_heads, delta_ow, local_mode, ep_override=None):
+    def _run_cfg(
+        name, n_layers, H, H_s2, n_mem_heads, delta_ow, local_mode,
+        ep_override=None, ternary_mode=0, density_shift=2, cfg_shift_adj=None,
+    ):
         mod = V30DeepCompositionalModule(
             lib, N_in=N_in, K_in=K_in, V_cls=256, V_wrd=V,
             n_layers=n_layers, H=H, H_s2=H_s2, use_tok_emb=1,
             n_mem_heads=n_mem_heads, delta_overwrite=delta_ow, seed=3000,
+            ternary_mode=ternary_mode, density_shift=density_shift,
+            t_init=t_init, t_min=t_min, t_max=t_max,
+            shift_adj=shift_adj if cfg_shift_adj is None else cfg_shift_adj,
         )
         t0 = time.time()
         n_ep = epochs if ep_override is None else ep_override
+        last_st = {}
         if local_mode == 0 and n_layers > 1:
             for al in range(n_layers):
                 ep_l = 2 if al == 0 else 1
                 for ep in range(ep_l):
                     div = 1 if ep == 0 else 3
                     cord = np.ascontiguousarray(np.random.default_rng(3100 + al * 17 + ep).permutation(nc), dtype=np.int32)
-                    mod.train_epoch_cpu(
+                    last_st = mod.train_epoch_cpu(
                         chunk_off, cord, tr_sub, tok_to_cls, tok_to_loc, cls_off, None, None, None,
                         feat_table, EXP_LUT_NP, mem_codes=mem_codes, local_mode=0, active_layer=al,
                         batch_chunks=16, step_cls=30 // div, step_wrd=30 // div,
@@ -578,7 +659,7 @@ def run_wt2_cpu_ablations(train_toks: int = 400_000, epochs: int = 2, part: str 
             for ep in range(n_ep):
                 div = 1 if ep == 0 else (3 if n_ep == 2 else (2 if ep == 1 else 4))
                 cord = np.ascontiguousarray(np.random.default_rng(3100 + ep * 31).permutation(nc), dtype=np.int32)
-                mod.train_epoch_cpu(
+                last_st = mod.train_epoch_cpu(
                     chunk_off, cord, tr_sub, tok_to_cls, tok_to_loc, cls_off, None, None, None,
                     feat_table, EXP_LUT_NP, mem_codes=mem_codes, local_mode=local_mode, active_layer=0,
                     batch_chunks=16, step_cls=max(2, 30 // div), step_wrd=max(2, 30 // div),
@@ -591,13 +672,20 @@ def run_wt2_cpu_ablations(train_toks: int = 400_000, epochs: int = 2, part: str 
         )
         ev = eval_bpb_from_logits(oc, ow, va_sub, va_bytes, tok_to_cls, tok_to_loc, cls_sizes, va_wo)
         mb = mod.footprint_bytes(include_fixed_tables=False) / (1024.0 * 1024.0)
+        st_txt = ""
+        if last_st:
+            sh_str = f"{mod.rec_u_rsh}/{mod.up_u_rsh}/{mod.out_cls_rsh}/{mod.out_wrd_rsh}"
+            st_txt = (
+                f" | dens={last_st['density_pct']:5.1f}% dead={last_st['dead_latches']}/{last_st['total_latches']}"
+                f" meanT={last_st['mean_T']:5.1f} sh={sh_str}"
+            )
         print(
-            f"  {name:36s} | {mb:5.2f} MB | BPB={ev['bpb_cal']:.4f} "
+            f"  {name:38s} | {mb:5.2f} MB | BPB={ev['bpb_cal']:.4f} "
             f"(nat96={ev['bpb_nat96']:.4f}, Cls {ev['cls_bpb']:.4f} + Wrd {ev['wrd_bpb']:.4f}) | "
-            f"T1={ev['top1']:5.2f}% | {us_tok:5.1f} us/tok | tr={tr_s:5.1f}s",
+            f"T1={ev['top1']:5.2f}% | {us_tok:5.1f} us/tok | tr={tr_s:5.1f}s{st_txt}",
             flush=True,
         )
-        return ev, mod
+        return ev, mod, last_st
 
     if part in ("A", "all"):
         print("\n--- [A] Leaky int8 Presynaptic Int-eProp & Bipolar-Delta Mode Isolation (L=1, H=256, H_s2=64) ---")
@@ -616,14 +704,30 @@ def run_wt2_cpu_ablations(train_toks: int = 400_000, epochs: int = 2, part: str 
         _run_cfg("v30-4L-Casc  (H=256, Hs2=128)",      4, 256, 128, 16, 2, 1)
         _run_cfg("v30-4L-Joint (H=256, Hs2=128)",      4, 256, 128, 16, 2, 2)
 
+    if part in ("v31", "all"):
+        print(f"\n--- [v31] Phase 1 Ternary-Latch Ablation (2L-Joint, H=512, Hs2=128, 16H Hybrid-D, T=[{t_min},{t_max}]) ---")
+        print("  (t_init=%s, shift_adj=%s; sh = rec_u/up_u/out_cls/out_wrd)" % (str(t_init), str(shift_adj)))
+        _run_cfg("v30-2L-Joint  int4 [-7,+7] (ctrl)",   2, 512, 128, 16, 2, 2, ternary_mode=0, density_shift=2)
+        _run_cfg("v31-2L-Joint  DB-STE   50.0% (s=1)",  2, 512, 128, 16, 2, 2, ternary_mode=1, density_shift=1)
+        _run_cfg("v31-2L-Joint  DB-STE   25.0% (s=2)",  2, 512, 128, 16, 2, 2, ternary_mode=1, density_shift=2)
+        _run_cfg("v31-2L-Joint  DB-STE   12.5% (s=3)",  2, 512, 128, 16, 2, 2, ternary_mode=1, density_shift=3)
+        _run_cfg("v31-2L-Joint  k-WTA    12.5% (s=3)",  2, 512, 128, 16, 2, 2, ternary_mode=2, density_shift=3)
+
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="v30 Deep Local-Loss Compositional Tsetlin WT2 CPU Ablations")
+    p = argparse.ArgumentParser(description="v30/v31 Deep Local-Loss Compositional Tsetlin WT2 CPU Ablations")
     p.add_argument("--train-toks", type=int, default=400_000)
     p.add_argument("--epochs", type=int, default=2)
-    p.add_argument("--part", default="all", choices=["A", "B", "all"])
+    p.add_argument("--part", default="all", choices=["A", "B", "v31", "all"])
+    p.add_argument("--t-init", type=int, default=None)
+    p.add_argument("--t-min", type=int, default=2)
+    p.add_argument("--t-max", type=int, default=248)
+    p.add_argument("--shift-adj", type=int, default=None, help="Override v31 right-shift reduction (default: 2 for s<=2, 3 for s>=3)")
     args = p.parse_args()
-    run_wt2_cpu_ablations(train_toks=args.train_toks, epochs=args.epochs, part=args.part)
+    run_wt2_cpu_ablations(
+        train_toks=args.train_toks, epochs=args.epochs, part=args.part,
+        t_init=args.t_init, t_min=args.t_min, t_max=args.t_max, shift_adj=args.shift_adj,
+    )
 
 
 if __name__ == "__main__":

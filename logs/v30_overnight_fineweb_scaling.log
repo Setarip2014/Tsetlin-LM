@@ -1,0 +1,44 @@
+======================================================================================
+[v30] MODE: overnight | FineWeb-Edu WordBoundaryBPE-8192 Wall #3 Scaling Sweep
+Runtime: 5.10 hours (sm_120 GPU, 70 SMs, 15.92 GiB VRAM, 0 floats, 0 BPTT)
+======================================================================================
+
+--- Job 1: tsetlin_v30 (2L-Joint, lm=2, 16H Hybrid-Delta, 100% Compositional, 0 n-grams) ---
+  [tsetlin_v30  50m | 15.36/16 MB | L=2 H=768  Hs2=480 ] Val-100KB BPB=1.7731 (nat96=1.7741, Cls 1.2599+Wrd 0.5132, T1=17.45%) | Val-500KB BPB=1.8023 (T1=17.77%) | 100.3 us/tok | tr=145.8s  (269.4k tok/s)
+  [tsetlin_v30 250m | 15.36/16 MB | L=2 H=768  Hs2=480 ] Val-100KB BPB=1.7583 (nat96=1.7626, Cls 1.2565+Wrd 0.5018, T1=18.15%) | Val-500KB BPB=1.7883 (T1=18.06%) | 100.2 us/tok | tr=237.2s  (269.7k tok/s)
+  [tsetlin_v30   1g | 15.36/16 MB | L=2 H=768  Hs2=480 ] Val-100KB BPB=1.7675 (nat96=1.7711, Cls 1.2569+Wrd 0.5106, T1=18.06%) | Val-500KB BPB=1.7998 (T1=17.98%) | 100.4 us/tok | tr=950.5s  (267.4k tok/s)
+    16MB 1g curve (Val-100K): 64M:1.8133 -> 128M:1.7904 -> 192M:1.7637 -> 254M:1.7675
+  ==> [tsetlin_v30 @ 16 MB] Empirical Scaling Slope: alpha = +0.0006 | Delta BPB = -0.0025
+
+  [tsetlin_v30  50m | 61.54/64 MB | L=2 H=2560 Hs2=2048] Val-100KB BPB=1.7394 (nat96=1.7394, Cls 1.2447+Wrd 0.4947, T1=18.23%) | Val-500KB BPB=1.7699 (T1=18.35%) | 661.7 us/tok | tr=1160.4s (33.8k tok/s)
+  [tsetlin_v30 250m | 61.54/64 MB | L=2 H=2560 Hs2=2048] Val-100KB BPB=1.7145 (nat96=1.7168, Cls 1.2373+Wrd 0.4773, T1=19.23%) | Val-500KB BPB=1.7467 (T1=19.23%) | 661.6 us/tok | tr=1893.8s (33.8k tok/s)
+  [tsetlin_v30   1g | 61.54/64 MB | L=2 H=2560 Hs2=2048] Val-100KB BPB=1.7105 (nat96=1.7115, Cls 1.2323+Wrd 0.4782, T1=19.11%) | Val-500KB BPB=1.7451 (T1=19.18%) | 661.5 us/tok | tr=7576.0s (33.5k tok/s)
+    64MB 1g curve (Val-100K): 64M:1.8063 -> 128M:1.7680 -> 192M:1.7301 -> 254M:1.7105
+  ==> [tsetlin_v30 @ 64 MB] Empirical Scaling Slope: alpha = +0.0048 | Delta BPB = -0.0248
+
+--- Job 2: tsetlin_v30_4L (4L-Joint, lm=2, 16H Hybrid-Delta, 100% Compositional, 0 n-grams) ---
+  [tsetlin_v30_4L 50m | 61.87/64 MB | L=4 H=1536 Hs2=1280] Val-100KB BPB=1.7562 (nat96=1.7566, Cls 1.2517+Wrd 0.5045, T1=18.03%) | Val-500KB BPB=1.7856 (T1=18.24%) | 731.7 us/tok | tr=755.2s  (51.9k tok/s)
+  [tsetlin_v30_4L  1g | 61.87/64 MB | L=4 H=1536 Hs2=1280] Val-100KB BPB=1.7255 (nat96=1.7269, Cls 1.2373+Wrd 0.4882, T1=18.92%) | Val-500KB BPB=1.7550 (T1=19.04%) | 731.5 us/tok | tr=4954.3s (51.3k tok/s)
+    64MB 1g curve (Val-100K): 64M:1.8101 -> 128M:1.7678 -> 192M:1.7340 -> 254M:1.7255
+  ==> [tsetlin_v30_4L @ 64 MB] Empirical Scaling Slope: alpha = +0.0058 | Delta BPB = -0.0306
+
+--- Job 3: Raw Unfiltered Live Rollout Audits (15 x 80 toks, 0 floats, bit-exact int8) ---
+  tsetlin_v30_1g_64mb (61.54 MB, 2L-Joint):
+    [GREEDY] ParenBal= 86.7% | QuoteBal=100.0% | TopicRet(tok/cls)= 20.0%/  0.0% | 4g-Loop= 87.8% (ZeroLoop=  0.0%) | SentEnd= 13.3%
+    [TOP4  ] ParenBal= 93.3% | QuoteBal=100.0% | TopicRet(tok/cls)= 46.7%/ 53.3% | 4g-Loop= 40.3% (ZeroLoop=  0.0%) | SentEnd= 66.7%
+  tsetlin_v30_4L_1g_64mb (61.87 MB, 4L-Joint):
+    [GREEDY] ParenBal=100.0% | QuoteBal= 93.3% | TopicRet(tok/cls)= 20.0%/ 13.3% | 4g-Loop= 87.4% (ZeroLoop=  0.0%) | SentEnd=  6.7%
+    [TOP4  ] ParenBal= 93.3% | QuoteBal= 93.3% | TopicRet(tok/cls)= 33.3%/ 46.7% | 4g-Loop= 35.6% (ZeroLoop=  0.0%) | SentEnd= 66.7%
+
+--- Empirical Scaling Slopes (BPB(D) ~ D^-alpha; Val-500KB) ---
+  deltanet_bf16        @ 16 MB: alpha=+0.0663 | Delta BPB (50m->1g) = -0.2893 (1.6031 -> 1.3138)
+  deltanet_bf16        @ 64 MB: alpha=+0.0861 | Delta BPB (50m->1g) = -0.3494 (1.5403 -> 1.1909)
+  transformer_bf16     @ 16 MB: alpha=+0.0624 | Delta BPB (50m->1g) = -0.2645 (1.5594 -> 1.2949)
+  transformer_bf16     @ 64 MB: alpha=+0.0810 | Delta BPB (50m->1g) = -0.3225 (1.5033 -> 1.1808)
+  tsetlin_v20_v27      @ 16 MB: alpha=-0.0033 | Delta BPB (50m->1g) = +0.0199 (1.8499 -> 1.8698)
+  tsetlin_v20_v27      @ 64 MB: alpha=+0.0155 | Delta BPB (50m->1g) = -0.0808 (1.8192 -> 1.7384)
+  tsetlin_v29_1        @ 16 MB: alpha=-0.0134 | Delta BPB (50m->1g) = +0.0696 (1.7600 -> 1.8296)
+  tsetlin_v29_1        @ 64 MB: alpha=+0.0173 | Delta BPB (50m->1g) = -0.0898 (1.7298 -> 1.6400)
+  tsetlin_v30          @ 16 MB: alpha=+0.0006 | Delta BPB (50m->1g) = -0.0025 (1.8023 -> 1.7998)
+  tsetlin_v30          @ 64 MB: alpha=+0.0048 | Delta BPB (50m->1g) = -0.0248 (1.7699 -> 1.7451)
+  tsetlin_v30_4L       @ 64 MB: alpha=+0.0058 | Delta BPB (50m->1g) = -0.0306 (1.7856 -> 1.7550)
