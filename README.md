@@ -899,6 +899,37 @@ Before revisiting the dense `v30–v32` recurrent track, `v33` pivots back to **
 - **Option B — Learned-Key Memory + Temporal-Credit Reference**: Replace the `16H` frozen hash keys in `DeltaMem` with pure-integer learned-key content-addressed memory/attention, paired with a quick FP32 `GRU` (`0`-BPTT vs. truncated-BPTT) reference on the exact same `0.4M → 2.0M` WT2 split to quantify the `TrCls` gap vs. `1.301`.
 - **Minor `v30–v32` Implementation Notes**: Keep `out_cls_rsh = 4` (not `5`) when benchmarking `4L-Joint` at `H=256`, and note that [`v28_l1adam_step_i16`](v28_scaling/v28_integer_math.h#L117) still uses uncoupled `wd_shift = 10` (harmless at `2.0M`, but can cause slight late-epoch drift over very long `1g` runs).
 
+## `v33` Native Binary-Output Tsetlin LM: ECOC vs. Semantic Binary Tree ([`logs/v33_binary_tsetlin_wt2_cpu.log`](logs/v33_binary_tsetlin_wt2_cpu.log))
+
+To return from `v30–v32`'s dense `int8` RNN back to native bitwise `A ∧ B` Tsetlin conjunctions and `0/1` voting, `v33` adds a **6-bit bit-sliced SWAR Tsetlin Automaton kernel** ([`tsetlin_v33_binary_kernel.c`](tsetlin_v33_binary_kernel.c), 64 literals/`uint64_t`, plane 5 stored contiguously as the 1-bit `inc` inference mask, exact branchless Type Ia/Ib/II, **`0` FP instructions**, **`0` `float`/`double` keywords**, `gcc -O3 -march=native -Wall -Wextra -Werror`) and compares parallel verbose ECOC (`XOR`/`POPCNT`) vs. an autoregressive semantic binary tree (`O(log V)` greedy decode) vs. an Anchored-Clause Binary Tree (`v33-ABT`) on the exact WikiText-2 `BPE-8192` `Val-100KB` split (`25,442` scored tokens incl. post-reset bias tokens; `400k` unigram = `2.6358` BPB / `4.10%` T1; `v30-2L-Joint` `400k` ref = `2.0012` BPB / `18.50%` T1 / `143.1 µs/tok`). *(Floats are used only offline for train-only PPMI-SVD codebook construction and final BPB evaluation.)*
+
+| Track / Model (`WT2 Val-100KB`, `0` FP, `0` BP) | Scale | Size | `Val BPB` (`nat64`) | `Top-1` | `µs/tok` | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `TRAP Naive-13` (ECOC, `no copy`) | `400k (2e)` | `0.28 MB` | `2.624` *(s+u)* | `5.2%` *(raw)* | `26.9 / 60.1` | Only `-0.012` vs unigram |
+| `CTRL Random-64` (ECOC, `no copy`) | `400k (2e)` | `0.33 MB` | `2.581` *(s+u)* | `7.2%` *(raw)* | `20.7 / 48.8` | `54.61%` bit acc |
+| `SimHash-64` (ECOC, `no copy`) | `400k (2e)` | `0.33 MB` | `2.475` *(s+u)* | `5.8%` *(raw)* | `14.6 / 34.4` | Multimodal collision drops raw T1 |
+| `ECOC-64 SimHash` (`+copy, C=2048`) | `400k (2e)` | **`0.54 MB`** | `2.340` *(s+u)* | `14.7%` *(raw)* | `30.7 / 52.8` | `62.72%` bit acc; beats `PCA` (`2.374`) |
+| `ECOC-128 SimHash` (`+copy, C=2048, L<=2`) | `400k (2e)` | `0.72 MB` | `2.371` *(h+u)*\* | **`15.3% / 17.7%`** | `57.8 / 72.1` | Raw `POPCNT` / `s+u` Top-1 |
+| `BS-CTM Naive-13` (`C=768, L~4.8`) | `400k (2e)` | `6.22 MB` | `2.4138` (`2.5068`) | `13.81%` | `15.0` | `f = 12.0` (`1.6%` fire) |
+| `BS-CTM Sem-Bal-13` (`C=768, L~4.9`) | `400k (2e)` | `6.22 MB` | `2.3341` (`2.3401`) | `13.26%` | `15.2` | Beats `Granmo T=64` (`2.3465`, `nat64=2.5453`) |
+| `BS-CTM Huffman` (`C=768, L~5.0`) | `400k (2e)` | `6.22 MB` | `2.3296` (`2.3296`) | `12.90%` | `11.5` | `9.9` avg bits/tok |
+| `BS-CTM Sem-Freq` (`C=768, L~4.9`) | `400k (2e)` | `6.22 MB` | `2.2878` (`2.2878`) | `13.89%` | `11.5` | `f = 11.5` (`1.5%` fire) |
+| **`BS-CTM Sem-Freq L<=2 TA`** (`sw=96`) | `400k (2e)` | `6.22 MB` | **`2.1661`** (`2.1661`) | `15.21%` | `25.6` | `f = 153.7` (`20%`); beats `FRZ L=2` (`2.1904`) |
+| **`ABT Sem-Freq 8MB`** (`+copy, wr=1`) | `400k (3e)` | `8.12 MB` | **`2.1108`** (`2.1108`) | `18.03%` | **`1.0–1.1`** | `~130–143×` faster than `v30` (`4.5–5.0s` tr) |
+| `Byte Sem-Freq` (`C=1024`, 0 tokenizer) | `1.61M B` | `0.40 MB` | `3.5004` (`3.5004`) | `34.89%` | `5.0 / B` | Beats raw `ASCII-8` (`3.6476`) |
+| `Byte ABT Sem-Freq 4MB` (`2ep`) | `1.61M B` | `4.00 MB` | `2.5255` (`2.5255`) | `49.43%` | `0.5 / B` | 4-byte window = ~1 word |
+| **`BS-CTM Sem-Freq L<=2 TA`** (`sw=48`) | `2.0M (1e)` | `6.22 MB` | **`2.0837`** (`2.0837`) | `14.52%` | `14.0` | `-0.0906` vs `0.4M` (`2.1743`); beats `FRZ L=1` (`2.0941`) |
+| **`ABT Sem-Freq 4MB`** (`+copy, wr=2`) | `2.0M (2e)` | `4.12 MB` | **`1.9887`** (`2.0037`) | `18.31%` | **`0.8`** | Beats `2.7M MKN-4 <=4MB` (`2.087`) at `~666×` speed |
+| **`ABT Sem-Freq 8MB`** (`+copy, wr=2`) | `2.0M (2e)` | `8.12 MB` | **`1.9583`** (`1.9835`) | `18.93%` | **`1.4`** | `~30×` faster than `v20 <=8MB` (`1.708`, `42.0 µs`) |
+| **`ABT Sem-Freq 16MB`** (`+copy, wr=2`) | `2.0M (2e)` | `16.12 MB` | **`1.9423`** (`1.9729`) | **`19.44%`** | **`1.7`** | `17.8s` train on 1 CPU core |
+
+*\*`ECOC-128`'s logged `s+u` (`2.751`) was under-calibrated because the trimmed tau scan stopped at `512` before scaling `tau` by `M` (fixed afterward in [`tsetlin_lm_v33_binary.py`](tsetlin_lm_v33_binary.py)).*
+
+- **Key Findings**:
+  - **Semantic-Frequency Tree wins over ECOC**: `Sem-Freq` gives exact calibrated chain-rule BPB (`nat64 == bpb_cal`), zero multimodal collisions, and `0.8–14 µs/tok` `O(log V)` decode, whereas parallel ECOC suffers multimodal centroid collisions (`5.8%` raw T1 without copy) and requires an `8,192`-way `POPCNT`/softmax scan for decoding.
+  - **Clause-density fix & genuine TA learning**: Initial `L_max = 6` clauses over-specialized to `L = 4.91` (`f = 1.5%` firing). Capping `L_max = 2` (`f = 20%`) recovered **`-0.1217` BPB** (`2.2878 → 2.1661`), beat frozen random `L = 2` (`2.1904`, `-0.0243` Val / `-0.0559` Tr), and at `2.0M` **flipped ahead of `FROZEN L = 1`** (`2.0837` vs `2.0941`, `-0.0104` Val / `-0.0335` Tr).
+  - **Pool dilution vs. copy gate**: At `2.0M` (`no copy`), adding 256 raw `+state` bits into the same shared `C = 768` pool slightly diluted local `t-1..t-4` capacity (`2.2439 → 2.2593`), while the direct node-aligned POPCNT `+copy` gate delivered **`-0.1756` BPB** on `BS-CTM` and **`-0.1249` BPB** on `ABT 8MB wr=1`. Coarse `Sem-Bal-13` `d0-7 = 1.4197` (`2.0M`) sits `+0.1316` behind `v30/v32`'s dense `VaCls = 1.2881` at `~10×` faster decode.
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -1069,6 +1100,7 @@ python3 tsetlin_lm_v26_prose_bridge.py --track all --wt2-epochs 2 --ts-epochs 12
 python3 tsetlin_lm_v27_stage2_steering.py --stage all --epochs 2                                        # v27 Joint Stage-1 + Stage-2 Recurrent Entity Steering (WT2 4M / 8M / Full)
 python3 tsetlin_lm_v29_compositional.py --max-toks 0 --epochs 2 --only q4,q4_tok                        # v29 Compositional Upgrades: Sparse signed int4 L1 + TokEmb (WT2 Full, 0 FP)
 make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                                            # v28/v29 Wall #3 Scaling Stack: CMS 0-FP + 5-way CPU/GPU bit-exact parity (see v28_scaling/README.md)
+python3 tsetlin_lm_v33_binary.py --mode all --train-toks 400000                                        # v33 Native Binary-Output Tsetlin LM: ECOC vs Semantic Binary Tree vs ABT + Byte (0 FP)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```

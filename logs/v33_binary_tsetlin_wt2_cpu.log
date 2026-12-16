@@ -1,0 +1,139 @@
+====================================================================================================
+[v33] Native Binary-Output Tsetlin LM (0 FP, 0 Backprop) — Consolidated Verbatim WT2 CPU Log
+Audit: gcc -O3 -march=native -Wall -Wextra -Werror -> GCC_OK | FP_INSN=0 | float/double kw=0
+====================================================================================================
+
+### Track 1: ECOC (+copy, L~5, C=2048, 17-tau full grid) (v33_ecoc.log)
+====================================================================================================
+[v33] Native Binary-Output Tsetlin LM (0 FP, 0 Backprop) | mode=ecoc | train=400,000
+      Ref v30-2L-Joint (400k, 2ep, 6.88MB, 0 clauses): BPB=2.0012 (Cls 1.3354+Wrd 0.6658), T1=18.50%, 143.1us
+====================================================================================================
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.40s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+--- [Track 1] Verbose Semantic ECOC vs Naive-13 Trap (C=2048, 2ep, ctx=+state+mem) ---
+  TRAP Naive-13 (raw ID bits)        | 0.44MB | bit=66.44% ham= 4.36/13  | T1(raw/frq/s+u)= 7.2/ 7.2/ 7.3% | BPB(h+u/s/s+u)=2.615/2.851/2.609 | 29.0/50.7us | f= 20.2 L=5.30 d=0 | 24.2s
+  CTRL Random-64 (no semantics)      | 0.54MB | bit=58.09% ham=26.82/64  | T1(raw/frq/s+u)=14.6/14.6/13.3% | BPB(h+u/s/s+u)=2.507/2.990/2.483 | 27.3/47.2us | f= 19.2 L=5.18 d=0 | 24.6s
+  ECOC-64 SimHash (Boltz, C=2048)    | 0.54MB | bit=62.72% ham=23.86/64  | T1(raw/frq/s+u)=14.7/14.8/16.1% | BPB(h+u/s/s+u)=2.371/2.755/2.340 | 30.7/52.8us | f= 21.2 L=5.29 d=0 | 26.2s
+  ECOC-64 PCA     (Boltz, C=2048)    | 0.54MB | bit=61.03% ham=24.94/64  | T1(raw/frq/s+u)=14.8/14.8/15.9% | BPB(h+u/s/s+u)=2.411/2.849/2.374 | 27.5/47.9us | f= 19.7 L=5.24 d=0 | 24.7s
+
+### Track 1b: ECOC (no-copy fair controls, L~5, C=1024) (v33b.log)
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=3.27s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+=== [A] ECOC Fair Controls (use_copy=0 vs 1, AND high-density L_max=2/3) ===
+  Naive-13   (no copy, L~5)          | 0.28MB | bit=64.75% ham= 4.58/13  | T1(raw/frq/s+u)= 5.2/ 5.2/ 5.4% | BPB(h+u/s/s+u)=2.629/2.904/2.624 | 26.9/60.1us | f= 13.6 L=5.10 d=0 | 20.3s
+  Random-64  (no copy, L~5)          | 0.33MB | bit=54.61% ham=29.05/64  | T1(raw/frq/s+u)= 7.2/ 7.2/ 9.9% | BPB(h+u/s/s+u)=2.599/3.145/2.581 | 20.7/48.8us | f= 14.9 L=4.96 d=0 | 21.5s
+  SimHash-64 (no copy, L~5)          | 0.33MB | bit=59.06% ham=26.20/64  | T1(raw/frq/s+u)= 5.8/ 5.9/10.3% | BPB(h+u/s/s+u)=2.491/2.953/2.475 | 14.6/34.4us | f= 13.7 L=4.96 d=0 | 14.0s
+
+### Track 1c: ECOC Dense (L<=2, trimmed 7-tau grid; M=128 soft tau grid capped at 512) (v33b_ecoc.log)
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=3.42s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+=== [A2] Dense ECOC Controls (L<=2, trimmed tau grid) ===
+  SimHash-64 (no copy, L<=2 C=1024)  | 0.33MB | bit=59.46% ham=25.94/64  | T1(raw/frq/s+u)= 6.4/ 6.4/11.3% | BPB(h+u/s/s+u)=2.465/3.110/2.512 | 33.2/61.9us | f=209.6 L=1.91 d=0 | 56.0s
+  SimHash-64 (+copy, L<=2 C=2048)    | 0.54MB | bit=61.69% ham=24.52/64  | T1(raw/frq/s+u)=12.2/12.2/15.0% | BPB(h+u/s/s+u)=2.409/2.901/2.409 | 42.8/62.8us | f=384.6 L=1.97 d=0 | 95.8s
+  SimHash-64 (+copy, Granmo T=64)    | 0.33MB | bit=58.09% ham=26.82/64  | T1(raw/frq/s+u)= 6.9/ 6.9/10.5% | BPB(h+u/s/s+u)=2.493/2.986/2.452 | 23.8/44.5us | f=202.0 L=1.91 d=0 | 39.2s
+  SimHash-128 (+copy, L<=2 C=2048)   | 0.72MB | bit=60.75% ham=50.24/128 | T1(raw/frq/s+u)=15.3/15.3/17.7% | BPB(h+u/s/s+u)=2.371/3.835/2.751 | 57.8/72.1us | f=386.8 L=1.96 d=0 | 112.7s
+
+### Track 2: Autoregressive Binary Tree (topology, context, feedback, width, ABT) (v33_btree.log)
+====================================================================================================
+[v33] Native Binary-Output Tsetlin LM (0 FP, 0 Backprop) | mode=btree | train=400,000
+      Ref v30-2L-Joint (400k, 2ep, 6.88MB, 0 clauses): BPB=2.0012 (Cls 1.3354+Wrd 0.6658), T1=18.50%, 143.1us
+====================================================================================================
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.53s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+--- [Track 2] Autoregressive Semantic Binary Tree (C=768, 2ep, exact BPB) ---
+  [Tree naive_id] nodes=8191 max_d=13 avg_bits/tok=13.00
+  [Tree random  ] nodes=8191 max_d=13 avg_bits/tok=13.00
+  [Tree sem_bal ] nodes=8191 max_d=13 avg_bits/tok=13.00
+  [Tree huffman ] nodes=8191 max_d=19 avg_bits/tok=10.29
+  [Tree sem_freq] nodes=8191 max_d=20 avg_bits/tok=11.45
+  [Sanity] Sem-Bal-13 bias-only BPB=2.6362 (d0-7=1.6763+d8+=0.9599) vs Unigram=2.6358
+  -- 2a. Tree Topology (C=768, ctx=+state+mem+copy) --
+  Tree Naive-13  (raw ID)            | 6.22MB | Tr=2.3087 BPB=2.4138 (nat64=2.5068, d0-7=1.4999+d8+=0.9139) | T1=13.81% |  15.0us (13.0b) | f= 12.0 L=4.83 d=0 | 13.4s
+  Tree Random-13 (no sem)            | 6.22MB | Tr=2.2155 BPB=2.3625 (nat64=2.3625, d0-7=1.7358+d8+=0.6267) | T1=13.03% |  15.7us (13.0b) | f= 11.4 L=4.93 d=0 | 17.2s
+  Tree Sem-Bal-13                    | 6.22MB | Tr=2.1884 BPB=2.3341 (nat64=2.3401, d0-7=1.4734+d8+=0.8606) | T1=13.26% |  15.2us (13.0b) | f= 11.4 L=4.92 d=0 | 18.3s
+  Tree Huffman   (freq-only)         | 6.22MB | Tr=2.1854 BPB=2.3296 (nat64=2.3296, d0-7=1.6968+d8+=0.6329) | T1=12.90% |  11.5us (9.9b) | f= 12.3 L=5.02 d=0 | 13.0s
+  Tree Sem-Freq  (sem+freq)          | 6.22MB | Tr=2.1380 BPB=2.2878 (nat64=2.2878, d0-7=1.6351+d8+=0.6527) | T1=13.89% |  11.5us (10.7b) | f= 11.5 L=4.91 d=0 | 11.2s
+  -- 2b. Context, Feedback, Clause-Learning & Width Ablations (Sem-Bal-13) --
+  Sem-Bal-13 ctx=local (no state)    | 6.18MB | Tr=2.2931 BPB=2.4932 (nat64=2.4997, d0-7=1.5591+d8+=0.9341) | T1= 8.47% |  14.1us (13.0b) | f= 10.0 L=4.77 d=0 | 10.5s
+  Sem-Bal-13 ctx=+state (no mem)     | 6.20MB | Tr=2.2961 BPB=2.5088 (nat64=2.5229, d0-7=1.5749+d8+=0.9340) | T1= 7.44% |  16.0us (13.0b) | f= 12.7 L=4.95 d=0 | 17.0s
+  Sem-Bal-13 ctx=+state+mem (no cp)  | 6.22MB | Tr=2.2907 BPB=2.4969 (nat64=2.5098, d0-7=1.5629+d8+=0.9340) | T1= 7.73% |  16.6us (13.0b) | f= 12.9 L=5.05 d=0 | 17.6s
+  Sem-Bal-13 Granmo linear T=64      | 6.22MB | Tr=2.1054 BPB=2.3465 (nat64=2.5453, d0-7=1.4741+d8+=0.8724) | T1=13.24% |  11.8us (13.0b) | f= 13.7 L=4.93 d=0 | 16.4s
+  Sem-Bal-13 FROZEN rand clauses     | 6.22MB | Tr=1.9174 BPB=2.2425 (nat64=2.2896, d0-7=1.3997+d8+=0.8429) | T1=13.76% |  12.8us (13.0b) | f=123.1 L=2.00 d=0 | 12.4s
+  Sem-Bal-13 C=256 (2.1 MB)          | 2.14MB | Tr=2.2246 BPB=2.3508 (nat64=2.3685, d0-7=1.4946+d8+=0.8561) | T1=12.97% |   5.4us (13.0b) | f=  8.4 L=4.44 d=0 |  6.1s
+  Sem-Bal-13 C=1536 (12.3 MB)        | 12.32MB | Tr=2.1665 BPB=2.3189 (nat64=2.3189, d0-7=1.4678+d8+=0.8510) | T1=14.36% |  33.6us (13.0b) | f= 18.2 L=5.28 d=0 | 30.2s
+  -- 2c. Anchored-Clause Binary Tree (v33-ABT, exact O(1) lexical conjunctions) --
+  ABT Sem-Bal-13  4MB (no copy)      | 4.12MB | BPB=2.3362 (nat64=2.3409, d0-7=1.4289+d8+=0.9073) | T1=12.85% |   0.8us (13.0b) |  4.2s
+  ABT Sem-Bal-13  8MB (no copy)      | 8.12MB | BPB=2.3252 (nat64=2.3255, d0-7=1.4244+d8+=0.9008) | T1=13.14% |   0.8us (13.0b) |  6.9s
+  ABT Sem-Bal-13  8MB (+copy)        | 8.12MB | BPB=2.1909 (nat64=2.1909, d0-7=1.3685+d8+=0.8224) | T1=16.87% |   2.0us (13.0b) |  7.5s
+  ABT Sem-Freq    8MB (+copy)        | 8.12MB | BPB=2.1108 (nat64=2.1108, d0-7=1.4757+d8+=0.6351) | T1=18.03% |   1.0us (10.8b) |  5.0s
+  ABT Sem-Freq   16MB (+copy)        | 16.12MB | BPB=2.1040 (nat64=2.1040, d0-7=1.4709+d8+=0.6332) | T1=18.16% |   1.5us (10.8b) |  4.8s
+
+### Track 2b: High-Density BS-CTM (L<=2/3, frozen controls) + ABT w_rsh=0 sweep (v33b_bt.log)
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.42s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+=== [B] High-Density BS-CTM on Sem-Freq & Sem-Bal-13 ===
+  Sem-Freq L<=2 TA (C=768, sw=96)    | 6.22MB | Tr=1.9318 BPB=2.1661 (nat64=2.1661, d0-7=1.5416+d8+=0.6245) | T1=15.21% |  25.6us (11.2b) | f=153.7 L=1.94 d=0 | 27.9s
+  Sem-Freq L<=3 TA (C=768, sw=96)    | 6.22MB | Tr=2.0325 BPB=2.2187 (nat64=2.2187, d0-7=1.5886+d8+=0.6301) | T1=14.31% |  21.1us (10.9b) | f= 76.4 L=2.76 d=0 | 25.2s
+  Sem-Freq L<=3 TA (C=768, no cp)    | 6.22MB | Tr=2.1158 BPB=2.3707 (nat64=2.3785, d0-7=1.6733+d8+=0.6974) | T1= 8.38% |  23.4us (10.8b) | f= 80.1 L=2.77 d=0 | 26.2s
+  Sem-Freq L<=2 TA (local, no cp)    | 6.18MB | Tr=2.0482 BPB=2.3141 (nat64=2.3175, d0-7=1.6256+d8+=0.6885) | T1= 9.79% |  12.4us (11.1b) | f=127.4 L=1.89 d=0 | 23.8s
+  Sem-Freq L<=2 TA (+state, no cp)   | 6.20MB | Tr=2.0363 BPB=2.3285 (nat64=2.3373, d0-7=1.6407+d8+=0.6878) | T1= 8.88% |  20.8us (11.2b) | f=159.7 L=1.93 d=0 | 28.5s
+  Sem-Freq FROZEN L=2 (C=768,sw=96)  | 6.22MB | Tr=1.9877 BPB=2.1904 (nat64=2.1904, d0-7=1.5615+d8+=0.6289) | T1=14.77% |  17.9us (11.1b) | f=123.1 L=2.00 d=0 | 22.5s
+  Sem-Freq FROZEN L=2 (C=768,sw=48)  | 6.22MB | Tr=2.0406 BPB=2.1871 (nat64=2.1871, d0-7=1.5487+d8+=0.6384) | T1=14.99% |  12.2us (11.2b) | f=123.1 L=2.00 d=0 | 17.7s
+  Sem-Freq FROZEN L=1 (C=768,sw=48)  | 6.22MB | Tr=2.0368 BPB=2.1637 (nat64=2.1637, d0-7=1.5233+d8+=0.6403) | T1=15.66% |  14.4us (11.3b) | f=313.7 L=1.00 d=0 | 17.5s
+  Sem-Freq FROZEN L=2 (C=1536,sw=48) | 12.32MB | Tr=1.9771 BPB=2.1486 (nat64=2.1486, d0-7=1.5160+d8+=0.6326) | T1=15.75% |  22.7us (11.2b) | f=255.4 L=2.00 d=0 | 25.9s
+  Sem-Bal  L<=2 TA (C=768, sw=96)    | 6.22MB | Tr=2.0340 BPB=2.2365 (nat64=2.2509, d0-7=1.4191+d8+=0.8174) | T1=15.45% |  13.6us (13.0b) | f=153.1 L=1.94 d=0 | 19.7s
+
+=== [C] ABT Sem-Freq Sweep ===
+  ABT Sem-Freq  8MB (no copy)        | 8.12MB | BPB=2.2552 (nat64=2.2552, d0-7=1.5593+d8+=0.6959) | T1=12.53% |   0.8us (10.7b) |  3.6s
+  ABT Sem-Freq  8MB (+copy, wr=0)    | 8.12MB | BPB=2.2628 (nat64=2.3166, d0-7=1.6145+d8+=0.6483) | T1=14.08% |   1.0us (10.8b) |  5.6s
+  ABT Sem-Freq  8MB (+copy, sw=384)  | 8.12MB | BPB=2.2972 (nat64=2.4066, d0-7=1.6512+d8+=0.6460) | T1=13.14% |   1.0us (10.8b) |  5.5s
+  ABT Sem-Freq 16MB (+copy, sw=384)  | 16.12MB | BPB=2.2782 (nat64=2.3666, d0-7=1.6392+d8+=0.6390) | T1=13.75% |   1.6us (10.8b) |  6.6s
+  ABT Sem-Bal  16MB (+copy, sw=384)  | 16.12MB | BPB=2.3605 (nat64=2.5325, d0-7=1.5199+d8+=0.8407) | T1=13.41% |   1.7us (13.0b) |  7.4s
+
+### Track 3: Zero-Tokenizer 8-Bit Raw Byte Binary Tree (v33_byte.log)
+====================================================================================================
+[v33] Native Binary-Output Tsetlin LM (0 FP, 0 Backprop) | mode=byte | train=400,000
+      Ref v30-2L-Joint (400k, 2ep, 6.88MB, 0 clauses): BPB=2.0012 (Cls 1.3354+Wrd 0.6658), T1=18.50%, 143.1us
+====================================================================================================
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=3.23s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+
+--- [Track 3] Zero-Tokenizer 8-Bit Raw Byte Binary Tree (exact same WT2 text!) ---
+  [Byte prep] train=1,611,688 B | val=100,000 B | ascii_8 max_d=8 | sem_freq avg=6.10b
+  Byte ASCII-8   C=1024 (1ep)        | 0.40MB | BPB=3.6476 (nat64=3.6849, d0-7=3.6476+d8+=0.0000) | T1=31.77% |   8.8us (8.0b) | f= 40.0 L=4.44 d=0 | 18.6s
+  Byte Sem-Freq  C=1024 (1ep)        | 0.40MB | BPB=3.5004 (nat64=3.5004, d0-7=3.4221+d8+=0.0783) | T1=34.89% |   5.0us (6.0b) | f= 31.9 L=4.38 d=0 | 16.6s
+  Byte Sem-Freq  C=2048 (1ep)        | 0.79MB | BPB=3.5061 (nat64=3.5061, d0-7=3.4277+d8+=0.0785) | T1=35.57% |   9.2us (6.0b) | f= 50.2 L=4.52 d=0 | 17.3s
+  Byte ABT Sem-Freq 4MB (2ep)        | 4.00MB | BPB=2.5255 (nat64=2.5255, d0-7=2.4574+d8+=0.0681) | T1=49.43% |   0.5us (6.1b) |  3.7s
+
+### Track 4: ABT w_rsh=2 + BS-CTM L<=2 Regularization & 5x Scaling (0.4M -> 2.0M WT2) (v33c_scale.log)
+=== [1] ABT w_rsh=2 & BS-CTM L<=2 Regularization Check (400k WT2) ===
+[WT2 prep] train=400,000 toks (7723/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.46s | Unigram BPB=2.6358 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.495,0.533] flips=21
+  ABT Sem-Freq  4MB (+cp,wr=1)       | 4.12MB | BPB=2.1225 (nat64=2.1225, d0-7=1.4831+d8+=0.6395) | T1=17.53% |   0.9us (10.9b) |  3.0s
+  ABT Sem-Freq  8MB (+cp,wr=1)       | 8.12MB | BPB=2.1108 (nat64=2.1108, d0-7=1.4757+d8+=0.6351) | T1=18.03% |   1.1us (10.8b) |  4.5s
+  ABT Sem-Freq  8MB (+cp,wr=2,sw=192) | 8.12MB | BPB=2.2301 (nat64=2.2301, d0-7=1.5772+d8+=0.6529) | T1=15.17% |   1.1us (10.8b) |  5.8s
+  ABT Sem-Freq  8MB (+cp,wr=2,sw=128) | 8.12MB | BPB=2.2419 (nat64=2.2419, d0-7=1.5826+d8+=0.6593) | T1=15.14% |   1.0us (10.9b) |  5.9s
+  ABT Sem-Freq 16MB (+cp,wr=2,sw=192) | 16.12MB | BPB=2.2284 (nat64=2.2284, d0-7=1.5760+d8+=0.6524) | T1=15.21% |   1.9us (10.9b) |  6.7s
+  BS-CTM Sem-Freq L<=2 sw=48 0.4M    | 6.22MB | Tr=2.0100 BPB=2.1743 (nat64=2.1743, d0-7=1.5404+d8+=0.6339) | T1=15.39% |  13.7us (11.3b) | f=157.0 L=1.93 d=0 | 19.1s
+
+=== [2] 5x Scaling Check: 2.0M (1ep / 2ep) WT2 ===
+[WT2 prep] train=2,000,000 toks (8085/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.82s | Unigram BPB=2.6270 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.499,0.538] flips=15
+  BS-CTM Sem-Freq L<=2 sw=48 2.0M(1e) | 6.22MB | Tr=2.0248 BPB=2.0837 (nat64=2.0837, d0-7=1.4869+d8+=0.5968) | T1=14.52% |  14.0us (11.0b) | f=154.7 L=1.95 d=0 | 44.2s
+  BS-CTM Sem-Freq L<=2 local 2.0M(1e) | 6.18MB | Tr=2.1546 BPB=2.2439 (nat64=2.2439, d0-7=1.5832+d8+=0.6607) | T1= 8.07% |  10.0us (10.8b) | f=125.5 L=1.89 d=0 | 33.7s
+  BS-CTM Sem-Freq L<=2 +st   2.0M(1e) | 6.20MB | Tr=2.1624 BPB=2.2593 (nat64=2.2593, d0-7=1.5930+d8+=0.6663) | T1= 7.90% |  13.5us (10.9b) | f=161.7 L=1.93 d=0 | 42.3s
+  BS-CTM Sem-Freq FRZ L=1    2.0M(1e) | 6.22MB | Tr=2.0583 BPB=2.0941 (nat64=2.0941, d0-7=1.4821+d8+=0.6120) | T1=14.98% |  14.2us (11.0b) | f=305.7 L=1.00 d=0 | 41.3s
+  BS-CTM Sem-Bal  L<=2 sw=48 2.0M(1e) | 6.22MB | Tr=2.1300 BPB=2.1693 (nat64=2.1813, d0-7=1.4197+d8+=0.7496) | T1=15.01% |  14.0us (13.0b) | f=157.8 L=1.95 d=0 | 46.2s
+  ABT Sem-Freq  4MB (+cp,wr=2) 2.0M  | 4.12MB | BPB=1.9887 (nat64=2.0037, d0-7=1.3826+d8+=0.6061) | T1=18.31% |   0.8us (10.9b) | 11.0s
+  ABT Sem-Freq  8MB (+cp,wr=2) 2.0M  | 8.12MB | BPB=1.9583 (nat64=1.9835, d0-7=1.3637+d8+=0.5946) | T1=18.93% |   1.4us (10.9b) | 16.4s
+  ABT Sem-Freq 16MB (+cp,wr=2) 2.0M  | 16.12MB | BPB=1.9423 (nat64=1.9729, d0-7=1.3539+d8+=0.5884) | T1=19.44% |   1.7us (10.9b) | 17.8s
+
+### Track 4b: ABT w_rsh=1 Scaling (2.0M & 2.7M Full WT2) (v33c_abt_wr1.log)
+[WT2 prep] train=2,000,000 toks (8085/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=3.33s | Unigram BPB=2.6270 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.504 [0.499,0.538] flips=15
+  ABT Sem-Freq 4MB (+cp,wr=1) 2.0M   | 4.12MB | BPB=2.0456 (nat64=2.0456, d0-7=1.4364+d8+=0.6093) | T1=16.56% |   0.9us (11.3b) | 16.1s
+  ABT Sem-Freq 8MB (+cp,wr=1) 2.0M   | 8.12MB | BPB=1.9987 (nat64=1.9987, d0-7=1.4085+d8+=0.5902) | T1=17.77% |   1.1us (11.2b) | 33.9s
+  ABT Sem-Freq 16MB (+cp,wr=1) 2.0M  | 16.12MB | BPB=1.9720 (nat64=1.9720, d0-7=1.3916+d8+=0.5804) | T1=18.61% |   1.8us (11.2b) | 25.3s
+  ABT Sem-Freq 8MB (nocp,wr=1) 2.0M  | 8.12MB | BPB=2.1236 (nat64=2.1236, d0-7=1.4791+d8+=0.6445) | T1=12.75% |   0.9us (11.2b) | 34.3s
+[WT2 prep] train=2,698,410 toks (8126/8192 vocab seen) | val=25,443 toks (100,000 B) | SVD=2.98s | Unigram BPB=2.6267 (T1=4.10%) | parity=[139, 140, 65535] | c64 p1=0.502 [0.499,0.511] flips=7
+  ABT Sem-Freq 4MB (+cp,wr=1) 2.7M(full) | 4.12MB | BPB=2.0669 (nat64=2.0669, d0-7=1.4372+d8+=0.6298) | T1=16.40% |   0.9us (11.0b) | 21.2s
+  ABT Sem-Freq 8MB (+cp,wr=1) 2.7M(full) | 8.12MB | BPB=2.0093 (nat64=2.0093, d0-7=1.4054+d8+=0.6039) | T1=17.38% |   1.1us (11.0b) | 31.7s
+  ABT Sem-Freq 16MB (+cp,wr=1) 2.7M(full) | 16.12MB | BPB=1.9725 (nat64=1.9725, d0-7=1.3826+d8+=0.5900) | T1=18.55% |   1.5us (11.0b) | 36.2s
+  ABT Sem-Freq 8MB (nocp,wr=1) 2.7M(full) | 8.12MB | BPB=2.1286 (nat64=2.1286, d0-7=1.4731+d8+=0.6556) | T1=14.10% |   0.9us (11.0b) | 26.3s
+
