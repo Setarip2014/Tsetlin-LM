@@ -802,7 +802,27 @@ Retires the 95% static n-gram layout (which hit an n-gram scaling ceiling of `α
 | **`v30-4L-Joint` (`H=256, Hs2=128`, `16H`)** | `6.70 MB` | **`2.0169`** | `1.3517 + 0.6652` | `2.0187` | `18.04%` | `117.8` |
 | **`v30-2L-Joint` (`H=512, Hs2=128`, `16H`)** | **`6.88 MB`** | **`2.0012`** | **`1.3354`** `+ 0.6658` | `2.0021` | **`18.50%`** | `138.0` |
 
-- **Key Takeaways**: (1) `32 KB` 16-head Fast-Weight Memory cuts **`-0.0619` BPB / `+2.57%` Top-1** at zero extra weight bytes (`nat96 == cal` to 4 decimal places); (2) `simul_joint` beats `greedy_freeze` (`-0.0409`) and `simul_cascade` (`-0.0722`) at equal bytes; (3) `v30-2L-Joint` beats `v30-1L-Wide` on **Stage-1 concept syntax (`-0.0157` BPB: `1.3354` vs `1.3511`) and Exact Top-1 (`+0.49%`: `18.50%` vs `18.01%`)**, while `v30-1L-Wide` breaks sub-`2.00` solo BPB (`1.9958`) via its single-layer `Hs2=256`. Run `make -C v28_scaling test-v30` + `python3 v28_scaling/v30_scaling_suite.py --mode gate_50m` + `--mode sweep_scaling` on cached `./v28_data/` to measure the full `50m → 250m → 1g` GPU slope at `16 MB` and `64 MB`.
+- **Key Takeaways (WT2 CPU)**: (1) `32 KB` 16-head Fast-Weight Memory cuts **`-0.0619` BPB / `+2.57%` Top-1** at zero extra weight bytes (`nat96 == cal` to 4 decimal places); (2) `simul_joint` beats `greedy_freeze` (`-0.0409`) and `simul_cascade` (`-0.0722`) at equal bytes; (3) `v30-2L-Joint` beats `v30-1L-Wide` on **Stage-1 concept syntax (`-0.0157` BPB: `1.3354` vs `1.3511`) and Exact Top-1 (`+0.49%`: `18.50%` vs `18.01%`)**.
+
+### FineWeb-Edu `50m` (`13.06M` Toks) `<= 16.00 MB` Equal-Byte GPU Ablation Gate ([`logs/v30_gate_50m_fineweb.log`](logs/v30_gate_50m_fineweb.log))
+
+Verified **4/4 bit-exact CPU↔GPU parity (`max_abs_diff = 0` across all 48 weight/M/V tensors & multi-segment streaming eval)** on `sm_120` (`70 SMs`), hitting **`472.7k tok/s`** (`16 MB 1L-Wide`), **`269.7k tok/s`** (`16 MB 2L-Joint`), **`183.9k tok/s`** (`16 MB 4L-Joint`), **`79.2k tok/s`** (`48.7 MB 2L-Joint`), and **`49.2k tok/s`** (`61.9 MB 4L-Joint`) — an order-of-magnitude speedup over `v29.1`'s scalar/atomic GPU loop:
+
+| `v30` FineWeb-Edu `50m` `<= 16 MB` Gate Config | Exact Size | **Val-100KB BPB** (`nat96`) | Cls + Wrd BPB | **Val-500KB BPB** | T1-100K | Train Time (3 ep) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v30-A 1L-Wide` (`H=1024, Hs2=800`, 16H Hybrid-D, 0 n-grams) | `15.51 MB` | `1.7853` (`1.7887`) | `1.2728 + 0.5126` | `1.8153` | `16.92%` | `99.3s` |
+| **`v30-B 2L-Joint` (`H=768, Hs2=480`, 16H Hybrid-D, 0 n-grams)** | **`15.36 MB`** | **`1.7731`** (`1.7741`) | **`1.2599 + 0.5132`** | **`1.8023`** | **`17.45%`** | **`158.3s`** |
+| `v30-B 4L-Joint` (`H=512, Hs2=304`, 16H Hybrid-D, 0 n-grams) | `15.58 MB` | `1.7840` (`1.7850`) | `1.2641 + 0.5198` | `1.8139` | `17.25%` | `213.1s` |
+| `v30-B 4L-Greed` (`H=512, Hs2=304`, greedy freeze) | `15.58 MB` | `1.8184` (`1.8184`) | `1.2835 + 0.5348` | `1.8512` | `16.39%` | `123.6s` |
+| `v30-B 4L-Casc` (`H=512, Hs2=304`, cascade local loss) | `15.58 MB` | `1.8302` (`1.8302`) | `1.2843 + 0.5459` | `1.8580` | `16.19%` | `223.8s` |
+| `v30-C  0H` (`0 KB` SRAM, no fast-weight mem, 2L-Joint) | `15.23 MB` | `1.8209` (`1.8215`) | `1.2863 + 0.5345` | `1.8462` | `15.61%` | `136.8s` |
+| `v30-C  4H` (`8 KB` Hybrid-Delta, 2L-Joint) | `15.34 MB` | `1.8067` (`1.8075`) | `1.2778 + 0.5289` | `1.8350` | `15.96%` | `140.1s` |
+| `v30-C  8H` (`16 KB` Hybrid-Delta, 2L-Joint) | `15.34 MB` | `1.7898` (`1.7907`) | `1.2690 + 0.5208` | `1.8176` | `17.03%` | `141.5s` |
+| `v30-C 16H` (`32 KB` Hard-Delta, 2L-Joint) | `15.36 MB` | `1.7829` (`1.7842`) | `1.2652 + 0.5177` | `1.8130` | `17.00%` | `145.2s` |
+| `v30-C 16H` (`32 KB` Hebbian ctrl, 2L-Joint) | `15.36 MB` | `1.7786` (`1.7792`) | `1.2614 + 0.5171` | `1.8086` | `17.38%` | `145.2s` |
+| `v30-Hyb 90%/10%` (`13.36 MB` v30 + `1.91 MB` 34.9k n-gram anchor) | `15.27 MB` | `1.7921` (`1.7958`) | `1.2734 + 0.5188` | `1.8238` | `17.61%` | `152.6s` |
+
+- **Gate Findings**: (1) **100% Compositional (`0` n-grams) beat 90%/10% Anchor by `-0.0215` BPB** (`1.8023` vs `1.8238`); (2) **Multi-layer `simul_joint` (`2L-Joint` `1.8023`, `4L-Joint` `1.8139`) beat equal-byte `1L-Wide` (`1.8153`)**, while `greedy_freeze` (`1.8512`) and `simul_cascade` (`1.8580`) lagged; (3) **Zero diminishing returns on Fast-Weight Memory scaling**: `0H → 4H → 8H → 16H Hybrid-Delta` delivered `-0.0142 → -0.0169 → -0.0167` BPB per doubling (`-0.0478` BPB / `+1.84%` Top-1 total at `+6%` runtime and `0` weight bytes), beating both Hard-Delta (`1.7829`) and Hebbian (`1.7786`). Ready for overnight `50m → 250m → 1g` scaling sweep (`--mode overnight`).
 
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 

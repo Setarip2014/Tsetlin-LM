@@ -49,15 +49,18 @@ python3 v30_scaling_suite.py \
     --data-dir ./v28_data \
     --out-dir ./v28_results
 
-# 2) Run the auto-selected winning v30 recipe across 50m -> 250m -> 1g at BOTH 16 MB and 64 MB
+# 2) Run full unattended overnight Wall #3 suite:
+#    Job 1: 2L-Joint (16 & 64 MB, 50m -> 250m -> 1g) + per-16-shard Val-100K curve
+#    Job 2: 4L-Joint (64 MB, 50m & 1g) + per-16-shard Val-100K curve
+#    Job 3: 15x80-tok pure-integer live rollout audit (Greedy + K=4) on 1g 64 MB checkpoints
+#    Job 4: Full multi-way Wall #3 scaling report
 python3 v30_scaling_suite.py \
-    --mode sweep_scaling \
-    --scales 50m,250m,1g \
-    --budgets 16,64 \
+    --mode overnight \
+    --eval-every-shards 16 \
     --data-dir ./v28_data \
     --out-dir ./v28_results
 
-# 3) Print complete 5-way Wall #3 comparison table & empirical power-law slopes alpha
+# (Or run individual stages separately: --mode sweep_scaling, --mode rollout_audit --ckpt ..., and report)
 python3 v28_scaling_law_suite.py --mode report --out-dir ./v28_results
 ```
 

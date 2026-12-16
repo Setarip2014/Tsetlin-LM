@@ -1,0 +1,59 @@
+==============================================================================
+[v30] MODE: verify_v30 (4-Way Bit-Exact CPU<->GPU Parity + __dp4a Throughput)
+==============================================================================
+  CUDA Device: sm_120 | 70 SMs | 15.92 GiB VRAM
+  [1/4] Train simul_joint (L=3, H=256, Hs2=128, 16H Hybrid-D, +base): max_abs_diff = 0 (all 48 tensors) | CPU=172.9ms vs GPU=75.3ms [PASS]
+  [2/4] Train simul_casc  (L=2, H=512, Hs2=128, 8H  Hard-D,  solo): max_abs_diff = 0 (all 48 tensors) | CPU=253.0ms vs GPU=68.9ms [PASS]
+  [3/4] Train greedy_frz  (L=2, H=256, Hs2=64,  16H Hebbian, al=1): max_abs_diff = 0 (all 48 tensors) | CPU=81.8ms vs GPU=37.7ms [PASS]
+  [4/4] Eval Stream (multi-seg resets): cls_diff=0, wrd_diff=0 [PASS]
+  [ALL PASS] v30 __dp4a CUDA trainer & evaluator are 100.000% BIT-EXACT with C99 CPU!
+
+  [Throughput Bench] Measuring real __dp4a GPU speed at V=8,192 (131,072 toks = 512x256 chunks):
+    16MB-4L-Joint (L=4, H=512,  Hs2=304)   | 15.58 MB |   176.8k tok/s | 50m=73.9s/ep | 1g=24.0 min/ep
+    16MB-1L-Wide  (L=1, H=1024, Hs2=704)   | 14.76 MB |   402.0k tok/s | 50m=32.5s/ep | 1g=10.5 min/ep
+    64MB-4L-Joint (L=4, H=1536, Hs2=1280)  | 61.87 MB |    49.2k tok/s | 50m=265.4s/ep | 1g=86.1 min/ep
+    64MB-2L-Joint (L=2, H=2048, Hs2=1664)  | 48.72 MB |    79.2k tok/s | 50m=164.9s/ep | 1g=53.5 min/ep
+
+==================================================================================
+[v30] MODE: gate_50m | Fast 50m (13.06M tok) <= 16.00 MB Equal-Byte Ablation Gate
+==================================================================================
+
+--- [Check 1/3] Width vs. Local-Loss Depth (100% Compositional, 0 n-grams, <=16 MB) ---
+  v30-A 1L-Wide  (H=1024, Hs2=800)       | 15.51 MB | Val-100K=1.7853 (nat96=1.7887, Cls 1.2728+Wrd 0.5126, T1=16.92%) | Val-500K=1.8153 |  99.3s (472.7k tok/s peak)
+  v30-B 2L-Joint (H=768,  Hs2=480)       | 15.36 MB | Val-100K=1.7731 (nat96=1.7741, Cls 1.2599+Wrd 0.5132, T1=17.45%) | Val-500K=1.8023 | 158.3s (269.7k tok/s)
+  v30-B 4L-Joint (H=512,  Hs2=304)       | 15.58 MB | Val-100K=1.7840 (nat96=1.7850, Cls 1.2641+Wrd 0.5198, T1=17.25%) | Val-500K=1.8139 | 213.1s (183.9k tok/s)
+  v30-B 4L-Greed (H=512,  Hs2=304, frz)  | 15.58 MB | Val-100K=1.8184 (nat96=1.8184, Cls 1.2835+Wrd 0.5348, T1=16.39%) | Val-500K=1.8512 | 123.6s
+  v30-B 4L-Casc  (H=512,  Hs2=304, casc) | 15.58 MB | Val-100K=1.8302 (nat96=1.8302, Cls 1.2843+Wrd 0.5459, T1=16.19%) | Val-500K=1.8580 | 223.8s
+  => Check 1 Winner: v30-B 2L-Joint (H=768, Hs2=480) (Val-500K BPB = 1.8023)
+
+--- [Check 2/3] Isolated Fast-Weight Memory Ablation (0/8/16/32 KB SRAM on Check-1 Winner) ---
+  v30-C  0H ( 0 KB SRAM, no mem)         | 15.23 MB | Val-100K=1.8209 (nat96=1.8215, Cls 1.2863+Wrd 0.5345, T1=15.61%) | Val-500K=1.8462 | 136.8s
+  v30-C  4H ( 8 KB Hybrid-Delta)         | 15.34 MB | Val-100K=1.8067 (nat96=1.8075, Cls 1.2778+Wrd 0.5289, T1=15.96%) | Val-500K=1.8350 | 140.1s
+  v30-C  8H (16 KB Hybrid-Delta)         | 15.34 MB | Val-100K=1.7898 (nat96=1.7907, Cls 1.2690+Wrd 0.5208, T1=17.03%) | Val-500K=1.8176 | 141.5s
+  v30-C 16H (32 KB Hard-Delta)           | 15.36 MB | Val-100K=1.7829 (nat96=1.7842, Cls 1.2652+Wrd 0.5177, T1=17.00%) | Val-500K=1.8130 | 145.2s
+  v30-C 16H (32 KB Hebbian ctrl)         | 15.36 MB | Val-100K=1.7786 (nat96=1.7792, Cls 1.2614+Wrd 0.5171, T1=17.38%) | Val-500K=1.8086 | 145.2s
+  v30-C 16H (32 KB Hybrid-Delta, winner) | 15.36 MB | Val-100K=1.7731 (nat96=1.7741, Cls 1.2599+Wrd 0.5132, T1=17.45%) | Val-500K=1.8023 | 158.3s
+  => Check 2 Winner: v30-B 2L-Joint + 16H Hybrid-Delta (Val-500K BPB = 1.8023)
+
+--- [Check 3/3] 100% Compositional vs. 90%/10% Lean Lexical Anchor (<= 16.00 MB) ---
+  [Lean Anchor 50m] Packed 1.91 / 2.00 MB (thr=10, active_cl=34,870, nnz=913,119) in 4.1s
+  v30-Hyb 90% Compositional + 10% Anchor | 15.27 MB | Val-100K=1.7921 (nat96=1.7958, Cls 1.2734+Wrd 0.5188, T1=17.61%) | Val-500K=1.8238 | 152.6s
+
+======================================================================================================
+v30 50m (13.06M tok) <= 16.00 MB ABLATION GATE SUMMARY (vs v29.1 16MB = 1.7335 / 1.7600)
+======================================================================================================
+Config                                   |   Size | Val-100K | Val-500K | T1-100K | us/tok |  Train
+------------------------------------------------------------------------------------------------------
+v30-A 1L-Wide  (H=1024, Hs2=800)         | 15.51M |   1.7853 |   1.8153 |  16.92% |   70.4 |  99.3s
+v30-B 2L-Joint (H=768,  Hs2=480)         | 15.36M |   1.7731 |   1.8023 |  17.45% |  100.6 | 158.3s *
+v30-B 4L-Joint (H=512,  Hs2=304)         | 15.58M |   1.7840 |   1.8139 |  17.25% |  132.9 | 213.1s
+v30-B 4L-Greed (H=512,  Hs2=304, frz)    | 15.58M |   1.8184 |   1.8512 |  16.39% |  133.0 | 123.6s
+v30-B 4L-Casc  (H=512,  Hs2=304, casc)   | 15.58M |   1.8302 |   1.8580 |  16.19% |  132.8 | 223.8s
+v30-C  0H ( 0 KB SRAM, no mem)           | 15.23M |   1.8209 |   1.8462 |  15.61% |   91.6 | 136.8s
+v30-C  4H ( 8 KB Hybrid-Delta)           | 15.34M |   1.8067 |   1.8350 |  15.96% |   95.4 | 140.1s
+v30-C  8H (16 KB Hybrid-Delta)           | 15.34M |   1.7898 |   1.8176 |  17.03% |   96.9 | 141.5s
+v30-C 16H (32 KB Hard-Delta)             | 15.36M |   1.7829 |   1.8130 |  17.00% |  100.4 | 145.2s
+v30-C 16H (32 KB Hebbian ctrl)           | 15.36M |   1.7786 |   1.8086 |  17.38% |  100.4 | 145.2s
+v30-Hyb 90% Compositional + 10% Anchor   | 15.27M |   1.7921 |   1.8238 |  17.61% |   99.7 | 152.6s
+======================================================================================================
+Winner: preset=2L, local_mode=2 (simul_joint), n_mem_heads=16, delta_mode=2 (Hybrid-Delta), use_anchor_10pct=False

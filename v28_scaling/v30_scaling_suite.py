@@ -422,6 +422,7 @@ def load_v28_cached_env(data_dir: Path) -> dict[str, Any]:
         "val_100k": val_100k, "val_100k_bytes": val_100k_bytes, "wo_100k": _make_wrd_off(val_100k),
         "val_500k": val_500k, "val_500k_bytes": val_500k_bytes, "wo_500k": _make_wrd_off(val_500k),
         "cls_tok": cls_tok, "loc_tok": loc_tok, "cls_off": cls_off, "cls_sizes": cls_sizes,
+        "cls_members": cls_members,
         "pos_tok": pos_tok, "mh_bits": mh_bits, "is_glue": is_glue, "rare_tok": rare_tok,
         "feat_table": feat_table, "N_in": 512, "K_in": int(feat_table.shape[1]),
         "mem_codes": mem_codes, "exp_lut": np.ascontiguousarray(EXP_LUT_NP, dtype=np.int32),
@@ -613,6 +614,30 @@ class LeanLexicalAnchor:
         return bcls, bwrd, wo
 
 
+def save_v30_int8_ckpt(
+    ckpt_path: Path,
+    mod: V30DeepCompositionalModule,
+    meta: dict[str, Any],
+) -> None:
+    """Save compact quantized int8/int32 inference weights + config metadata (.npz, ~16/62 MB)."""
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    q = mod.export_quantized_int8()
+    full_meta = {
+        "N_in": mod.N_in, "K_in": mod.K_in, "V_cls": mod.V_cls, "V_wrd": mod.V_wrd,
+        "n_layers": mod.n_layers, "H": mod.H, "H_s2": mod.H_s2,
+        "use_tok_emb": mod.use_tok_emb, "n_mem_heads": mod.n_mem_heads,
+        "delta_overwrite": mod.delta_overwrite,
+        "in_u_sh": mod.in_u_sh, "in_g_rsh": mod.in_g_rsh,
+        "rec_u_rsh": mod.rec_u_rsh, "rec_g_rsh": mod.rec_g_rsh,
+        "up_u_rsh": mod.up_u_rsh, "up_g_rsh": mod.up_g_rsh,
+        "out_cls_rsh": mod.out_cls_rsh, "out_wrd_rsh": mod.out_wrd_rsh,
+        **meta,
+    }
+    np.savez(ckpt_path, meta_json=np.array(json.dumps(full_meta)), **q)
+    mb = ckpt_path.stat().st_size / (1024.0 * 1024.0)
+    print(f"    [Ckpt] Saved quantized int8 checkpoint -> {ckpt_path} ({mb:.2f} MB)", flush=True)
+
+
 def train_and_eval_v30_run(
     lib_cpu,
     lib_cu,
@@ -626,6 +651,8 @@ def train_and_eval_v30_run(
     chunk_len: int = 256,
     epochs_50m: int = 3,
     seed: int = 3000,
+    eval_every_shards: int = 16,
+    save_ckpt_path: Path | None = None,
 ) -> dict[str, Any]:
     """Train one full v30 configuration on GPU across shards with smooth integer step annealing & eval."""
     ids_all = np.fromfile(data_dir / f"train_{scale}.u16", dtype=np.uint16)
@@ -645,9 +672,16 @@ def train_and_eval_v30_run(
     local_mode = int(cfg["local_mode"])
     solo_scale = 1.0 if anchor is None else 0.70
 
+    # Pre-extract optional anchor base on Val-100KB once so mid-epoch Val-100K evals are instant (~50ms)
+    bc100 = bw100 = bc500 = bw500 = None
+    if anchor is not None:
+        bc100, bw100, _ = anchor.extract_base(env["val_100k"])
+        bc500, bw500, _ = anchor.extract_base(env["val_500k"])
+
     # Precompute total shard steps for smooth pure-integer cosine-like step annealing
     n_shards = (N_all + shard_toks - 1) // shard_toks
     total_passes = n_epochs * n_shards
+    val_100k_curve: list[dict[str, Any]] = []
 
     def _steps_for_progress(prog: float) -> tuple[int, int, int, int, int, int]:
         # Smooth 4-stage pure-integer schedule (mirrors neural 10x cosine decay!)
@@ -665,11 +699,38 @@ def train_and_eval_v30_run(
         sm = max(2, int(round(sm * solo_scale)))
         return sc, sc, sw, sg, sw, sm
 
+    def _eval_val100k_mid(ep_idx: int, si_1: int, toks_seen: int, s_cls: int, s_w: int, elapsed_s: float) -> None:
+        oc_m, ow_m, _ = eval_v30_stream_gpu(
+            lib_cu, mod, env["val_100k"], env["feat_table"], env["cls_tok"], env["cls_off"], env["wo_100k"],
+            mem_codes=env["mem_codes"],
+        )
+        ev_m = eval_bpb_from_logits(
+            oc_m, ow_m, env["val_100k"], env["val_100k_bytes"],
+            env["cls_tok"], env["loc_tok"], env["cls_sizes"], env["wo_100k"], bc100, bw100,
+        )
+        pt = {
+            "epoch": ep_idx + 1, "shard": si_1, "n_shards": n_shards,
+            "toks_seen": int(toks_seen), "step_cls": int(s_cls), "step_w": int(s_w),
+            "val_100k_bpb": round(ev_m["bpb_cal"], 4),
+            "val_100k_nat96_bpb": round(ev_m["bpb_nat96"], 4),
+            "val_100k_cls_bpb": round(ev_m["cls_bpb"], 4),
+            "val_100k_wrd_bpb": round(ev_m["wrd_bpb"], 4),
+            "val_100k_top1": round(ev_m["top1"], 2),
+            "elapsed_sec": round(elapsed_s, 1),
+        }
+        val_100k_curve.append(pt)
+        print(
+            f"      [Val-100K @ shard {si_1:2d}/{n_shards} ({toks_seen/1e6:5.1f}M toks, step={s_cls}/{s_w})] "
+            f"BPB={ev_m['bpb_cal']:.4f} (nat96={ev_m['bpb_nat96']:.4f}, "
+            f"Cls {ev_m['cls_bpb']:.4f}+Wrd {ev_m['wrd_bpb']:.4f}, T1={ev_m['top1']:.2f}%) | {elapsed_s/60.0:4.1f} min",
+            flush=True,
+        )
+
     t_start = time.time()
     if local_mode == 0 and mod.n_layers > 1:
         # Greedy freeze: train layer 0..L-1 sequentially
         pass_idx = 0
-        total_g = mod.n_layers * max(1, n_epochs // 2 if n_epochs > 1 else 1) * n_shards
+        total_g = (max(1, n_epochs - 1) + (mod.n_layers - 1)) * n_shards
         for al in range(mod.n_layers):
             ep_l = max(1, n_epochs - 1) if al == 0 else 1
             for ep in range(ep_l):
@@ -721,21 +782,19 @@ def train_and_eval_v30_run(
                     step_w=s_w, step_g=s_g, step_tok=s_tok, step_mem=s_mem,
                 )
                 pass_idx += 1
-                if n_shards >= 8 and ((si + 1) % max(1, n_shards // 4) == 0 or si + 1 == n_shards):
+                si_1 = si + 1
+                if n_shards >= 8 and (si_1 % max(1, n_shards // 4) == 0 or si_1 == n_shards):
                     el = time.time() - t_ep
                     tps = s1 / max(1e-6, el)
-                    print(f"      shard {si+1:2d}/{n_shards} (step={s_cls}/{s_w}) | {tps/1e3:6.1f}k tok/s | {el:5.1f}s", flush=True)
+                    print(f"      shard {si_1:2d}/{n_shards} (step={s_cls}/{s_w}) | {tps/1e3:6.1f}k tok/s | {el:5.1f}s", flush=True)
+                if eval_every_shards > 0 and n_shards >= eval_every_shards and (si_1 % eval_every_shards == 0) and (si_1 < n_shards):
+                    _eval_val100k_mid(ep, si_1, ep * N_all + s1, s_cls, s_w, time.time() - t_start)
             ep_s = time.time() - t_ep
             print(f"    ep {ep+1}/{n_epochs} done in {ep_s:.1f}s ({N_all / max(1e-6, ep_s) / 1e3:.1f}k tok/s)", flush=True)
 
     train_sec = time.time() - t_start
 
     # Fast GPU bit-exact int8 streaming evaluation on Val-100KB and Val-500KB!
-    bc100 = bw100 = bc500 = bw500 = None
-    if anchor is not None:
-        bc100, bw100, _ = anchor.extract_base(env["val_100k"])
-        bc500, bw500, _ = anchor.extract_base(env["val_500k"])
-
     oc100, ow100, us100 = eval_v30_stream_gpu(
         lib_cu, mod, env["val_100k"], env["feat_table"], env["cls_tok"], env["cls_off"], env["wo_100k"],
         mem_codes=env["mem_codes"],
@@ -753,7 +812,19 @@ def train_and_eval_v30_run(
         env["cls_tok"], env["loc_tok"], env["cls_sizes"], env["wo_500k"], bc500, bw500,
     )
 
-    return {
+    if val_100k_curve:
+        val_100k_curve.append({
+            "epoch": n_epochs, "shard": n_shards, "n_shards": n_shards,
+            "toks_seen": int(n_epochs * N_all), "step_cls": 6, "step_w": 5,
+            "val_100k_bpb": round(ev100["bpb_cal"], 4),
+            "val_100k_nat96_bpb": round(ev100["bpb_nat96"], 4),
+            "val_100k_cls_bpb": round(ev100["cls_bpb"], 4),
+            "val_100k_wrd_bpb": round(ev100["wrd_bpb"], 4),
+            "val_100k_top1": round(ev100["top1"], 2),
+            "elapsed_sec": round(train_sec, 1),
+        })
+
+    res = {
         "scale": scale,
         "train_tokens": int(N_all),
         "actual_mb": round(actual_mb, 3),
@@ -772,6 +843,16 @@ def train_and_eval_v30_run(
         "v30_cfg": dict(cfg),
         "anchor_mb": round(anchor_bytes / (1024.0 * 1024.0), 3),
     }
+    if val_100k_curve:
+        res["val_100k_curve"] = val_100k_curve
+
+    if save_ckpt_path is not None:
+        save_v30_int8_ckpt(save_ckpt_path, mod, {
+            "scale": scale, "actual_mb": res["actual_mb"],
+            "val_100k_bpb": res["val_100k_bpb"], "val_500k_bpb": res["val_500k_bpb"],
+            "v30_cfg": dict(cfg),
+        })
+    return res
 
 
 # =============================================================================
@@ -914,8 +995,17 @@ def run_sweep_scaling(
     use_anchor: int = -1,
     model_tag: str = "tsetlin_v30",
     epochs_50m: int = 3,
-) -> None:
+    eval_every_shards: int = 16,
+    save_ckpt_scales: set[str] | None = None,
+    save_ckpt_budgets: set[int] | None = None,
+) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if save_ckpt_scales is None:
+        save_ckpt_scales = {"1g"}
+    if save_ckpt_budgets is None:
+        save_ckpt_budgets = {64}
+    saved_ckpts: list[Path] = []
+
     winner_path = out_dir / "v30_gate_50m" / "winner.json"
     if preset == "auto":
         if winner_path.exists():
@@ -942,7 +1032,8 @@ def run_sweep_scaling(
     print("=" * 82)
     print(
         f"[v30] MODE: sweep_scaling | tag={model_tag} | preset={preset} | lm={local_mode} | "
-        f"mem={n_mem_heads}H(d={delta_mode}) | anchor10%={bool(use_anchor)} | scales={scales} | budgets={budgets_mb} MB"
+        f"mem={n_mem_heads}H(d={delta_mode}) | anchor10%={bool(use_anchor)} | "
+        f"scales={scales} | budgets={budgets_mb} MB | eval_every={eval_every_shards}sh"
     )
     print("=" * 82)
 
@@ -961,7 +1052,12 @@ def run_sweep_scaling(
         xs, ys = [], []
         for sc in scales:
             out_file = out_dir / f"{model_tag}_{sc}_{bmb}mb.json"
-            if out_file.exists():
+            ckpt_path = (
+                out_dir / "v30_ckpts" / f"{model_tag}_{sc}_{bmb}mb_int8.npz"
+                if (sc in save_ckpt_scales and bmb in save_ckpt_budgets)
+                else None
+            )
+            if out_file.exists() and (ckpt_path is None or ckpt_path.exists()):
                 prev = json.loads(out_file.read_text())
                 print(
                     f"  [Resume Skip] {out_file.name}: {prev['actual_mb']:.2f} MB | "
@@ -971,14 +1067,21 @@ def run_sweep_scaling(
                 )
                 xs.append(float(prev["train_tokens"]))
                 ys.append(float(prev["val_500k_bpb"]))
+                if ckpt_path is not None and ckpt_path.exists():
+                    saved_ckpts.append(ckpt_path)
                 continue
 
             print(f"\n  >>> [{model_tag} | {sc} | {bmb} MB | L={L} H={H} Hs2={Hs2} mem={n_mem_heads}H anchor={anc_mb}MB]", flush=True)
             anc = LeanLexicalAnchor(data_dir, sc, env, anchor_budget_mb=anc_mb, arch=arch) if anc_mb > 0 else None
-            res = train_and_eval_v30_run(lib_cpu, lib_cu, env, data_dir, sc, cfg, anchor=anc, epochs_50m=epochs_50m)
+            res = train_and_eval_v30_run(
+                lib_cpu, lib_cu, env, data_dir, sc, cfg, anchor=anc, epochs_50m=epochs_50m,
+                eval_every_shards=eval_every_shards, save_ckpt_path=ckpt_path,
+            )
             res["model"] = model_tag
             res["budget_mb"] = int(bmb)
             out_file.write_text(json.dumps(res, indent=2))
+            if ckpt_path is not None and ckpt_path.exists():
+                saved_ckpts.append(ckpt_path)
             print(
                 f"  [{model_tag} {sc} | {res['actual_mb']:5.2f}/{bmb} MB] "
                 f"Val-100KB BPB={res['val_100k_bpb']:.4f} (nat96={res['val_100k_nat96_bpb']:.4f}, "
@@ -996,10 +1099,616 @@ def run_sweep_scaling(
             delta = ys[-1] - ys[0]
             print(f"\n  ==> [{model_tag} @ {bmb} MB] Empirical Scaling Slope: alpha = {alpha:+.4f} | Delta BPB = {delta:+.4f}\n", flush=True)
 
+    return saved_ckpts
+
+
+# =============================================================================
+# 5. PURE-INTEGER BIT-EXACT STREAMING GENERATOR & LIVE ROLLOUT AUDIT (JOB 3)
+# =============================================================================
+
+_V30_DECAY_MODES = (0, 1, 2, 1, 3, 3, 2, 2, 2, 2, 3, 3, 4, 4, 3, 3)
+_V30_BETA_SH     = (1, 1, 1, 2, 2, 1, 2, 2, 1, 2, 1, 2, 2, 1, 2, 2)
+_V30_IS_SPEC     = (False, True, True, False, False, True, False, False, True, True, True, False, False, True, False, False)
+_V30_SH32        = np.arange(32, dtype=np.uint32)
+_V30_SH16        = np.arange(16, dtype=np.uint16)
+
+
+def _shr_trunc_i32(x: np.ndarray, sh: int) -> np.ndarray:
+    if sh <= 0:
+        return x.astype(np.int32, copy=False)
+    x32 = x.astype(np.int32, copy=False)
+    mask = np.int32((1 << sh) - 1)
+    return ((x32 + ((x32 >> np.int32(31)) & mask)) >> np.int32(sh)).astype(np.int32, copy=False)
+
+
+def _shr_trunc_scalar(x: int, sh: int) -> int:
+    if sh <= 0:
+        return int(x)
+    x = int(x)
+    return int(x / (1 << sh)) if x >= 0 else -int((-x) >> sh)
+
+
+def _shr4_round_i32(x: np.ndarray) -> np.ndarray:
+    x32 = x.astype(np.int32, copy=False)
+    return ((x32 + np.int32(8) + (x32 >> np.int32(31))) >> np.int32(4)).astype(np.int32, copy=False)
+
+
+def _int_tanh_q8_i32(ur: np.ndarray) -> np.ndarray:
+    ur32 = ur.astype(np.int32, copy=False)
+    neg = ur32 < 0
+    ax = np.where(neg, -ur32, ur32)
+    y = np.where(
+        ax <= 128, ax - (ax >> 4),
+        np.where(
+            ax <= 256, 120 + (((ax - 128) * 5) >> 3),
+            np.where(
+                ax <= 512, 200 + (((ax - 256) * 3) >> 4),
+                np.where(ax <= 768, 248 + ((ax - 512) >> 5), 256),
+            ),
+        ),
+    ).astype(np.int32)
+    return np.where(neg, -y, y).astype(np.int32)
+
+
+def _rotl32(x: int, r: int) -> int:
+    return ((x << r) | (x >> (32 - r))) & 0xFFFFFFFF
+
+
+def _v30_int_boltzmann_q16(scores: np.ndarray, exp_lut: np.ndarray) -> np.ndarray:
+    """Bit-exact match to C99 `v30_int_boltzmann_q16` (ZERO floats)."""
+    smax = int(scores.max())
+    lmax = len(exp_lut) - 1
+    gaps = np.minimum(smax - scores.astype(np.int64), lmax).astype(np.int32)
+    q = exp_lut[gaps].astype(np.uint64)
+    tot = int(q.sum())
+    if tot == 0:
+        tot = 1
+    return ((q << np.uint64(16)) // np.uint64(tot)).astype(np.int32)
+
+
+class V30PureIntGenerator:
+    """
+    100% Pure-Integer, Zero-Float Streaming Autoregressive Decoder for `v30` int8 checkpoints.
+    Bit-for-bit identical (`max_abs_diff == 0`) to `eval_v30_int8_stream_c` & `v30_cuda_eval_int8_stream`.
+    """
+
+    def __init__(self, q: dict[str, np.ndarray], meta: dict[str, Any], env: dict[str, Any]):
+        self.meta = dict(meta)
+        self.N_in = int(meta["N_in"])
+        self.K_in = int(meta["K_in"])
+        self.V_cls = int(meta["V_cls"])
+        self.V_wrd = int(meta["V_wrd"])
+        self.n_layers = int(meta["n_layers"])
+        self.H = int(meta["H"])
+        self.H_s2 = int(meta["H_s2"])
+        self.Hz = self.H // 4
+        self.n_banks = self.H // 64
+        self.s2_off = self.H - self.H_s2
+        self.use_tok_emb = int(meta["use_tok_emb"])
+        self.n_mem_heads = int(meta["n_mem_heads"])
+        self.delta_mode = int(meta["delta_overwrite"])
+
+        self.in_u_sh = int(meta["in_u_sh"])
+        self.in_g_rsh = int(meta["in_g_rsh"])
+        self.rec_u_rsh = int(meta["rec_u_rsh"])
+        self.rec_g_rsh = int(meta["rec_g_rsh"])
+        self.up_u_rsh = int(meta["up_u_rsh"])
+        self.up_g_rsh = int(meta["up_g_rsh"])
+        self.out_cls_rsh = int(meta["out_cls_rsh"])
+        self.out_wrd_rsh = int(meta["out_wrd_rsh"])
+
+        # Quantized int8 weights & shifted int32 biases
+        self.Wuin8 = q["Wuin8"].reshape(self.N_in, self.H)
+        self.Wgin8 = q["Wgin8"].reshape(self.N_in, 4)
+        self.Wtoku8 = q["Wtoku8"].reshape(self.V_wrd, self.H) if self.use_tok_emb else None
+        self.Wtokg8 = q["Wtokg8"].reshape(self.V_wrd, 4) if self.use_tok_emb else None
+        self.Wup8 = q["Wup8"].reshape(self.n_layers - 1, self.H, self.H) if self.n_layers > 1 else None
+        self.Wgup8 = q["Wgup8"].reshape(self.n_layers - 1, self.H, 4) if self.n_layers > 1 else None
+        self.Wurec8 = q["Wurec8"].reshape(self.n_layers, self.n_banks, 64, 64)
+        self.Wgrec8 = q["Wgrec8"].reshape(self.n_layers, 4, self.Hz)
+        self.bu_e = q["bu_e"].reshape(self.n_layers, self.H).astype(np.int32)
+        self.bg_e = q["bg_e"].reshape(self.n_layers, 4).astype(np.int32)
+        self.Wocls8 = q["Wocls8"].reshape(self.n_layers, self.H, 256)
+        self.Wowrd8 = q["Wowrd8"].reshape(self.n_layers, self.H_s2, self.V_wrd) if self.H_s2 > 0 else None
+        self.bc_e = q["bc_e"].reshape(256).astype(np.int32)
+        self.bw_e = q["bw_e"].reshape(self.V_wrd).astype(np.int32)
+        self.Wmc8 = q["Wmc8"].reshape(16).astype(np.int32)
+        self.Wmw8 = q["Wmw8"].reshape(16).astype(np.int32)
+
+        # Shared structural & memory codebook tables
+        self.feat_table = env["feat_table"]
+        self.cls_tok = env["cls_tok"]
+        self.cls_off = env["cls_off"]
+        self.cls_members = env["cls_members"]
+        self.exp_lut = env["exp_lut"]
+        tk_k, ck_k, tv_u, cv_u, wv_u = env["mem_codes"]
+        self.tok_key_u32 = tk_k
+        self.cls_key_u32 = ck_k
+        self.tok_val_u32 = tv_u
+        # Precompute pure-integer {-1, +1} sign matrices for exact 16-bit bipolar dot-products
+        self.cls_sign = np.where(((cv_u[:, :, None] >> _V30_SH16[None, None, :]) & 1) != 0, 1, -1).astype(np.int32)
+        self.wrd_sign = np.where(((wv_u[:, :, None] >> _V30_SH16[None, None, :]) & 1) != 0, 1, -1).astype(np.int32)
+        self.reset()
+
+    @classmethod
+    def from_ckpt(cls, ckpt_path: Path, env: dict[str, Any]) -> "V30PureIntGenerator":
+        z = np.load(ckpt_path, allow_pickle=False)
+        meta = json.loads(str(z["meta_json"]))
+        q = {k: np.ascontiguousarray(z[k]) for k in z.files if k != "meta_json"}
+        return cls(q, meta, env)
+
+    def reset(self) -> None:
+        self.m = np.zeros((self.n_layers, self.H), dtype=np.int32)
+        self.s = np.zeros((self.n_layers, self.H), dtype=np.int8)
+        self.S_mem = np.zeros((max(1, self.n_mem_heads), 32, 32), dtype=np.int16)
+        self.rec_act = 0
+        self.x_t2 = 0
+        self.x_t3 = 0
+        self.last_x = 0
+        self.last_mem_keys = [0] * self.n_mem_heads
+        self.last_r_mem = np.zeros((max(1, self.n_mem_heads), 32), dtype=np.int8)
+        self.last_r_act = [0] * self.n_mem_heads
+
+    def _build_head_key(self, h: int, k1: int, k2: int, k3: int, kc1: int, kc2: int) -> int:
+        if h == 0 or h == 4 or h == 12:
+            return k1
+        if h == 1:
+            return k1 ^ _rotl32(k2, 7)
+        if h == 2:
+            return k1 ^ _rotl32(k2, 7) ^ _rotl32(k3, 15)
+        if h == 5:
+            return k1 ^ _rotl32(k2, 11)
+        if h == 6:
+            return kc1 ^ _rotl32(kc2, 9)
+        if h == 8:
+            return k1 ^ _rotl32(k3, 13)
+        if h == 9:
+            return k2 ^ _rotl32(k3, 17)
+        if h == 10:
+            return k1 ^ _rotl32(kc2, 5)
+        if h == 13:
+            return k1 ^ _rotl32(k2, 19)
+        src = self.s[0]
+        if h == 3:
+            off = 0
+        elif h == 7:
+            off = (self.H // 4) if self.H >= 128 else 32
+        elif h == 11:
+            off = (self.H // 2) if self.H >= 192 else 64
+        elif h == 14:
+            off = ((self.H * 3) // 4) if self.H >= 256 else 96
+        else:
+            if self.n_layers >= 2:
+                src = self.s[self.n_layers - 1]
+                off = 0
+            else:
+                off = (self.H - 32) if self.H >= 256 else 0
+        sl = src[off : off + 32]
+        bits = int(np.sum((sl >= 0).astype(np.uint32) << _V30_SH32))
+        return bits
+
+    def forward_step(self, x_tok: int) -> np.ndarray:
+        """Advance recurrent latches & fast-weight read by 1 token; return exact Stage-1 logits[256]."""
+        x_tok = int(x_tok)
+        self.last_x = x_tok
+        ft = self.feat_table[x_tok]
+        act_in = ft[(ft != 0xFFFF) & (ft < self.N_in)].astype(np.int64)
+        sc_c = self.bc_e.copy()
+
+        for l in range(self.n_layers):
+            s_prev = self.s[l].copy()
+            if self.rec_act:
+                sp_z = s_prev.reshape(4, self.Hz).astype(np.int32)
+                g_rec_sum = (sp_z * self.Wgrec8[l].astype(np.int32)).sum(axis=1)
+                sp_g = s_prev.reshape(self.n_banks, 64).astype(np.int32)
+                u_rec_sum = np.einsum("gp,gpk->gk", sp_g, self.Wurec8[l].astype(np.int32)).reshape(self.H)
+            else:
+                g_rec_sum = np.zeros(4, dtype=np.int32)
+                u_rec_sum = np.zeros(self.H, dtype=np.int32)
+
+            if l == 0:
+                if len(act_in) > 0:
+                    in_u = self.Wuin8[act_in].astype(np.int32).sum(axis=0)
+                    in_g = self.Wgin8[act_in].astype(np.int32).sum(axis=0)
+                else:
+                    in_u = np.zeros(self.H, dtype=np.int32)
+                    in_g = np.zeros(4, dtype=np.int32)
+                if self.use_tok_emb:
+                    in_u += (self.Wtoku8[x_tok].astype(np.int32) << np.int32(1))
+                    in_g += self.Wtokg8[x_tok].astype(np.int32)
+                ig = _shr_trunc_i32(in_g, self.in_g_rsh) if self.in_g_rsh > 0 else in_g
+                iu = (in_u << np.int32(self.in_u_sh)) if self.in_u_sh >= 0 else _shr_trunc_i32(in_u, -self.in_u_sh)
+            else:
+                sp_lo = self.s[l - 1]
+                nz = np.flatnonzero(sp_lo)
+                if len(nz) > 0:
+                    sv = sp_lo[nz].astype(np.int32)
+                    in_u = sv @ self.Wup8[l - 1, nz].astype(np.int32)
+                    in_g = sv @ self.Wgup8[l - 1, nz].astype(np.int32)
+                else:
+                    in_u = np.zeros(self.H, dtype=np.int32)
+                    in_g = np.zeros(4, dtype=np.int32)
+                ig = _shr_trunc_i32(in_g, self.up_g_rsh)
+                iu = _shr_trunc_i32(in_u, self.up_u_rsh)
+
+            ar = self.bg_e[l] + _shr_trunc_i32(g_rec_sum, self.rec_g_rsh) + ig
+            al = np.clip((ar + np.int32(64)) >> np.int32(3), 0, 16).astype(np.int32)
+            ru = _shr_trunc_i32(u_rec_sum, self.rec_u_rsh) if self.rec_u_rsh > 0 else (u_rec_sum << np.int32(-self.rec_u_rsh))
+            u = _int_tanh_q8_i32(self.bu_e[l] + ru + iu)
+            al_h = np.repeat(al, self.Hz)
+            mn = _shr4_round_i32(al_h * self.m[l] + (np.int32(16) - al_h) * u)
+            sj = np.clip(_shr_trunc_i32(mn, 5), -7, 7).astype(np.int8)
+            self.m[l] = mn
+            self.s[l] = sj
+
+            nz_s = np.flatnonzero(sj)
+            if len(nz_s) > 0:
+                l_sc = sj[nz_s].astype(np.int32) @ self.Wocls8[l, nz_s].astype(np.int32)
+                sc_c += _shr_trunc_i32(l_sc, self.out_cls_rsh) if self.out_cls_rsh > 0 else l_sc
+
+        if self.n_mem_heads > 0:
+            k1 = int(self.tok_key_u32[x_tok])
+            k2 = int(self.tok_key_u32[self.x_t2])
+            k3 = int(self.tok_key_u32[self.x_t3])
+            kc1 = int(self.cls_key_u32[int(self.cls_tok[x_tok])])
+            kc2 = int(self.cls_key_u32[int(self.cls_tok[self.x_t2])])
+            for h in range(self.n_mem_heads):
+                ku = self._build_head_key(h, k1, k2, k3, kc1, kc2)
+                self.last_mem_keys[h] = ku
+                k_sign = np.where(((np.uint32(ku) >> _V30_SH32) & np.uint32(1)) != 0, 1, -1).astype(np.int32)
+                acc = self.S_mem[h].astype(np.int32) @ k_sign
+                rq = np.clip(_shr_trunc_i32(_shr_trunc_i32(acc, 5), 5), -7, 7).astype(np.int8)
+                self.last_r_mem[h] = rq
+                act = (1 if np.any(rq[:16] != 0) else 0) | (2 if np.any(rq[16:] != 0) else 0)
+                self.last_r_act[h] = act
+                wmh = int(self.Wmc8[h])
+                if (act & 2) and wmh != 0:
+                    cb = h & 3
+                    sc = self.cls_sign[cb] @ rq[16:].astype(np.int32)
+                    sc_c += _shr_trunc_i32(wmh * sc, 4)
+
+        self.rec_act = 1
+        return sc_c
+
+    def score_class_words(self, c: int) -> np.ndarray:
+        """Compute exact Stage-2 logits[Mc] for concept class c at the current timestep."""
+        coff = int(self.cls_off[c])
+        Mc = int(self.cls_off[c + 1]) - coff
+        if Mc <= 1:
+            return np.zeros(1, dtype=np.int32)
+        sc_w = self.bw_e[coff : coff + Mc].copy()
+        if self.H_s2 > 0:
+            for l in range(self.n_layers):
+                s2 = self.s[l, self.s2_off :]
+                nz = np.flatnonzero(s2)
+                if len(nz) > 0:
+                    l_sw = s2[nz].astype(np.int32) @ self.Wowrd8[l, nz, coff : coff + Mc].astype(np.int32)
+                    sc_w += _shr_trunc_i32(l_sw, self.out_wrd_rsh) if self.out_wrd_rsh > 0 else l_sw
+        if self.n_mem_heads > 0:
+            for h in range(self.n_mem_heads):
+                wmh = int(self.Wmw8[h])
+                if (self.last_r_act[h] & 1) and wmh != 0:
+                    cb = h & 3
+                    sc = self.wrd_sign[cb, coff : coff + Mc] @ self.last_r_mem[h, :16].astype(np.int32)
+                    sc_w += _shr_trunc_i32(wmh * sc, 4)
+        return sc_w
+
+    def commit_next_token(self, y_tok: int) -> None:
+        """Causally write observed/sampled y_tok into Bipolar-Delta Fast-Weight Memory and advance ring."""
+        y_tok = int(y_tok)
+        if self.n_mem_heads > 0:
+            for h in range(self.n_mem_heads):
+                ku = self.last_mem_keys[h]
+                k_sign = np.where(((np.uint32(ku) >> _V30_SH32) & np.uint32(1)) != 0, 1, -1).astype(np.int32)
+                val_u32 = int(self.tok_val_u32[h & 3, y_tok])
+                target = np.where(((np.uint32(val_u32) >> _V30_SH32) & np.uint32(1)) != 0, 256, -256).astype(np.int32)
+                dmode = _V30_DECAY_MODES[h]
+                bsh = _V30_BETA_SH[h]
+                v = self.S_mem[h].astype(np.int32)
+                if dmode == 0:
+                    dv = _shr4_round_i32(v * np.int32(15))
+                elif dmode == 1:
+                    dv = v - _shr_trunc_i32(v, 5)
+                elif dmode == 2:
+                    dv = v - _shr_trunc_i32(v, 6)
+                elif dmode == 3:
+                    dv = v - _shr_trunc_i32(v, 7)
+                else:
+                    dv = v - _shr_trunc_i32(v, 8)
+                pred = _shr_trunc_i32(dv @ k_sign, 5)
+                if self.delta_mode == 0:
+                    d = _shr_trunc_i32(target, bsh + 1)
+                elif self.delta_mode == 1:
+                    d = _shr_trunc_i32(target - pred, bsh)
+                else:
+                    sub = _shr_trunc_i32(pred, 1) if _V30_IS_SPEC[h] else _shr_trunc_i32(pred, 2)
+                    d = _shr_trunc_i32(target - sub, bsh + 1)
+                nv = dv + d[:, None] * k_sign[None, :]
+                self.S_mem[h] = np.clip(nv, -2048, 2048).astype(np.int16)
+        self.x_t3 = self.x_t2
+        self.x_t2 = self.last_x
+
+    def generate(self, prompt_ids: np.ndarray, gen_len: int = 80, top_k: int = 1, seed: int = 42) -> list[int]:
+        """Pure-integer streaming generation (top_k=1 greedy, top_k>1 exact hierarchical EXP_LUT Q16)."""
+        self.reset()
+        # Causal teacher-forced warm-up over prompt
+        for t in range(1, len(prompt_ids)):
+            self.forward_step(int(prompt_ids[t - 1]))
+            self.commit_next_token(int(prompt_ids[t]))
+
+        rng_state = (int(seed) * 0x9E3779B97F4A7C15 + 1) & 0xFFFFFFFFFFFFFFFF
+        cur_x = int(prompt_ids[-1])
+        out_ids: list[int] = []
+        for _ in range(gen_len):
+            sc_c = self.forward_step(cur_x)
+            if top_k <= 1:
+                c_star = int(np.argmax(sc_c))
+                coff = int(self.cls_off[c_star])
+                Mc = int(self.cls_off[c_star + 1]) - coff
+                m_star = 0 if Mc <= 1 else int(np.argmax(self.score_class_words(c_star)))
+                nxt = int(self.cls_members[coff + m_star])
+            else:
+                p_c = _v30_int_boltzmann_q16(sc_c, self.exp_lut)
+                n_cand_c = min(256, max(8, top_k * 2))
+                top_c = np.argpartition(-sc_c, n_cand_c - 1)[:n_cand_c]
+                cand_toks: list[int] = []
+                cand_prob: list[int] = []
+                for c in top_c:
+                    ci = int(c)
+                    pc = int(p_c[ci])
+                    if pc <= 0:
+                        continue
+                    coff = int(self.cls_off[ci])
+                    Mc = int(self.cls_off[ci + 1]) - coff
+                    if Mc <= 1:
+                        cand_toks.append(int(self.cls_members[coff]))
+                        cand_prob.append(pc * 65536)
+                    else:
+                        p_w = _v30_int_boltzmann_q16(self.score_class_words(ci), self.exp_lut)
+                        for m in range(Mc):
+                            pw = int(p_w[m])
+                            if pw > 0:
+                                cand_toks.append(int(self.cls_members[coff + m]))
+                                cand_prob.append(pc * pw)
+                if not cand_toks:
+                    c_star = int(np.argmax(sc_c))
+                    nxt = int(self.cls_members[int(self.cls_off[c_star])])
+                else:
+                    order = sorted(range(len(cand_prob)), key=lambda i: cand_prob[i], reverse=True)[:top_k]
+                    tot_p = sum(cand_prob[i] for i in order)
+                    # Pure-integer splitmix64 RNG draw (ZERO floats!)
+                    rng_state = (rng_state + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+                    z = rng_state
+                    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+                    z = (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+                    pick = z % max(1, tot_p)
+                    acc = 0
+                    nxt = cand_toks[order[0]]
+                    for i in order:
+                        acc += cand_prob[i]
+                        if acc > pick:
+                            nxt = cand_toks[i]
+                            break
+            self.commit_next_token(nxt)
+            out_ids.append(nxt)
+            cur_x = nxt
+        return out_ids
+
+
+def _extract_heldout_prompts(
+    val_ids: np.ndarray, vocab: list[str], n_prompts: int = 15, prompt_len: int = 40
+) -> list[np.ndarray]:
+    """Extract evenly spaced held-out FineWeb-Edu prompts starting at clean newline/sentence boundaries."""
+    N = len(val_ids)
+    # Start after the Val-100KB prefix (~25k toks) when possible so prompts are fresh Val-500KB slices
+    start_lo = min(26_000, max(0, N - n_prompts * (prompt_len + 100)))
+    span = max(1, (N - prompt_len - 10) - start_lo)
+    prompts: list[np.ndarray] = []
+    for i in range(n_prompts):
+        target = start_lo + int((i * span) // max(1, n_prompts))
+        best = target
+        for off in range(0, min(200, N - target - prompt_len - 2)):
+            tok_s = vocab[int(val_ids[target + off])]
+            if tok_s.endswith("\n") or tok_s.endswith(".") or tok_s.endswith("?"):
+                best = target + off + 1
+                break
+        prompts.append(np.ascontiguousarray(val_ids[best : best + prompt_len], dtype=np.uint16))
+    return prompts
+
+
+def _score_rollout_metrics(
+    prompt_ids: np.ndarray, gen_ids: list[int], vocab: list[str],
+    cls_tok: np.ndarray, is_glue: np.ndarray,
+) -> dict[str, Any]:
+    gen_txt = "".join(vocab[t] for t in gen_ids)
+    # 1. ParenBal: balanced () across continuation
+    depth = 0
+    paren_ok = True
+    has_paren = False
+    for ch in gen_txt:
+        if ch == "(":
+            depth += 1
+            has_paren = True
+        elif ch == ")":
+            depth -= 1
+            has_paren = True
+            if depth < 0:
+                paren_ok = False
+    if depth != 0:
+        paren_ok = False
+    # 2. QuoteBal: even double-quote parity
+    n_quotes = gen_txt.count('"')
+    quote_ok = (n_quotes % 2 == 0)
+    # 3. TopicRet: non-glue content token & concept-class overlap with prompt
+    p_content = {int(t) for t in prompt_ids if int(is_glue[t]) == 0 and len(vocab[int(t)].strip()) >= 3}
+    g_content = {int(t) for t in gen_ids if int(is_glue[t]) == 0 and len(vocab[int(t)].strip()) >= 3}
+    p_cls = {int(cls_tok[t]) for t in p_content}
+    g_cls = {int(cls_tok[t]) for t in g_content}
+    topic_tok_hit = 1 if (p_content and len(p_content & g_content) >= 1) else 0
+    topic_cls_hit = 1 if (len(p_cls & g_cls) >= min(2, len(p_cls)) and len(p_cls) > 0) else 0
+    # 4. 4g-Loop: fraction of repeated 4-grams in gen_ids
+    n4 = max(0, len(gen_ids) - 3)
+    seen4: set[tuple[int, int, int, int]] = set()
+    rep4 = 0
+    for i in range(n4):
+        g4 = (gen_ids[i], gen_ids[i + 1], gen_ids[i + 2], gen_ids[i + 3])
+        if g4 in seen4:
+            rep4 += 1
+        else:
+            seen4.add(g4)
+    loop_rate = (rep4 / n4) if n4 > 0 else 0.0
+    # 5. SentEnd: at least one sentence terminator
+    sent_end = 1 if any(c in gen_txt for c in ".?!") else 0
+    return {
+        "paren_bal": int(paren_ok),
+        "has_paren": int(has_paren),
+        "quote_bal": int(quote_ok),
+        "has_quote": int(n_quotes > 0),
+        "topic_ret_tok": int(topic_tok_hit),
+        "topic_ret_cls": int(topic_cls_hit),
+        "loop_4g_rate": float(loop_rate),
+        "zero_4g_loop": int(rep4 == 0),
+        "sent_end": int(sent_end),
+    }
+
+
+def run_rollout_audit(
+    ckpt_path: Path,
+    data_dir: Path,
+    out_dir: Path,
+    n_prompts: int = 15,
+    prompt_len: int = 40,
+    gen_len: int = 80,
+) -> dict[str, Any]:
+    """Job 3: Pure-integer live 80-token rollout audit (Greedy + K=4) with structural metrics."""
+    env = load_v28_cached_env(data_dir)
+    gen = V30PureIntGenerator.from_ckpt(ckpt_path, env)
+    vocab = env["vocab"]
+    prompts = _extract_heldout_prompts(env["val_500k"], vocab, n_prompts=n_prompts, prompt_len=prompt_len)
+
+    roll_dir = out_dir / "v30_rollouts"
+    roll_dir.mkdir(parents=True, exist_ok=True)
+    stem = ckpt_path.stem.replace("_int8", "")
+
+    print("\n" + "=" * 86)
+    print(f"[v30] MODE: rollout_audit | ckpt={ckpt_path.name} ({gen.meta.get('actual_mb', 0):.2f} MB) | {n_prompts} x {gen_len} toks")
+    print("=" * 86, flush=True)
+
+    summary: dict[str, Any] = {"ckpt": str(ckpt_path), "meta": gen.meta, "modes": {}}
+    lines_txt: list[str] = [
+        "=" * 86,
+        f"v30 Live Rollout Audit: {ckpt_path.name} | {gen.meta}",
+        "=" * 86,
+    ]
+
+    for mode_name, top_k in [("greedy", 1), ("top4", 4)]:
+        t0 = time.perf_counter()
+        recs: list[dict[str, Any]] = []
+        agg = {k: 0.0 for k in ["paren_bal", "quote_bal", "topic_ret_tok", "topic_ret_cls", "loop_4g_rate", "zero_4g_loop", "sent_end"]}
+        lines_txt.append(f"\n--- MODE: {mode_name.upper()} (top_k={top_k}, pure-integer zero-float) ---")
+        for pi, p_ids in enumerate(prompts):
+            g_ids = gen.generate(p_ids, gen_len=gen_len, top_k=top_k, seed=3100 + pi * 17 + top_k)
+            p_txt = "".join(vocab[int(t)] for t in p_ids).replace("\n", "\\n")
+            g_txt = "".join(vocab[int(t)] for t in g_ids).replace("\n", "\\n")
+            m = _score_rollout_metrics(p_ids, g_ids, vocab, env["cls_tok"], env["is_glue"])
+            for k in agg:
+                agg[k] += m[k]
+            recs.append({"idx": pi + 1, "prompt": p_txt, "gen": g_txt, "metrics": m})
+            lines_txt.append(f"\n[{pi+1:02d}] PROMPT: {p_txt}")
+            lines_txt.append(f"     GEN   : {g_txt}")
+            lines_txt.append(
+                f"     STATS : ParenBal={m['paren_bal']} QuoteBal={m['quote_bal']} "
+                f"TopicRet(tok/cls)={m['topic_ret_tok']}/{m['topic_ret_cls']} "
+                f"4g-Loop={m['loop_4g_rate']*100:.1f}% SentEnd={m['sent_end']}"
+            )
+        dt = time.perf_counter() - t0
+        ms_tok = dt * 1000.0 / max(1, n_prompts * gen_len)
+        msum = {k: round(v / max(1, n_prompts) * 100.0, 2) for k, v in agg.items()}
+        msum["ms_per_tok_cpu"] = round(ms_tok, 2)
+        summary["modes"][mode_name] = {"metrics_pct": msum, "rollouts": recs}
+        print(
+            f"  [{mode_name.upper():6s}] ParenBal={msum['paren_bal']:5.1f}% | QuoteBal={msum['quote_bal']:5.1f}% | "
+            f"TopicRet(tok/cls)={msum['topic_ret_tok']:5.1f}%/{msum['topic_ret_cls']:5.1f}% | "
+            f"4g-Loop={msum['loop_4g_rate']:5.1f}% (ZeroLoop={msum['zero_4g_loop']:5.1f}%) | "
+            f"SentEnd={msum['sent_end']:5.1f}% | {ms_tok:.2f} ms/tok",
+            flush=True,
+        )
+        # Print first 3 sample continuations cleanly in terminal output
+        for rec in recs[:3]:
+            print(f"    P{rec['idx']:02d}: {rec['prompt'][:110]}")
+            print(f"      -> {rec['gen'][:180]}", flush=True)
+
+    txt_path = roll_dir / f"rollouts_{stem}.txt"
+    json_path = roll_dir / f"rollouts_{stem}.json"
+    txt_path.write_text("\n".join(lines_txt) + "\n", encoding="utf-8")
+    json_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"  [Saved] Full {n_prompts}x2 rollouts -> {txt_path} & {json_path}", flush=True)
+    return summary
+
+
+# =============================================================================
+# 6. MODE: overnight (JOB 1 + JOB 2 + JOB 3 + 6-WAY SCALING REPORT)
+# =============================================================================
+
+def run_overnight(data_dir: Path, out_dir: Path, arch: str = "native", eval_every_shards: int = 16) -> None:
+    """
+    Full unattended overnight Wall #3 suite (all auto-resuming, ZERO kernel changes):
+      - Job 1: Official v30 2L-Joint Scaling Sweep (16 MB & 64 MB, 50m -> 250m -> 1g) + per-16-shard Val-100K curve
+      - Job 2: 64 MB 4L-Joint (H=1536, Hs2=1280) Scaling Check (50m & 1g) + per-16-shard Val-100K curve
+      - Job 3: Live 15x80-tok Rollout Audit (Greedy + Pure-Integer Top-4) on BOTH 1g 64 MB checkpoints
+      - Job 4: Full Multi-Way Wall #3 Scaling Report (`v28_scaling_law_suite.py --mode report`)
+    """
+    t0 = time.time()
+    print("=" * 86)
+    print("[v30] MODE: overnight | Job 1 (2L-Joint 16/64MB) -> Job 2 (4L-Joint 64MB) -> Job 3 (Rollouts) -> Report")
+    print("=" * 86, flush=True)
+
+    # Job 1: Official v30 2L-Joint Scaling Sweep (16 MB & 64 MB, 50m -> 250m -> 1g)
+    ckpts_2l = run_sweep_scaling(
+        scales=["50m", "250m", "1g"], budgets_mb=[16, 64],
+        data_dir=data_dir, out_dir=out_dir, arch=arch,
+        preset="2L", local_mode=2, n_mem_heads=16, delta_mode=2, use_anchor=0,
+        model_tag="tsetlin_v30", epochs_50m=3, eval_every_shards=eval_every_shards,
+        save_ckpt_scales={"1g"}, save_ckpt_budgets={64},
+    )
+
+    # Job 2: 64 MB 4L-Joint (H=1536, Hs2=1280) on 50m & 1g
+    ckpts_4l = run_sweep_scaling(
+        scales=["50m", "1g"], budgets_mb=[64],
+        data_dir=data_dir, out_dir=out_dir, arch=arch,
+        preset="4L", local_mode=2, n_mem_heads=16, delta_mode=2, use_anchor=0,
+        model_tag="tsetlin_v30_4L", epochs_50m=3, eval_every_shards=eval_every_shards,
+        save_ckpt_scales={"1g"}, save_ckpt_budgets={64},
+    )
+
+    # Job 3: Live 15x80-tok Rollout Audits on both 1g 64 MB checkpoints
+    for ck in ckpts_2l + ckpts_4l:
+        if ck.exists():
+            run_rollout_audit(ck, data_dir, out_dir, n_prompts=15, prompt_len=40, gen_len=80)
+
+    # Job 4: Full Multi-Way Scaling Report + 1g Mid-Epoch Learning Curves
+    print("\n" + "=" * 86)
+    print("[v30] 1g 64 MB Per-16-Shard Val-100K Learning Curves (Checking Saturation vs. Still Dropping)")
+    print("=" * 86)
+    for tag in ["tsetlin_v30", "tsetlin_v30_4L"]:
+        fp = out_dir / f"{tag}_1g_64mb.json"
+        if fp.exists():
+            d = json.loads(fp.read_text())
+            curve = d.get("val_100k_curve", [])
+            if curve:
+                pts = " -> ".join(f"{c['toks_seen']/1e6:.0f}M:{c['val_100k_bpb']:.4f}" for c in curve)
+                print(f"  {tag:16s} (64MB 1g): {pts}")
+
+    from v28_scaling_law_suite import run_report
+    print("")
+    run_report(out_dir)
+    print(f"\n[v30] Overnight suite completed in {(time.time() - t0)/3600.0:.2f} hours!", flush=True)
+
 
 def main() -> None:
     p = argparse.ArgumentParser(description="v30 Deep Local-Loss Compositional Tsetlin GPU Scaling Suite")
-    p.add_argument("--mode", required=True, choices=["verify_v30", "gate_50m", "sweep_scaling"])
+    p.add_argument("--mode", required=True, choices=["verify_v30", "gate_50m", "sweep_scaling", "rollout_audit", "overnight"])
     p.add_argument("--scales", default="50m,250m,1g")
     p.add_argument("--budgets", default="16,64")
     p.add_argument("--preset", default="auto", choices=["auto", "1L", "2L", "4L"])
@@ -1009,6 +1718,10 @@ def main() -> None:
     p.add_argument("--use-anchor", type=int, default=-1, help="0=100%% comp, 1=90/10 anchor (-1=auto)")
     p.add_argument("--tag", default="tsetlin_v30")
     p.add_argument("--epochs-50m", type=int, default=3)
+    p.add_argument("--eval-every-shards", type=int, default=16, help="Print mid-epoch Val-100K BPB every N shards (0=off)")
+    p.add_argument("--ckpt", default=None, help="Path to int8 .npz checkpoint for --mode rollout_audit")
+    p.add_argument("--n-prompts", type=int, default=15)
+    p.add_argument("--gen-len", type=int, default=80)
     p.add_argument("--data-dir", default="./v28_data")
     p.add_argument("--out-dir", default="./v28_results")
     p.add_argument("--cuda-arch", default="native")
@@ -1027,6 +1740,19 @@ def main() -> None:
             arch=args.cuda_arch, preset=args.preset, local_mode=args.local_mode,
             n_mem_heads=args.mem_heads, delta_mode=args.delta_mode,
             use_anchor=args.use_anchor, model_tag=args.tag, epochs_50m=args.epochs_50m,
+            eval_every_shards=args.eval_every_shards,
+        )
+    elif args.mode == "rollout_audit":
+        if not args.ckpt:
+            raise ValueError("--ckpt path is required for --mode rollout_audit")
+        run_rollout_audit(
+            Path(args.ckpt), Path(args.data_dir), Path(args.out_dir),
+            n_prompts=args.n_prompts, gen_len=args.gen_len,
+        )
+    elif args.mode == "overnight":
+        run_overnight(
+            Path(args.data_dir), Path(args.out_dir),
+            arch=args.cuda_arch, eval_every_shards=args.eval_every_shards,
         )
 
 
