@@ -930,6 +930,27 @@ To return from `v30–v32`'s dense `int8` RNN back to native bitwise `A ∧ B` T
   - **Clause-density fix & genuine TA learning**: Initial `L_max = 6` clauses over-specialized to `L = 4.91` (`f = 1.5%` firing). Capping `L_max = 2` (`f = 20%`) recovered **`-0.1217` BPB** (`2.2878 → 2.1661`), beat frozen random `L = 2` (`2.1904`, `-0.0243` Val / `-0.0559` Tr), and at `2.0M` **flipped ahead of `FROZEN L = 1`** (`2.0837` vs `2.0941`, `-0.0104` Val / `-0.0335` Tr).
   - **Pool dilution vs. copy gate**: At `2.0M` (`no copy`), adding 256 raw `+state` bits into the same shared `C = 768` pool slightly diluted local `t-1..t-4` capacity (`2.2439 → 2.2593`), while the direct node-aligned POPCNT `+copy` gate delivered **`-0.1756` BPB** on `BS-CTM` and **`-0.1249` BPB** on `ABT 8MB wr=1`. Coarse `Sem-Bal-13` `d0-7 = 1.4197` (`2.0M`) sits `+0.1316` behind `v30/v32`'s dense `VaCls = 1.2881` at `~10×` faster decode.
 
+### `v33.1` Pure Dynamic `BS-CTM`: Pool Split, Depth-Banding & Stacked `L1 → L2` ([`logs/v33_1_stacked_tsetlin_wt2_cpu.log`](logs/v33_1_stacked_tsetlin_wt2_cpu.log))
+
+Keeping zero n-grams, zero anchored hashes, zero floats, and zero backprop, [`tsetlin_v33_1_stacked_kernel.c`](tsetlin_v33_1_stacked_kernel.c) (`GCC_OK`, **`0` FP instructions**, **`0` `float`/`double` keywords**) adds per-clause `[w_lo, w_hi)` pool masking over symmetric pos+neg context (`NW = 23`), depth-banded `d0–7` (`<= 255` nodes) vs. `d8+` (`~7,936` nodes) readout/credit routing, 2-layer stacked `L1 → L2` (`h1` bitmasks), 2-word `(first_w, last_w)` early exit, and unbiased stochastic rounding. [`tsetlin_lm_v33_1_stacked.py`](tsetlin_lm_v33_1_stacked.py) also adds a `v15_algn` binary tree whose `d0–7` matches `v30/v32`'s exact 256-class Stage-1 target (`bias-only BPB = 2.6358 == 2.6358`).
+
+| Model (`WT2 Val-100KB`, `0` n-grams, `0` hashes) | Scale | Size | `Tr / Val BPB` (`nat64`) | `Top-1` | `µs/tok` | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `v33 FLAT C=768 L<=2` (`SemFreq`) | `400k (2e)` | `6.22 MB` | `1.9318 / 2.1661` (`2.1661`) | `15.21%` | `25.6` | Prior `v33` baseline |
+| `FLAT C=768` (`256 t12+256 loc+128 st+128 m`) | `400k (2e)` | `6.25 MB` | `1.9110 / 2.0994` (`2.0994`) | `16.87%` | **`8.5`** | Beats `v33-ABT 16MB` (`2.1040`) |
+| `BAND 4096/512` (`SemFreq`, 3-way) | `400k (2e)` | `5.77 MB` | `1.8855 / 2.0693` (`2.0693`) | `18.25%` | `42.9` | `-0.0398` vs flat `2.1091` |
+| **`B5 4096/512`** (`SemFreq`, `wr=4/2, sw=24/48`) | `400k (2e)` | **`5.77 MB`** | `1.8350 /` **`2.0380`** (`2.0380`) | **`18.48%`** | **`35.0`** | `+0.0368` vs `v30` (`2.0012`); `4.1×` faster |
+| `B5 JNT 2k→2k/512` (`SemFreq`, stacked) | `400k (2e)` | `5.91 MB` | `1.8448 / 2.0461` (`2.0461`) | `18.37%` | `62.4` | `+0.0081` behind flat `B5 4096/512` |
+| `B5 4096/512` (`v15Algn`, `wr=4/2`) | `400k (2e)` | `5.80 MB` | `1.8536 / 2.0595` (`2.0595`) | `18.34%` | `35.3` | `d07=1.3812 + d8p=0.6784` |
+| `B5 4096/512` (`SemFreq`, `1ep`) | `2.0M (1e)` | `5.77 MB` | `1.8835 / 1.9420` (`1.9420`) | `17.39%` | `46.3` | Edges `v33-ABT 16MB` (`1.9423`) |
+| **`B5 4096/512`** (`SemFreq`, `2ep` settle) | `2.0M (2e)` | **`5.77 MB`** | `1.8296 /` **`1.9085`** (`1.9085`) | `17.40%` | **`37.3`** | Beats `2.7M MKN-4 <=8MB` (`1.927`) at `12.5×` speed |
+| `B5 4096/512` (`v15Algn`, `1ep`) | `2.0M (1e)` | `5.80 MB` | `1.9116 / 1.9777` (`1.9777`) | `18.91%` | `39.4` | `d07=1.3461 + d8p=0.6316` |
+| `v15 B5 FLAT 4096` (coarse `d0–7` only) | `2.0M (2e)` | `1.73 MB` | `Tr07=1.3106 / Va07=1.3324` | — | `31.4` | `+0.0443` vs `v30/v32` `VaCls=1.2881` |
+
+- **Key Findings**:
+  - **Pool split & depth-banding drove the entire leap**: Splitting `st [12,19)` alone did not beat `loc`-only (`2.2961` vs `2.2760` `no-cp`), whereas dedicating separate pools to symmetric `mem [19,23)` and sharp `t1/t12 [0,4)/[0,8)` cut `no-cp` from `2.2954 → 2.2246` (`-0.0708`). Reallocating the readout from flat `C = 768` (`96.9%` spent on `d8+`) to `C0 = 4096 / C1 = 512` (`5.77 MB`, or `~4.98 MB` if `L <= 2` masks are packed as `uint16[2]`) delivered **`-0.1295` BPB** across `5×` data (`2.0380 → 1.9085`, `d07: 1.4341 → 1.3535`, `d8p: 0.6039 → 0.5550`), beating `v33` `BS-CTM` (`2.0837`) by **`-0.1752` BPB**.
+  - **2-layer stacked `L1 → L2` — healthy, but `NO-GO` vs. flat `L <= 2`**: Stacking eliminated firing starvation (`f = 104+138` to `336+160`, `92%–99%` unique `L2` clauses, ~45% cross-pool `loc ∧ st`), beat frozen `L1+L2` (`-0.0287` `v15` / `-0.0320` `SB13`), and `JNT` beat `SEQ` (`-0.0128` / `-0.0136`), while `td=1` top-down credit trailed `td=0` (`1.4692` vs `1.4513`). Yet at equal matched width/`wr`, flat `L <= 2` won every head-to-head (`v15` `400k`: `FLAT 4096` **`1.3792`** vs `JNT 2k→2k` `1.3889`; `2.0M`: **`1.3462`** vs `1.3525`; `SB13` `2.0M`: `FLAT 4096` `1.2668`). A scratch-only **De Morgan non-monotone `L2` (`h1[a] ∧ ~h1[b]`, `/tmp/libtsetlin_v33_1_dm.so`, `DM_FP = 0`)** raised `L2` firing to `358–491` (`98.3%–99.5%` unique) yet still tied `AND`-of-`AND` (`1.3903` `DM-MIX`, `1.3910` `DM-ALL`), showing raw pairwise `L2` over `2,048` sparse `L1` bits (`~2.1M` pairs) needs a learned pooling bottleneck rather than raw `AND`s. *(Parked edge track: `v33` Option 1 `ABT + 4-head POPCNT`.)*
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -1101,6 +1122,7 @@ python3 tsetlin_lm_v27_stage2_steering.py --stage all --epochs 2                
 python3 tsetlin_lm_v29_compositional.py --max-toks 0 --epochs 2 --only q4,q4_tok                        # v29 Compositional Upgrades: Sparse signed int4 L1 + TokEmb (WT2 Full, 0 FP)
 make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                                            # v28/v29 Wall #3 Scaling Stack: CMS 0-FP + 5-way CPU/GPU bit-exact parity (see v28_scaling/README.md)
 python3 tsetlin_lm_v33_binary.py --mode all --train-toks 400000                                        # v33 Native Binary-Output Tsetlin LM: ECOC vs Semantic Binary Tree vs ABT + Byte (0 FP)
+python3 tsetlin_lm_v33_1_stacked.py --mode band --train-toks 400000                                    # v33.1 Pure Dynamic BS-CTM: pool-split, depth-banded d0-7 vs d8+, L1->L2 stack (0 FP)
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
