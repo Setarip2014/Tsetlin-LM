@@ -980,6 +980,33 @@ Keeping zero n-grams, zero anchored hashes, zero floats, and zero backprop, [`ts
 
 *Accounting & fairness notes:* Static footprints match `v33.1` (`W_8 + b16 + uint16[2]` masks `+ child_l/r + tok_c64 +` head gates) plus `+8 KB` for `node_p1_q8` when `H3` is enabled; `H3`'s volatile scratch counters/ring use ~40 KB of runtime RAM. `W1024`/`W2048` + `H3(w=2048)` use a wider causal context than `v33.1` (`W=256`) and `v30/v32` (recurrent state + delta memory without an explicit token ring/cache); strict `W=256` rows are reported alongside above. At `400k`, `4H` + `H3(w=2048)` head ablation climbs smoothly from `noH` `2.1635` → `leg1H` `2.0410` → `H0` `2.0181` → `H0+H1` `2.0163` → `H0+H1+H2` `2.0132` → `4H+H3(w=1024)` `1.9654`, while 3-tier shared-prefix banding adds a further `-0.002` to `-0.004` BPB.
 
+## `v33.3` OpenMP Scaling Gate & Live Rollout Audit ([`logs/v33_3_fineweb_gate_cpu.log`](logs/v33_3_fineweb_gate_cpu.log), [`logs/v33_3_wt2_rollouts.log`](logs/v33_3_wt2_rollouts.log), [`logs/v33_3_omp_verify.log`](logs/v33_3_omp_verify.log))
+
+Deterministic, race-free wave-synchronous OpenMP C99 kernel ([`tsetlin_v33_3_kernel.c`](tsetlin_v33_3_kernel.c), **`0` FP instructions**, **`0` `float`/`double` keywords**, `-Wall -Wextra -Werror`) with adaptive hit-scaled delta merge (`merge_mode=2`, auto `sw_mult=2.0`, auto `sync_chunk=8192` for `T>=12`), bit-exact `T=1` parity vs. `v33.2` (`diff=0`), deterministic `T=2/4` (`diff=0`), and pure-integer `generate_batch` (greedy walk, exact ancestral, beam-16 Top-`k` + optional `nr=4`):
+
+- **WT2 `2.7M` 15 × 80 Rollout Audit (`5.08 MB`, `1.7897` BPB, `T1=21.45%`)**: Raw `GREEDY` `4g-Loop=86.1%` (`21.6 µs/tok`), `TOP4` `45.7%` (`76.8 µs/tok`), `ANCESTRAL` `0.0%` (`17.7 µs/tok`), `GREEDY_NR4`/`TOP4_NR4` `0.0%` (`86.8/88.4 µs/tok`). Strong deep induction gates (`H3=108`, `H0u=97`, `H0b=87` at `d>=12`) drive copy-loop attractors without `nr=4`.
+- **FineWeb-Edu `16 MB` Gate (`50m → 250m`, `3t_6ks_3k_1920`, `T=16` CPU, `0` n-grams / `0` FP / `0` BP)**:
+  - `tsetlin_v33_3_w256` (`15.46 MB`, strict `W=256`, `H3` off): `1.9091 / 1.9399 → 1.8818 / 1.9136` (`Δ100K = −0.0273`, `α = +0.0086`, **`12.8 µs/tok`**, **`331.7k tok/s`** @ 250m) — `NO-GO (bpb=0 slp=0 spd=1)`.
+  - `tsetlin_v33_3_w2048` (`15.47 MB`, `W=2048/128 + H3`): `1.8588 / 1.8903 → 1.8300 / 1.8627` (`Δ100K = −0.0288`, `α = +0.0093`, **`14.0 µs/tok`**, **`313.8k tok/s`** @ 250m) — `NO-GO (bpb=0 slp=0 spd=1)`. Nearly `2×` steeper than `v30` (`α = +0.0049`) and `7.2×` faster single-core decode (`14.0` vs. `100.2 µs/tok`), with `70%` of the gain in `d8+` (`0.4910 → 0.4709`) while `d0–7` barely moved (`1.3678 → 1.3591`).
+
+## `v34` Credit Compass & `minGRU-4L` `16 MB` FineWeb-Edu Scaling Gate ([`logs/v34_credit_compass_wt2.log`](logs/v34_credit_compass_wt2.log), [`logs/v34_mingru_gate_gpu.log`](logs/v34_mingru_gate_gpu.log))
+
+1. **WT2 Stage-1 `Cls` FP32 Credit Compass ([`v34_credit_compass.py`](v34_credit_compass.py), `H=256`, `V_c=256`, `0.4M (2e) → 2.0M (1e)`, `0` `DeltaMem`)**: Verified exact forward-only diagonal RTRL parity (`7.15e-07` vs. `T-BPTT`). Both temporal credit (`−0.018` to `−0.062`) and cross-channel state mixing (`~−0.037–0.040`) are required. Stacking `minGRU` with **strictly within-layer forward-only RTRL + joint readout + LayerNorm (zero cross-layer BPTT)** closed 100% of the gap: `mingru_2l_local_rtrl` (`1.2884`) beat `mingru_2l_tbptt` (`1.2937`) and tied `gru_1l_tbptt` (`1.2878`), while `mingru_4l_local_rtrl` (`1.2845`) beat `v30 4L-Joint + 16H DeltaMem` (`1.2881`). Restricting `TokEmb` to **1-step local gradients** (`local_rtrl_1semb`, strictly `O(H²)` per-layer trace, zero `O(V·H)` trace) retained `82–86%` of the gain (`1.2996` 2L / `1.2944` 4L vs. `1.3502` 2L `0-BPTT`).
+2. **FineWeb-Edu `16 MB` GPU Gate ([`v28_scaling/v34_mingru_gate.py`](v28_scaling/v34_mingru_gate.py), native CUDA scan [`v28_scaling/v34_scan_cuda.cu`](v28_scaling/v34_scan_cuda.cu), `H=864`, `L=4`, tied `TokEmb`, `V=8,192`, `seq_len=512`, `16,384` tok/step, `50m (3e) → 250m (1e)`)**:
+
+| Model | Params | Size | `50m` `100K / 500K` | `250m` `100K / 500K` | `d100K` | `d500K` | `alpha` | `T1 (250m)` | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `v33.3 w2048` (`int8`) | `16M*` | `15.47 MB` | `1.8588 / 1.8903` | `1.8300 / 1.8627` | `-0.0288` | `-0.0276` | `+0.0093` | — | `14.0 µs/tok` CPU |
+| `v30 2L-Joint` (`int8`) | `~16M` | `15.36 MB` | `1.7731 / 1.8023` | `1.7583 / 1.7883` | `-0.0148` | `-0.0140` | `+0.0049` | — | `100.2 µs/tok` |
+| `deltanet_bf16` | `8.35M` | `15.92 MB` | `1.5777 / 1.6031` | `1.4803 / 1.5082` | `-0.0974` | `-0.0949` | `+0.0384` | — | `T-BPTT` control |
+| `transformer_bf16` | `8.36M` | `15.94 MB` | `1.5342 / 1.5594` | `1.3957 / 1.4295` | `-0.1385` | `-0.1299` | `+0.0548` | — | baseline |
+| `v34_mingru4_fp32` | `16.05M` | `15.40 MB` | `1.6317 / 1.6638` | `1.5557 / 1.5898` | `-0.0760` | `-0.0740` | `+0.0286` | `24.09%` | `local-RTRL 1sEmb` FP32/TF32 |
+| **`v34_mingru4_q8s8`** | **`16.05M`** | **`15.40 MB`** | `1.6295 / 1.6644` | **`1.5537 / 1.5907`** | **`-0.0758`** | **`-0.0737`** | **`+0.0285`** | `23.75%` | `w8+q8r+s8`; `NO-GO (v30=1 slp=0)` |
+| `v34_mingru4_q8s4` | `16.05M` | `15.40 MB` | `1.6513 / 1.6867` | `1.5841 / 1.6194` | `-0.0672` | `-0.0673` | `+0.0256` | `23.21%` | `w8+q8r+s4`; `+0.0304` vs `q8s8` |
+| `v34_mingru4_tbptt` | `16.05M` | `15.40 MB` | `1.5719 / 1.6059` | `1.4782 / 1.5157` | `-0.0937` | `-0.0902` | `+0.0364` | `26.42%` | `T-BPTT` control (`v30=1 slp=1`) |
+
+- **Takeaways & fairness**: `v34_mingru4_q8s8` (`int8` weights + `Q8` gate/candidate/recurrence + `int8` state) suffered **zero quantization loss** vs. `fp32` (`1.5537` vs. `1.5557` `Val-100K`, `1.5907` vs. `1.5898` `Val-500K`), beat `v30` by **`−0.2046` BPB** and `v33.3 w2048` by **`−0.2763` BPB**, and achieved **`5.8×` steeper scaling** than `v30` (`α = +0.0285` vs. `+0.0049`) — landing `0.0042` shy of the pre-registered `−0.080` `d100K` bar while capturing `80.9%` of `v34_mingru4_tbptt`'s drop (`−0.0758 / −0.0937`). `int4` inter-layer state (`q8s4`) lost `+0.0304` BPB (`1.5841`), confirming `int8` state (`q8s8`) as the clean precision floor. *(Byte-budget note: `v34` arms share `H=864` / `16.05M` params = `15.40 MB` INT8 incl. FP32 scales/biases/norms, matching `v30`/`v33.3` `1 B/param` billing and `1.92×` the parameter count of `deltanet_bf16`/`transformer_bf16` `2 B/param`.)*
+
 ## Standalone Embedded C99 SRAM Engine ([`embedded_c99/`](embedded_c99/))
 
 Zero-float, zero-`malloc`, zero-dependency C99/C++17 port of **`v12` Native Compact (`1.333` Val-12KB BPB / `41.2%` Top-1)** ready to flash directly onto **ESP32-S3** (internal SRAM `DRAM_ATTR` or Flash DROM `const`) or run natively on Linux/macOS (verbatim audit in [`logs/v12_embedded_c99_verify.log`](logs/v12_embedded_c99_verify.log)):
@@ -1153,6 +1180,9 @@ make -C v28_scaling test-cpu && make -C v28_scaling test-gpu                    
 python3 tsetlin_lm_v33_binary.py --mode all --train-toks 400000                                        # v33 Native Binary-Output Tsetlin LM: ECOC vs Semantic Binary Tree vs ABT + Byte (0 FP)
 python3 tsetlin_lm_v33_1_stacked.py --mode band --train-toks 400000                                    # v33.1 Pure Dynamic BS-CTM: pool-split, depth-banded d0-7 vs d8+, L1->L2 stack (0 FP)
 python3 tsetlin_lm_v33_2.py --mode run --preset 2t_4k_512 --train-toks 2000000 --attn-win 1024 --h2-win 128 --h3-win 2048 --h3-scale 64 # v33.2 Sparse 3-Tier 4-Head BS-CTM (uint16[2] + H0-H3 POPCNT/cache, 0 FP)
+make -C v28_scaling test-v33_3 && OMP_WAIT_POLICY=PASSIVE python3 v28_scaling/v33_3_fineweb_gate.py --data-dir v28_scaling/v28_data --out-dir v28_scaling/v28_results # v33.3 OpenMP 16 MB FineWeb-Edu gate (0 FP)
+python3 v34_credit_compass.py --mode verify && python3 v34_credit_compass.py --mode run --group all         # v34 FP32 credit & expressivity compass (WT2 Stage-1 Cls)
+make -C v28_scaling test-v34 && python3 v28_scaling/v34_mingru_gate.py --data-dir v28_scaling/v28_data --out-dir v28_scaling/v28_results # v34 minGRU-4L 16 MB FineWeb-Edu scaling & quant gate
 python3 benchmark_v10_vs_deltanet.py      # Matched control: v10 vs ~266k Ternary & FP32 Gated-DeltaNet
 python3 benchmark_kneser_ney_control.py   # Matched control: Modified Kneser-Ney 3/4/5/6-gram (unpruned & 251 KB pruned)
 ```
