@@ -1,0 +1,155 @@
+# CP-1 Summary (v33 / 3t_3ks_1536_640, V=1024, 906.9 KB = 0.886 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (2e, 18.5s) | Val BPB=2.2534 (T1=24.85%) | Decode=9.1 us/tok (1c, 0 FP)
+# Checkpoint saved: /tmp/cp1_v33_1024_1mb.npz (1011.0 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] v33 3t_3ks_1536_640 (0.886 MiB, BPB=2.2534) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'The competing is a biger is a biger is a biger is a biger is a biger is a biger is a biger is a biger is a big'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'The foformed by the sentence.'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'In another seried as a veject as a veject as a veject as a veject as a veject as a veject as a veject as a veject as a veject as a veject as a ve'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The turns are a biger is a biger is a biger is a biger is a biger is a biger is a biger is a biger is a big'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'The Unjects are a computer keyboard let you can be elic.'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The Loides'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The bows can be eleased in the morning and closes at sing to pasters.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Inmonomenan Leter Leter Leter Leter Leter Leter Leter Leter Leter Leter Leter Leter Leter Leter'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'Inmury is the smallest planet in the solar system and is a full of the solar system and is a full of the solar system and is a full of the sol'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Astam Parks of the Leticycle?'
+  (avg decode: 8.8 us/tok, pure-int 0-FP)
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'Then the sentence to the sentence to a biger'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'Theno'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> '1. Swt?'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'Addddttttced in a backbeced in the pasttthetced by a packdddhetces and the packtces in'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> '1. Stepo'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The Malda'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The barn the barn and barn from sorrorror bor barn.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Thenes and dreged by thenes'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'Atttthear.'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'W'
+  (avg decode: 42.9 us/tok, pure-int 0-FP)
+  [Live /learn] Ingested 5,000 toks online (1 core, 0 FP, frozen TAs) in 97.3 ms (51.4k tok/s)
+# CP-1 Summary (v33 / 3t_2ks_1k_384, V=2048, 990.0 KB = 0.967 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 804,003 toks (2e, 12.3s) | Val BPB=2.1910 (T1=23.43%) | Decode=6.9 us/tok (1c, 0 FP)
+# Checkpoint saved: /tmp/cp1_v33_2048_1mb.npz (1208.2 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] v33 3t_2ks_1k_384 (0.967 MiB, BPB=2.191) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'Accioa'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'A manor is most wins to eat for breakfast.'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'Accioline, the carfole insventure of the carfole insventure of the carfole insventure of the carfole insventure of the carfole ins'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'Three that the following questions of the following questions of the following questions of the following questions of the following questions of the following questions of the following questions of the following questions of the following questions of'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'A type I have me whether the following letals of the following letals of the following letals of the following letals of the following letals of the following letals of the following letals of the following letals of the following'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'Surry is a warming a warming a warming a warming a warming a warming a warming a warming a warming a warming a warming'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'Accorrowing in the morning in the morning in the morning in the morning in the morning in the morning in the morning in the morning in the'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Junt instandbone, Qandbone, Qandbone, Qandbone, Qandbone, Qandbone, Qandbone, Qandbone, Qandbon'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'yes'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Blue.'
+  (avg decode: 6.3 us/tok, pure-int 0-FP)
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'The?'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'Thes are not?'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> '1. Acor'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'As and ten the following?\n2. As in the following'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'Satices and?'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> '1. Solin is the higer'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> '1. The six, and buner.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> '1. Bobbite, and is in the given and the hal and the hunt in the given of his dal and a wal.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'no'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Bliy\n2. Ser'
+  (avg decode: 36.5 us/tok, pure-int 0-FP)
+  [Live /learn] Ingested 5,000 toks online (1 core, 0 FP, frozen TAs) in 76.5 ms (65.3k tok/s)
+# CP-1 Summary (v34 / mingru2_H224_f2_fl0, V=1024, 894.4 KB = 0.873 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (2e, 259.5s) | Val BPB=2.0175 (T1=28.13%) | Decode=21.9 us/tok (1c, 0 FP)
+# Checkpoint saved: /tmp/cp1_v34_1024_1mb.npz (993.5 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] v34 mingru2_H224_f2_fl0 (0.873 MiB, BPB=2.0175) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'Lither, the Lither, the Lither, the Lither, the Lither, the Lither, the Lither, the Lither, the Lither, the Lither'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'Litles'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'The capital is a structure of a structure of a structure of a structure of a structure of a structure of a structure of a structure of a structure'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'Lither, the sky blue'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'Lither, Lither, Lither, Lither, Lither, Lither, Lither, Lither, Lither, Lither, Lither, Lither,'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'One of the harbor at dawn carry to the harbor at dawn carry to the harbor at dawn carry to the harbor at dawn'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'no cost from the roads can be helped to be helped to be helped to be helped to be helped to be helped to be helped to be helped to be helped to be helped'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Lits, and near towns across North America and Europe. They helps for mice, rabbits, and near towns across North America'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'no moons and very little atmospar system and very little atmospar system and very little atmospar system and very little atmospar system and'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Blue.'
+  (avg decode: 23.4 us/tok, pure-int 0-FP)
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'Swither are authorrowlight, crops of the minutes'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'Hoon'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'Hote of a ste of away, and a step, and a few a steling of the stel.'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The Brdof-doll is the fron'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'The computer recogs is a few year, the computer of a few time of a fres of a compution'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The bason'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'House'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'The values are the last of a hunt, and Euroled in the last, and Eumar to be a hund. It is also known to be autery-d'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'The Merces Merrister of the Sundy'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Water'
+  (avg decode: 38.7 us/tok, pure-int 0-FP)

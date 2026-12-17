@@ -85,15 +85,77 @@ class V333BandStruct(ctypes.Structure):
     ]
 
 
+def compile_openmp_shared(src: Path, out: Path, extra_flags: tuple[str, ...] = ()) -> None:
+    """Compile a C99 shared library with OpenMP on Linux/macOS, falling back to 1-thread if absent."""
+    import platform
+    import shutil
+    import sys
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    is_mac = sys.platform == "darwin"
+    mach = platform.machine().lower()
+    if is_mac and mach in ("arm64", "aarch64"):
+        arch_opts = [["-mcpu=native"], ["-march=native"], []]
+    else:
+        arch_opts = [["-march=native"], []]
+    warn = ["-Wall", "-Wextra", "-Wno-unknown-pragmas"] if is_mac else ["-Wall", "-Wextra", "-Werror"]
+    tail = ["-shared", "-fPIC", *extra_flags, "-o", str(out), str(src)]
+
+    # Build ordered (cmd, has_omp) list
+    cmds: list[tuple[list[str], bool]] = []
+    if is_mac:
+        omp_prefixes: list[Path] = [Path("/opt/homebrew/opt/libomp"), Path("/usr/local/opt/libomp")]
+        brew = shutil.which("brew")
+        if brew:
+            pr = subprocess.run([brew, "--prefix", "libomp"], capture_output=True, text=True)
+            if pr.returncode == 0 and pr.stdout.strip():
+                p = Path(pr.stdout.strip())
+                if p not in omp_prefixes:
+                    omp_prefixes.insert(0, p)
+        for pfx in omp_prefixes:
+            if (pfx / "include" / "omp.h").exists() and (pfx / "lib").exists():
+                for a in arch_opts:
+                    cmds.append(([
+                        "cc", "-O3", *a, "-Xpreprocessor", "-fopenmp",
+                        f"-I{pfx}/include", f"-L{pfx}/lib", f"-Wl,-rpath,{pfx}/lib", "-lomp",
+                        *warn, *tail,
+                    ], True))
+                break
+        for gcc_name in ("gcc-15", "gcc-14", "gcc-13"):
+            if shutil.which(gcc_name):
+                for a in arch_opts:
+                    cmds.append(([gcc_name, "-O3", *a, "-fopenmp", *warn, *tail], True))
+                break
+        for a in arch_opts:
+            cmds.append((["cc", "-O3", *a, *warn, *tail], False))
+    else:
+        for cc in ("gcc", "cc"):
+            if shutil.which(cc):
+                for a in arch_opts:
+                    cmds.append(([cc, "-O3", *a, "-fopenmp", *warn, *tail], True))
+                for a in arch_opts:
+                    cmds.append(([cc, "-O3", *a, "-Wall", "-Wextra", "-Wno-unknown-pragmas", *tail], False))
+                break
+
+    last_err = ""
+    for cmd, has_omp in cmds:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 0:
+            if not has_omp and is_mac:
+                print(
+                    f"[build] Compiled {src.name} without OpenMP (1-thread; run 'brew install libomp' "
+                    f"and remove {out} for multi-core).",
+                    flush=True,
+                )
+            return
+        last_err = res.stderr or res.stdout
+    raise RuntimeError(f"Failed to compile {src} -> {out}:\n{last_err}")
+
+
 def load_v333_kernel(so_path: Path | None = None) -> ctypes.CDLL:
     sp = SO_PATH if so_path is None else Path(so_path)
     if (not sp.exists()) or (C_SRC.exists() and C_SRC.stat().st_mtime > sp.stat().st_mtime):
-        sp.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["gcc", "-O3", "-march=native", "-fopenmp", "-Wall", "-Wextra", "-Werror",
-             "-shared", "-fPIC", "-o", str(sp), str(C_SRC)],
-            check=True,
-        )
+        compile_openmp_shared(C_SRC, sp)
     lib = ctypes.CDLL(str(sp))
     lib.v333_omp_max_threads_c.argtypes = []
     lib.v333_omp_max_threads_c.restype = c_i32
