@@ -24,6 +24,8 @@ Modes:
   --mode gate_fw   : FineWeb-Edu 50m -> 250m (<=16 MB) OpenMP runner (reuses `v28_data/`)
 """
 
+from __future__ import annotations
+
 import argparse
 import ctypes
 import json

@@ -23,6 +23,8 @@ Note: Floats are used ONLY for offline unsupervised codebook construction (PPMI-
 final BPB log-loss evaluation in Python. All C99 training/inference uses 0 FP instructions.
 """
 
+from __future__ import annotations
+
 import argparse
 import ctypes
 import heapq

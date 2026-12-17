@@ -11,6 +11,8 @@ Tests three orthogonal upgrades to `v33` BS-CTM on WikiText-2 `BPE-8192` `Val-10
 Reuses exact `v33` WT2 split, train-only PPMI-SVD codebook, and BPB evaluator.
 """
 
+from __future__ import annotations
+
 import argparse
 import ctypes
 import math

@@ -28,6 +28,8 @@ Modes:
   - `--mode chat`  : interactive REPL (`/ctx`, `/learn`, `/mode`, `/reset`, `/stats`, `/quit`).
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import math

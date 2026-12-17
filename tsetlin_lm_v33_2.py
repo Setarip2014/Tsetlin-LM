@@ -20,6 +20,8 @@ Note: Step 1 Option B (threshold-pooled `L1 -> L2`) was tested separately across
 across the board (results archived verbatim in `logs/v33_2_sparse_tsetlin_wt2_cpu.log`).
 """
 
+from __future__ import annotations
+
 import argparse
 import ctypes
 import subprocess

@@ -16,6 +16,8 @@ The FineWeb-Edu 50m -> 250m (16 MB) scaling gate runner lives in
 `v28_scaling/v33_3_fineweb_gate.py` and reuses all helpers from this module.
 """
 
+from __future__ import annotations
+
 import argparse
 import ctypes
 import json

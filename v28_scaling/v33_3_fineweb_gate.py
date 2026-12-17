@@ -27,6 +27,8 @@ Go criterion for `v34` CUDA port (64 MB, 1g):
   - Single-core CPU decode `< 25.0 us/tok` (incl. `ctx_push`)
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import math
