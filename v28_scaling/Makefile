@@ -7,7 +7,7 @@ CUDA_ARCH ?= native
 CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
-.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 clean
+.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 v34 v34-cpu test-v34 test-v34-cpu clean
 
 all: cpu
 
@@ -79,5 +79,30 @@ test-v33_3: v33_3
 	$(PYTHON) ../tsetlin_lm_v33_3.py --help > /dev/null
 	$(PYTHON) v33_3_fineweb_gate.py --help > /dev/null
 
+libv34_scan_cpu.so: v34_scan_cpu.c
+	$(CC) $(CFLAGS) -o $@ v34_scan_cpu.c -lm
+
+libv34_scan_cuda.so: v34_scan_cuda.cu
+	@if $(NVCC) $(NVCCFLAGS) -o $@ v34_scan_cuda.cu; then \
+		echo "[v34_cuda] Built $@ with -arch=$(CUDA_ARCH)"; \
+	elif [ "$(CUDA_ARCH)" = "native" ]; then \
+		echo "[v34_cuda] -arch=native unsupported by this nvcc; falling back to PTX JIT (-arch=compute_89)..."; \
+		$(NVCC) -O3 -arch=compute_89 -Xcompiler -fPIC -shared -I. -o $@ v34_scan_cuda.cu; \
+	else \
+		exit 1; \
+	fi
+
+v34-cpu: libv34_scan_cpu.so
+
+v34: libv34_scan_cpu.so libv34_scan_cuda.so
+
+test-v34-cpu: v34-cpu
+	$(PYTHON) -m py_compile v34_mingru_gate.py
+	$(PYTHON) v34_mingru_gate.py --mode verify
+
+test-v34: v34
+	$(PYTHON) -m py_compile v34_mingru_gate.py
+	$(PYTHON) v34_mingru_gate.py --mode verify --cuda-arch $(CUDA_ARCH)
+
 clean:
-	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so libv33_3_omp.so
+	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so libv33_3_omp.so libv34_scan_cpu.so libv34_scan_cuda.so
