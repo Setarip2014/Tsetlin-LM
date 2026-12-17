@@ -97,7 +97,14 @@ class V34EvalView(ctypes.Structure):
 p_view = ctypes.POINTER(V34EvalView)
 
 
-def load_v34_kernel(so_path: Path | None = None, force_rebuild: bool = False) -> ctypes.CDLL:
+SIMD_NAMES = {0: "scalar", 1: "avx2", 2: "neon", 3: "neon_dotprod"}
+
+
+def load_v34_kernel(
+    so_path: Path | None = None,
+    force_rebuild: bool = False,
+    extra_flags: tuple[str, ...] = (),
+) -> ctypes.CDLL:
     sp = SO_PATH if so_path is None else Path(so_path)
     hdr = ROOT / "v28_scaling" / "v28_integer_math.h"
     need = force_rebuild or (not sp.exists())
@@ -107,10 +114,14 @@ def load_v34_kernel(so_path: Path | None = None, force_rebuild: bool = False) ->
             need = True
     if need:
         from tsetlin_lm_v33_3 import compile_openmp_shared
-        compile_openmp_shared(C_SRC, sp, extra_flags=(f"-I{ROOT}",))
+        compile_openmp_shared(C_SRC, sp, extra_flags=(f"-I{ROOT}", *extra_flags))
     lib = ctypes.CDLL(str(sp))
     lib.v34_omp_max_threads_c.argtypes = []
     lib.v34_omp_max_threads_c.restype = c_i32
+    lib.v34_simd_mode_c.argtypes = []
+    lib.v34_simd_mode_c.restype = c_i32
+    lib.v34_dot_i8_c.argtypes = [p_i8, p_i8, c_i32]
+    lib.v34_dot_i8_c.restype = c_i32
 
     lib.v34_train_epoch_c.argtypes = [
         c_i32, p_u16, p_u8,
@@ -657,6 +668,66 @@ class V34HybridModel:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **self.to_payload())
 
+    def enable_online_learn(self) -> None:
+        """Lazily restore Q6 master weights & L1-Adam state from int8 mirrors for live /learn."""
+        if self.E_q6 is not None:
+            return
+        self.E_q6 = np.ascontiguousarray(self.E_8.astype(np.int16) * np.int16(64))
+        self.Wz_q6 = np.ascontiguousarray(self.Wz_8.astype(np.int16) * np.int16(64))
+        self.Wh_q6 = np.ascontiguousarray(self.Wh_8.astype(np.int16) * np.int16(64))
+        self.bz_q6 = np.ascontiguousarray(self.bz_8.astype(np.int32) * np.int32(64))
+        self.bh_q6 = np.ascontiguousarray(self.bh_8.astype(np.int32) * np.int32(64))
+        self.gm_q6 = np.ascontiguousarray(self.gm_8.astype(np.int16) * np.int16(64))
+        self.Wc_q6 = np.ascontiguousarray(self.Wc_8.astype(np.int16) * np.int16(64))
+        self.bc_q6 = np.ascontiguousarray(self.bc_8.astype(np.int32) * np.int32(64))
+        self.Wf_q6 = np.ascontiguousarray(self.Wf_8.astype(np.int16) * np.int16(64))
+        self.bf_q6 = np.ascontiguousarray(self.bf_8.astype(np.int32) * np.int32(64))
+        self.wh_q6 = np.ascontiguousarray(self.wh_8.astype(np.int32) * np.int32(64))
+        self._opt = {}
+        for name, ref in (
+            ("E", self.E_q6), ("Wz", self.Wz_q6), ("Wh", self.Wh_q6),
+            ("bz", self.bz_q6), ("bh", self.bh_q6), ("gm", self.gm_q6),
+            ("Wc", self.Wc_q6), ("bc", self.bc_q6), ("Wf", self.Wf_q6),
+            ("bf", self.bf_q6), ("wh", self.wh_q6),
+        ):
+            self._opt[f"m{name}"] = np.zeros(ref.shape, dtype=np.int32)
+            self._opt[f"v{name}"] = np.zeros(ref.shape, dtype=np.int32)
+        self.eval_only = False
+
+    def online_learn(
+        self,
+        ids: np.ndarray,
+        aux: dict,
+        sig_lut: np.ndarray,
+        passes: int = 3,
+        step_tree: int = 256,
+        step_head: int = 32,
+        chunk_len: int = 128,
+        attn_win: int = 1024,
+        h2_win: int = 128,
+        h3_win: int = 1024,
+        h3_scale: int = 64,
+        seed: int = 700,
+    ) -> float:
+        """Frozen-backbone online integer update on SemFreq tree head (+ H0-H3 gates). Returns ms."""
+        self.enable_online_learn()
+        arr = np.ascontiguousarray(ids, dtype=np.uint16)
+        if len(arr) < 2:
+            return 0.0
+        rst = np.zeros(len(arr), dtype=np.uint8)
+        cl = max(2, min(int(chunk_len), len(arr) - 1))
+        t0 = time.perf_counter()
+        for r in range(max(1, int(passes))):
+            self.train_epoch(
+                arr, rst, aux, sig_lut, ep=0,
+                chunk_len=cl, overlap=0, batch_chunks=1, n_threads=1,
+                use_rtrl=0, step_cell=0, step_emb=0,
+                step_tree=int(step_tree), step_head=int(step_head), wd_sh=0,
+                decay=False, attn_win=attn_win, h2_win=h2_win, h3_win=h3_win,
+                h3_scale=h3_scale, seed=int(seed) + r, shuffle=False,
+            )
+        return (time.perf_counter() - t0) * 1000.0
+
     def gate_summary(self) -> str:
         if self.head_mask == 0:
             return "noH"
@@ -675,12 +746,14 @@ class V34HybridModel:
 
 def run_verify() -> None:
     lib = load_v34_kernel()
+    simd_id = int(lib.v34_simd_mode_c())
+    simd_name = SIMD_NAMES.get(simd_id, str(simd_id))
     sig = build_sigmoid_lut_q16()
     lsig = build_log_sig_lut_q9()
     elut = build_exp_lut_q16()
-    print("=" * 84)
-    print("[v34 Hybrid] MODE: verify (Determinism, RTRL vs 0-BPTT, Parity, Round-Trip, Latency)")
-    print("=" * 84)
+    print("=" * 86)
+    print(f"[v34 Hybrid] MODE: verify | simd={simd_name} | max_threads={lib.v34_omp_max_threads_c()}")
+    print("=" * 86)
 
     # Synthetic tiny vocab for fast exact checks
     rng = np.random.default_rng(7)
@@ -702,7 +775,30 @@ def run_verify() -> None:
     c64 = rng.integers(0, 2**63, size=V, dtype=np.uint64)
     aux = {"tok_c64": c64}
 
-    # [1/5] T=1 vs T=2 vs T=4 bit-exact determinism (both head_mask=0 and 15)
+    # [1/8] SIMD vs V34_FORCE_SCALAR bit-exact parity (all lengths 1..513 incl. -128 + H sweep)
+    lib_sc = load_v34_kernel(Path("/tmp/libtsetlin_v34_scalar.so"), extra_flags=("-DV34_FORCE_SCALAR",))
+    assert int(lib_sc.v34_simd_mode_c()) == 0
+    a_full = rng.integers(-128, 128, size=513, dtype=np.int8)
+    b_full = rng.integers(-128, 128, size=513, dtype=np.int8)
+    a_ext = np.full(513, -128, dtype=np.int8)
+    b_ext = np.full(513, -128, dtype=np.int8)
+    for n in range(1, 514):
+        for aa, bb in ((a_full, b_full), (a_ext, b_ext), (a_ext, b_full)):
+            d_simd = int(lib.v34_dot_i8_c(_ptr(aa, ctypes.c_int8), _ptr(bb, ctypes.c_int8), n))
+            d_scal = int(lib_sc.v34_dot_i8_c(_ptr(aa, ctypes.c_int8), _ptr(bb, ctypes.c_int8), n))
+            assert d_simd == d_scal, f"dot_i8 mismatch at n={n}: simd={d_simd} scalar={d_scal}"
+    for H in (16, 48, 64, 80, 128, 224, 256, 384, 512):
+        ms1 = V34HybridModel(lib, tree, V=V, H=H, n_layers=1, fine_layers=1, head_mask=15, seed=3)
+        ms2 = V34HybridModel(lib_sc, tree, V=V, H=H, n_layers=1, fine_layers=1, head_mask=15, seed=3)
+        ms1.train_epoch(ids[:256], rst[:256], aux, sig, chunk_len=32, overlap=8, batch_chunks=4, n_threads=2, seed=9)
+        ms2.train_epoch(ids[:256], rst[:256], aux, sig, chunk_len=32, overlap=8, batch_chunks=4, n_threads=2, seed=9)
+        es1 = ms1.eval_stream(ids[:128], rst[:128], 512, aux, bench_standalone=False)
+        es2 = ms2.eval_stream(ids[:128], rst[:128], 512, aux, bench_standalone=False)
+        diff = int(np.max(np.abs(es1["lo"] - es2["lo"])))
+        assert diff == 0, f"SIMD vs scalar mismatch H={H}: {diff}"
+    print(f"  [1/8] SIMD ({simd_name}) vs scalar (n=1..513 incl. -128 + H=16..512): max_abs_diff = 0 [PASS]")
+
+    # [2/8] T=1 vs T=2 vs T=4 bit-exact determinism (both head_mask=0 and 15)
     for hm in (0, 15):
         m1 = V34HybridModel(lib, tree, V=V, H=64, n_layers=3, fine_layers=2, head_mask=hm, seed=11)
         m2 = V34HybridModel(lib, tree, V=V, H=64, n_layers=3, fine_layers=2, head_mask=hm, seed=11)
@@ -717,9 +813,9 @@ def run_verify() -> None:
         d14 = int(np.max(np.abs(e1["lo"] - e4["lo"])))
         assert d12 == 0 and d14 == 0, f"Thread mismatch hm={hm}: d12={d12}, d14={d14}"
         assert np.array_equal(e1["pr"], e2["pr"]) and np.array_equal(e1["pr"], e4["pr"])
-    print("  [1/6] OpenMP bit-exact determinism (T=1 vs T=2 vs T=4, hm=0 & 15): max_abs_diff = 0 [PASS]")
+    print("  [2/8] OpenMP bit-exact determinism (T=1 vs T=2 vs T=4, hm=0 & 15): max_abs_diff = 0 [PASS]")
 
-    # [2/6] Loss decrease & RTRL > 0-BPTT on delayed-copy motif (no induction heads)
+    # [3/8] Loss decrease & RTRL > 0-BPTT on delayed-copy motif (no induction heads)
     m_r = V34HybridModel(lib, tree, V=V, H=64, n_layers=2, fine_layers=1, head_mask=0, seed=21)
     m_z = V34HybridModel(lib, tree, V=V, H=64, n_layers=2, fine_layers=1, head_mask=0, seed=21)
     b0 = m_r.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
@@ -729,38 +825,51 @@ def run_verify() -> None:
     br = m_r.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
     bz = m_z.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
     assert br < b0 - 0.1 and bz < b0 - 0.05, f"Loss failed to drop: init={b0:.4f} rtrl={br:.4f} 0bptt={bz:.4f}"
-    print(f"  [2/6] Delayed-motif learning: init={b0:.4f} -> RTRL={br:.4f} vs 0-BPTT={bz:.4f} [PASS]")
+    print(f"  [3/8] Delayed-motif learning: init={b0:.4f} -> RTRL={br:.4f} vs 0-BPTT={bz:.4f} [PASS]")
 
-    # [3/6] generate_batch(top_k=1) == eval_stream greedy on causal prefixes (hm=0 & 15)
+    # [4/8] generate_batch(top_k=1) == eval_stream greedy on causal prefixes (hm=0 & 15)
     for hm in (0, 15):
         m = m1 if hm == 15 else m_r
         ev = m.eval_stream(ids[:600], None, 2400, aux, bench_standalone=True)
         for plen in (1, 17, 128, 300):
             out, _ = m.generate_batch([ids[:plen]], aux, sig, lsig, elut, gen_len=1, top_k=1, no_repeat_ngram=0)
             assert int(out[0, 0]) == int(ev["pr"][plen]), f"Gen mismatch hm={hm} plen={plen}: {out[0,0]} vs {ev['pr'][plen]}"
-    print("  [3/6] generate_batch(top_k=1) == eval_stream greedy (hm=0 & 15): 0 diff [PASS]")
+    print("  [4/8] generate_batch(top_k=1) == eval_stream greedy (hm=0 & 15): 0 diff [PASS]")
 
-    # [4/6] Beam Top-4 + nr4 & ancestral smoke test
+    # [5/8] Beam Top-4 + nr4 & ancestral smoke test
     out_t4, us_t4 = m1.generate_batch([ids[:64], ids[64:140]], aux, sig, lsig, elut, gen_len=24, top_k=4, beam_w=16, no_repeat_ngram=4, seed=42)
     out_an, _ = m1.generate_batch([ids[:64]], aux, sig, lsig, elut, gen_len=24, top_k=0, seed=42)
     assert out_t4.shape == (2, 24) and out_an.shape == (1, 24)
-    print(f"  [4/6] Beam-16 top4_nr4 ({us_t4:.1f} us/tok) & ancestral smoke test: [PASS]")
+    print(f"  [5/8] Beam-16 top4_nr4 ({us_t4:.1f} us/tok) & ancestral smoke test: [PASS]")
 
-    # [5/6] to_payload / from_payload round-trip exact parity
+    # [6/8] to_payload / from_payload round-trip exact parity
     pay = m1.to_payload()
     m_rt = V34HybridModel.from_payload(lib, tree, pay)
     ea = m1.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     eb = m_rt.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     assert np.array_equal(ea["lo"], eb["lo"]) and np.array_equal(ea["pr"], eb["pr"])
-    print("  [5/6] int8 payload save/load round-trip: max_abs_diff = 0 [PASS]")
+    print("  [6/8] int8 payload save/load round-trip: max_abs_diff = 0 [PASS]")
 
-    # [6/6] V=8192 footprint & single-core standalone greedy decode latency probe
+    # [7/8] Frozen-backbone online_learn: 0 backbone drift, SemFreq tree updates & BPB drops
+    bb_snap = {k: getattr(m_rt, k).copy() for k in ("E_8", "Wz_8", "Wh_8", "bz_8", "bh_8", "gm_8")}
+    wc_before = m_rt.Wc_8.copy()
+    snip = np.ascontiguousarray(ids[2500:2628], dtype=np.uint16)
+    ol_b0 = m_rt.eval_stream(snip, None, 512, aux, bench_standalone=False)["bpb_nat64"]
+    ol_ms = m_rt.online_learn(snip, aux, sig, passes=6, step_tree=256, step_head=32)
+    ol_b1 = m_rt.eval_stream(snip, None, 512, aux, bench_standalone=False)["bpb_nat64"]
+    for k, ref in bb_snap.items():
+        assert np.array_equal(getattr(m_rt, k), ref), f"online_learn mutated frozen backbone tensor {k}!"
+    assert not np.array_equal(m_rt.Wc_8, wc_before), "online_learn failed to update SemFreq head!"
+    assert ol_b1 < ol_b0, f"online_learn did not reduce BPB: {ol_b0:.4f} -> {ol_b1:.4f}"
+    print(f"  [7/8] Frozen-backbone online_learn (128 tok x6 in {ol_ms:.1f} ms): backbone_diff=0, BPB {ol_b0:.4f}->{ol_b1:.4f} [PASS]")
+
+    # [8/8] V=8192 footprint & single-core standalone greedy decode latency probe
     d = prepare_wt2(train_toks=200_000)
     tr_w = build_binary_tree(d["emb"], d["counts"], "sem_freq", max_depth=22)
     aux_w = {"tok_c64": d["tok_c64"]}
     s_ids = np.ascontiguousarray(d["va_ids"][:2048], dtype=np.uint16)
     s_rst = np.ascontiguousarray(d["va_rst"][:2048], dtype=np.uint8)
-    print("  [6/6] V=8192 Static Footprint & 1-Core Standalone Greedy Decode (2,048 toks):")
+    print("  [8/8] V=8192 Static Footprint & 1-Core Standalone Greedy Decode (2,048 toks):")
     for L, H, F, hm in (
         (2, 256, 1, 15),
         (4, 256, 1, 15),

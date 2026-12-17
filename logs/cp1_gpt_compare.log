@@ -1,0 +1,204 @@
+# CP-1 Summary (gpt / gpt_fp32_L3_d64_h4_m192, V=1024, 889.7 KB = 0.869 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (2e, 91.0s) | Val BPB=2.4920 (T1=16.15%) | Decode=1721.6 us/tok (1c KV-cached, PyTorch fp32)
+# Checkpoint saved: /tmp/cp1_gpt_fp32.npz (1006.0 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] gpt gpt_fp32_L3_d64_h4_m192 (0.869 MiB, BPB=2.492) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'The back'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'The back of the following sentence.'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'The back of the following sentence.'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The back'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'The back of the following sentence'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The back of the following sentence.'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The back of the following sentence.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'The back of the following sentence.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'The backs of the following sentence'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'The Brid'
+  (avg decode: 1819.4 us/tok, PyTorch KV-cached (fp32))
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'yes'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> '1. Trom, I can be a puter of back.'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> '"Wee the surfee of the potball.\nThe singer of a saly banan and looking a look.'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The surther of the surpy'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> '"The solf you can do you have a potball.'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The back'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The stelling of the backs and the back.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> '1. The potball'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'Anttii'
+[10 multiturn ] User: Where did Sam ride it?
+              -> '"The got of a big'
+  (avg decode: 2080.1 us/tok, PyTorch KV-cached (fp32))
+# CP-1 Summary (gpt / gpt_bf16_L3_d96_h4_m288, V=1024, 904.6 KB = 0.883 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (2e, 124.5s) | Val BPB=2.3849 (T1=18.35%) | Decode=1816.0 us/tok (1c KV-cached, PyTorch bf16)
+# Checkpoint saved: /tmp/cp1_gpt_bf16.npz (1020.8 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] gpt gpt_bf16_L3_d96_h4_m288 (0.883 MiB, BPB=2.3849) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'the back'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'The surpy of the surpy of the surpy of the surpy of the surpy of the surpy of the surpy of the surpy of'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'The sware'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The following sentence.'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'the brothers'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The following sentence.'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The following sentence.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'The following sentence.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'The following sentence'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'the following sentence'
+  (avg decode: 1970.8 us/tok, PyTorch KV-cached (bf16))
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'Alling'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'I among to the snown'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> '1. Afric'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The swimming of the brogy'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'a brogy'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The following sentence'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The swer is a back of the few of the snow of the brothers of the swer in the fewy of the light. The litting the little of the'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> '1. What are the swimes'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> '1. The socal is a membe'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'Monyla'
+  (avg decode: 2407.7 us/tok, PyTorch KV-cached (bf16))
+# CP-1 Summary (gpt / gpt_int8_L4_d128_h4_m320, V=1024, 900.5 KB = 0.879 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (2e, 201.5s) | Val BPB=2.2940 (T1=20.73%) | Decode=2527.2 us/tok (1c KV-cached, PyTorch int8)
+# Checkpoint saved: /tmp/cp1_gpt_int8.npz (1024.7 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] gpt gpt_int8_L4_d128_h4_m320 (0.879 MiB, BPB=2.294) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'no'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'The back is a back of the back of the snow.'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'The business of the socceral of the socceral of the socceral of the socceral of the soccer of the soccer of the s'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The back was a back to the back to the back to the back to the back to the back to the back to the back.'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'The body is a back of the back of the back of the backs of the backs of the backs of the lands of the lands of the snow.'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The back is a back of the back of the last of the soliding of the solid.'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The back is a biggest correct.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'The business of the solids of the soliding of the soliding of the socceral of the soliding of the soliding of the soliding'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'The back is a back of the back of the last of the last of the snow.'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'yes'
+  (avg decode: 2853.7 us/tok, PyTorch KV-cached (int8))
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'the birds'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'Yes, he lots'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'Sumby'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The film is a member of the same of a swimme.'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'no'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The back was a businaur.'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The first soccle is the bigration of the same of correction to the last of the busy of the lived in the night-lobal of the soc'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Some of the world is a lot of the world of the soliding entially.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'Moots is the snow.'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'the bigration of the Brida'
+  (avg decode: 3272.1 us/tok, PyTorch KV-cached (int8))
+# CP-1 Summary (gpt / gpt_int8_L4_d128_h4_m320, V=1024, 900.5 KB = 0.879 MiB incl. BPE)
+# Source: CoQA+Dolly+Alpaca | Train: 926,610 toks (4e, 427.9s) | Val BPB=2.0522 (T1=27.04%) | Decode=2744.1 us/tok (1c KV-cached, PyTorch int8)
+# Checkpoint saved: /tmp/cp1_gpt_int8_4e.npz (1024.7 KB on disk)
+
+=== [CP-1 Scripted Chat Audit] gpt gpt_int8_L4_d128_h4_m320 (0.879 MiB, BPB=2.0522) ===
+
+--- MODE: GREEDY ---
+[01 open_greet] User: Hello! Who are you?
+              -> 'the birds'
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> 'There are many different types of careers, and drawing and political code and political code'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> 'The benefits of the world is the best way to be a lot of the same law.'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The biggest of the baby of the birds are the birds that are not affectively.'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'The biggest love is a bigger of the baby of the baby of the baby of the baby of the baby of the baby of the baby of'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The birds are a bigger of the biggests of the biggests of the biggests of the birds and the birds are:\n1. Carrots:'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The following are the following categories.'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'The biggest city of the United States of the United States of the United States of the United States of the United States of the United States of the National Park.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'The biggest of the biggests of the biggests of the biggests of the world.'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'the biggest city'
+  (avg decode: 2549.1 us/tok, PyTorch KV-cached (int8))
+
+--- MODE: TOP4_NR4 ---
+[01 open_greet] User: Hello! Who are you?
+              -> "My frog, I'm not have too."
+[02 open_fact ] User: What are three healthy foods to eat for breakfast?
+              -> '1. Techness\n2. Columbia\n3. Saturn\n4. Barrida\n5. Cooper\n5. Prinal'
+[03 open_math ] User: If I have five apples and give two away, how many are left?
+              -> '1. Tollow\n2. Tolly\n3. Lake'
+[04 open_why  ] User: Why is the sky blue during the day?
+              -> 'The same time'
+[05 open_code ] User: What does a computer keyboard let you do?
+              -> 'Adda is a broad,'
+[06 grounded_1] User: What did Mira carry to the harbor?
+              -> 'The birds are a policy that are a little body broads for machines. Addulate the last markets are a lot of a big'
+[07 grounded_2] User: How many books can a visitor borrow?
+              -> 'The tree'
+[08 grounded_3] User: When do red foxes mostly hunt?
+              -> 'Mythi is a bulleted list. The term is a minister that is a little film.'
+[09 grounded_yn] User: Does Mercury have any moons?
+              -> 'Some of the woman and the song is a bird.'
+[10 multiturn ] User: Where did Sam ride it?
+              -> 'a bulged back with a hand'
+  (avg decode: 2895.0 us/tok, PyTorch KV-cached (int8))

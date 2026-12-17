@@ -1,10 +1,39 @@
 # v28 Wall #3 Scaling-Law Stack (Pure-Integer Streaming CMS + Warp-Per-Document CUDA)
-CC        ?= gcc
-NVCC      ?= nvcc
+UNAME_S   := $(shell uname -s)
+UNAME_M   := $(shell uname -m)
 PYTHON    ?= python3
 CUDA_ARCH ?= native
+NVCC      ?= nvcc
 
-CFLAGS    := -O3 -march=native -fopenmp -Wall -Wextra -Werror -shared -fPIC -I.
+ifeq ($(UNAME_S),Darwin)
+  CC ?= cc
+  ifeq ($(UNAME_M),arm64)
+    ARCH_FLAGS := -mcpu=native
+  else
+    ARCH_FLAGS := -march=native
+  endif
+  LIBOMP_PREFIX := $(firstword $(wildcard /opt/homebrew/opt/libomp /usr/local/opt/libomp))
+  ifeq ($(LIBOMP_PREFIX),)
+    LIBOMP_PREFIX := $(shell command -v brew >/dev/null 2>&1 && brew --prefix libomp 2>/dev/null)
+  endif
+  ifneq ($(wildcard $(LIBOMP_PREFIX)/include/omp.h),)
+    OMP_CFLAGS  := -Xpreprocessor -fopenmp -I$(LIBOMP_PREFIX)/include
+    OMP_LDFLAGS := -L$(LIBOMP_PREFIX)/lib -Wl,-rpath,$(LIBOMP_PREFIX)/lib -lomp
+  else
+    OMP_CFLAGS  := -Wno-unknown-pragmas
+    OMP_LDFLAGS :=
+  endif
+  WARN_FLAGS := -Wall -Wextra -Wno-unknown-pragmas
+else
+  CC          ?= gcc
+  ARCH_FLAGS  := -march=native
+  OMP_CFLAGS  := -fopenmp
+  OMP_LDFLAGS :=
+  WARN_FLAGS  := -Wall -Wextra -Werror
+endif
+
+CFLAGS    := -O3 $(ARCH_FLAGS) $(OMP_CFLAGS) $(WARN_FLAGS) -shared -fPIC -I.
+LDFLAGS   := $(OMP_LDFLAGS)
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
 .PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 v34 v34-cpu test-v34 test-v34-cpu v34-hybrid audit-fp-v34-hybrid test-v34-hybrid clean
@@ -14,7 +43,7 @@ all: cpu
 cpu: libv28_prefilter.so
 
 libv28_prefilter.so: v28_stream_prefilter.c v28_integer_math.h
-	$(CC) $(CFLAGS) -o $@ v28_stream_prefilter.c
+	$(CC) $(CFLAGS) -o $@ v28_stream_prefilter.c $(LDFLAGS)
 
 cuda: libv28_cuda.so
 
@@ -64,11 +93,11 @@ test-v32: cpu cuda-v30
 	$(PYTHON) v30_scaling_suite.py --mode verify_v32 --cuda-arch $(CUDA_ARCH)
 
 libv33_3_omp.so: ../tsetlin_v33_3_kernel.c
-	$(CC) $(CFLAGS) -o $@ ../tsetlin_v33_3_kernel.c
+	$(CC) $(CFLAGS) -o $@ ../tsetlin_v33_3_kernel.c $(LDFLAGS)
 
 audit-fp-v33_3: libv33_3_omp.so
-	@echo "[v33.3] Auditing libv33_3_omp.so for floating-point instructions..."
-	@FP_CNT=$$(objdump -d libv33_3_omp.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]{2}[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt)[ps][sd]|f(add|sub|mul|div|ld|st|com|chs|abs))/) c++ } END { print c+0 }'); \
+	@echo "[v33.3] Auditing libv33_3_omp.so for floating-point instructions ($(UNAME_S)/$(UNAME_M))..."
+	@FP_CNT=$$(objdump -d libv33_3_omp.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]+[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op == "fmov" && m ~ /(^|[^a-zA-Z0-9_])([wx][0-9]+|[wx]zr)([^a-zA-Z0-9_]|$$)/) next; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|fnmadd|fnmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt|round|hadd|hsub|dp|blend)[ps][sd]|f(add|sub|mul|div|madd|msub|nmadd|nmsub|sqrt|cmp|cmpe|cvt|mov|abs|neg|min|max|csel|rint|ld|st|com|chs|init|cw)|[su]cvtf)/) c++ } END { print c+0 }'); \
 	echo "  FP instruction count = $$FP_CNT"; \
 	test "$$FP_CNT" -eq 0
 
@@ -80,7 +109,7 @@ test-v33_3: v33_3
 	$(PYTHON) v33_3_fineweb_gate.py --help > /dev/null
 
 libv34_scan_cpu.so: v34_scan_cpu.c
-	$(CC) $(CFLAGS) -o $@ v34_scan_cpu.c -lm
+	$(CC) $(CFLAGS) -o $@ v34_scan_cpu.c $(LDFLAGS) -lm
 
 libv34_scan_cuda.so: v34_scan_cuda.cu
 	@if $(NVCC) $(NVCCFLAGS) -o $@ v34_scan_cuda.cu; then \
@@ -105,11 +134,11 @@ test-v34: v34
 	$(PYTHON) v34_mingru_gate.py --mode verify --cuda-arch $(CUDA_ARCH)
 
 libv34_hybrid.so: ../tsetlin_v34_hybrid_kernel.c v28_integer_math.h
-	$(CC) $(CFLAGS) -I.. -o $@ ../tsetlin_v34_hybrid_kernel.c
+	$(CC) $(CFLAGS) -I.. -o $@ ../tsetlin_v34_hybrid_kernel.c $(LDFLAGS)
 
 audit-fp-v34-hybrid: libv34_hybrid.so
-	@echo "[v34-hybrid] Auditing libv34_hybrid.so for floating-point instructions..."
-	@FP_CNT=$$(objdump -d libv34_hybrid.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]{2}[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|fnmadd|fnmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt|round|hadd|hsub|dp|blend)[ps][sd]|f(add|sub|mul|div|ld|st|com|cmp|chs|abs|sqrt|init|cw))/) c++ } END { print c+0 }'); \
+	@echo "[v34-hybrid] Auditing libv34_hybrid.so for floating-point instructions ($(UNAME_S)/$(UNAME_M))..."
+	@FP_CNT=$$(objdump -d libv34_hybrid.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]+[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op == "fmov" && m ~ /(^|[^a-zA-Z0-9_])([wx][0-9]+|[wx]zr)([^a-zA-Z0-9_]|$$)/) next; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|fnmadd|fnmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt|round|hadd|hsub|dp|blend)[ps][sd]|f(add|sub|mul|div|madd|msub|nmadd|nmsub|sqrt|cmp|cmpe|cvt|mov|abs|neg|min|max|csel|rint|ld|st|com|chs|init|cw)|[su]cvtf)/) c++ } END { print c+0 }'); \
 	KW_CNT=$$(grep -nE '\b(float|double)\b' ../tsetlin_v34_hybrid_kernel.c | wc -l); \
 	echo "  FP instruction count = $$FP_CNT | FP keyword count = $$KW_CNT"; \
 	test "$$FP_CNT" -eq 0 && test "$$KW_CNT" -eq 0
@@ -117,7 +146,7 @@ audit-fp-v34-hybrid: libv34_hybrid.so
 v34-hybrid: libv34_hybrid.so audit-fp-v34-hybrid
 
 test-v34-hybrid: v34-hybrid
-	$(PYTHON) -m py_compile ../tsetlin_lm_v34_hybrid.py ../cp1_chat_demo.py
+	$(PYTHON) -m py_compile ../tsetlin_lm_v34_hybrid.py ../cp1_chat_demo.py ../cp1_gpt_baseline.py
 	$(PYTHON) ../tsetlin_lm_v34_hybrid.py --help > /dev/null
 	$(PYTHON) ../cp1_chat_demo.py --help > /dev/null
 	$(PYTHON) ../tsetlin_lm_v34_hybrid.py --mode verify

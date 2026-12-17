@@ -37,8 +37,10 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifdef __AVX2__
+#if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
 #include <immintrin.h>
+#elif defined(__ARM_NEON) && !defined(V34_FORCE_SCALAR)
+#include <arm_neon.h>
 #endif
 
 #include "v28_scaling/v28_integer_math.h"
@@ -129,7 +131,7 @@ static inline int32_t v34_ln_q4(uint32_t x) {
 static inline int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * __restrict__ b, int n) {
     int i = 0;
     int32_t s = 0;
-#ifdef __AVX2__
+#if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
     __m256i acc0 = _mm256_setzero_si256();
     __m256i acc1 = _mm256_setzero_si256();
     for (; i + 32 <= n; i += 32) {
@@ -152,9 +154,58 @@ static inline int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * _
     v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0x4E));
     v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0xB1));
     s = _mm_cvtsi128_si32(v);
+#elif defined(__ARM_NEON) && !defined(V34_FORCE_SCALAR)
+    int32x4_t acc0 = vdupq_n_s32(0);
+    int32x4_t acc1 = vdupq_n_s32(0);
+#ifdef __ARM_FEATURE_DOTPROD
+    for (; i + 32 <= n; i += 32) {
+        acc0 = vdotq_s32(acc0, vld1q_s8(a + i), vld1q_s8(b + i));
+        acc1 = vdotq_s32(acc1, vld1q_s8(a + i + 16), vld1q_s8(b + i + 16));
+    }
+    for (; i + 16 <= n; i += 16) {
+        acc0 = vdotq_s32(acc0, vld1q_s8(a + i), vld1q_s8(b + i));
+    }
+#else
+    /* Overflow-free for all int8 including -128: vmull_s8 -> int16 (<=16384), vpadalq_s16 -> int32 */
+    for (; i + 16 <= n; i += 16) {
+        int8x16_t va = vld1q_s8(a + i);
+        int8x16_t vb = vld1q_s8(b + i);
+        acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(va), vget_low_s8(vb)));
+        acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(va), vget_high_s8(vb)));
+    }
+    for (; i + 8 <= n; i += 8) {
+        acc0 = vpadalq_s16(acc0, vmull_s8(vld1_s8(a + i), vld1_s8(b + i)));
+    }
+#endif
+    acc0 = vaddq_s32(acc0, acc1);
+#ifdef __aarch64__
+    s = vaddvq_s32(acc0);
+#else
+    int32x2_t vp = vpadd_s32(vget_low_s32(acc0), vget_high_s32(acc0));
+    s = vget_lane_s32(vpadd_s32(vp, vp), 0);
+#endif
 #endif
     for (; i < n; i++) s += (int32_t)a[i] * (int32_t)b[i];
     return s;
+}
+
+/* Return active SIMD int8 dot-product path: 0=scalar, 1=avx2, 2=neon, 3=neon_dotprod */
+int32_t v34_simd_mode_c(void) {
+#if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
+    return 1;
+#elif defined(__ARM_NEON) && !defined(V34_FORCE_SCALAR)
+#ifdef __ARM_FEATURE_DOTPROD
+    return 3;
+#else
+    return 2;
+#endif
+#else
+    return 0;
+#endif
+}
+
+int32_t v34_dot_i8_c(const int8_t *a, const int8_t *b, int32_t n) {
+    return v34_dot_i8(a, b, n);
 }
 
 /* -------------------------------------------------------------------------
@@ -572,7 +623,7 @@ static void v34_worker_zero_accum(V34Worker *wk, const V34EvalView *m) {
 static void v34_run_chunk(
     const V34EvalView *m, V34Worker *wk,
     const uint16_t *ids, const uint8_t *rst, int32_t N,
-    int32_t start, int32_t end, int32_t overlap, int use_rtrl,
+    int32_t start, int32_t end, int32_t overlap, int use_rtrl, int update_backbone,
     const uint16_t *sig_lut
 ) {
     const int L = m->L, H = m->H, MD = m->MD;
@@ -592,10 +643,12 @@ static void v34_run_chunk(
     int32_t d_x0[V34_MAX_H];
 
     memset(h_st, 0, LH);
-    memset(wk->e_wz, 0, LHH * sizeof(int16_t));
-    memset(wk->e_wh, 0, LHH * sizeof(int16_t));
-    memset(wk->e_bz, 0, LH * sizeof(int32_t));
-    memset(wk->e_bh, 0, LH * sizeof(int32_t));
+    if (update_backbone && use_rtrl) {
+        memset(wk->e_wz, 0, LHH * sizeof(int16_t));
+        memset(wk->e_wh, 0, LHH * sizeof(int16_t));
+        memset(wk->e_bz, 0, LH * sizeof(int32_t));
+        memset(wk->e_bh, 0, LH * sizeof(int32_t));
+    }
     v34_attn_reset(&wk->actx, m->n_nodes, use_h3);
 
     int32_t warm0 = start - overlap;
@@ -617,10 +670,12 @@ static void v34_run_chunk(
     for (int32_t p = start; p < lim; p++) {
         if (rst && p > warm0 && rst[p]) {
             memset(h_st, 0, LH);
-            memset(wk->e_wz, 0, LHH * sizeof(int16_t));
-            memset(wk->e_wh, 0, LHH * sizeof(int16_t));
-            memset(wk->e_bz, 0, LH * sizeof(int32_t));
-            memset(wk->e_bh, 0, LH * sizeof(int32_t));
+            if (update_backbone && use_rtrl) {
+                memset(wk->e_wz, 0, LHH * sizeof(int16_t));
+                memset(wk->e_wh, 0, LHH * sizeof(int16_t));
+                memset(wk->e_bz, 0, LH * sizeof(int32_t));
+                memset(wk->e_bh, 0, LH * sizeof(int32_t));
+            }
             v34_attn_reset(&wk->actx, m->n_nodes, use_h3);
         }
         uint16_t x_tok = ids[p];
@@ -711,27 +766,37 @@ static void v34_run_chunk(
                 const int8_t * __restrict__ wf = m->Wf_8 + (size_t)bi * m->D_f;
                 const int8_t * __restrict__ yf = y_cat + (size_t)m->fine_l0 * H;
                 int32_t * __restrict__ aw = wk->A_Wf + (size_t)bi * m->D_f;
-                int32_t * __restrict__ dyf = d_y + (size_t)m->fine_l0 * H;
-                int dy_f_sh = 6 - (m->rsh_c - m->rsh_f);
-                if (dy_f_sh < 4) dy_f_sh = 4;
-                if (dy_f_sh > 8) dy_f_sh = 8;
                 wk->d_Wf[bi] = 1;
                 wk->A_bf[bi] += err;
-                for (int k = 0; k < m->D_f; k++) {
-                    aw[k]  += v28_shr_trunc(err * (int32_t)yf[k], 4);
-                    dyf[k] += v28_shr_trunc(err * (int32_t)wf[k], dy_f_sh);
+                if (update_backbone) {
+                    int32_t * __restrict__ dyf = d_y + (size_t)m->fine_l0 * H;
+                    int dy_f_sh = 6 - (m->rsh_c - m->rsh_f);
+                    if (dy_f_sh < 4) dy_f_sh = 4;
+                    if (dy_f_sh > 8) dy_f_sh = 8;
+                    for (int k = 0; k < m->D_f; k++) {
+                        aw[k]  += v28_shr_trunc(err * (int32_t)yf[k], 4);
+                        dyf[k] += v28_shr_trunc(err * (int32_t)wf[k], dy_f_sh);
+                    }
+                } else {
+                    for (int k = 0; k < m->D_f; k++) aw[k] += v28_shr_trunc(err * (int32_t)yf[k], 4);
                 }
             } else {
                 const int8_t * __restrict__ wc = m->Wc_8 + (size_t)bi * m->D_c;
                 int32_t * __restrict__ aw = wk->A_Wc + (size_t)bi * m->D_c;
                 wk->d_Wc[bi] = 1;
                 wk->A_bc[bi] += err;
-                for (int k = 0; k < m->D_c; k++) {
-                    aw[k]  += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
-                    d_y[k] += v28_shr_trunc(err * (int32_t)wc[k], 6);
+                if (update_backbone) {
+                    for (int k = 0; k < m->D_c; k++) {
+                        aw[k]  += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
+                        d_y[k] += v28_shr_trunc(err * (int32_t)wc[k], 6);
+                    }
+                } else {
+                    for (int k = 0; k < m->D_c; k++) aw[k] += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
                 }
             }
         }
+
+        if (!update_backbone) continue;
 
         /* 4. Per-layer strictly within-layer forward-only diagonal RTRL (0 cross-layer BPTT!) */
         for (int l = 0; l < L; l++) {
@@ -916,6 +981,7 @@ void v34_train_epoch_c(
     size_t LH = (size_t)m.L * m.H;
     size_t LHH = LH * m.H;
     int H = m.H;
+    const int update_backbone = (step_cell > 0 || step_emb > 0) ? 1 : 0;
 
     for (int32_t c0 = 0; c0 < n_chunks; c0 += batch_chunks) {
         int32_t bc = (c0 + batch_chunks <= n_chunks) ? batch_chunks : (n_chunks - c0);
@@ -927,24 +993,26 @@ void v34_train_epoch_c(
         for (int ti = 0; ti < T; ti++) {
             for (int32_t ci = ti; ci < bc; ci += T) {
                 int32_t st = chunk_starts[c0 + ci];
-                v34_run_chunk(&m, &wks[ti], ids, rst, N, st, st + chunk_len, overlap, use_rtrl, sig_lut);
+                v34_run_chunk(&m, &wks[ti], ids, rst, N, st, st + chunk_len, overlap, use_rtrl, update_backbone, sig_lut);
             }
         }
 
         /* Deterministic reduction in fixed worker order ti = 0..T-1 (exact int32 associativity!) */
         for (int ti = 0; ti < T; ti++) {
             V34Worker *w = &wks[ti];
-            for (size_t k = 0; k < LHH; k++) { red.A_Wz[k] += w->A_Wz[k]; red.A_Wh[k] += w->A_Wh[k]; }
-            for (size_t k = 0; k < LH; k++)  { red.A_bz[k] += w->A_bz[k]; red.A_bh[k] += w->A_bh[k]; red.A_gam[k] += w->A_gam[k]; }
-            for (int k = 0; k < V34_N_HEADS * m.MD; k++) red.A_wh[k] += w->A_wh[k];
-            for (int v = 0; v < m.V; v++) {
-                if (w->d_E[v]) {
-                    red.d_E[v] = 1;
-                    int32_t *dst = red.A_E + (size_t)v * H;
-                    const int32_t *src = w->A_E + (size_t)v * H;
-                    for (int j = 0; j < H; j++) dst[j] += src[j];
+            if (update_backbone) {
+                for (size_t k = 0; k < LHH; k++) { red.A_Wz[k] += w->A_Wz[k]; red.A_Wh[k] += w->A_Wh[k]; }
+                for (size_t k = 0; k < LH; k++)  { red.A_bz[k] += w->A_bz[k]; red.A_bh[k] += w->A_bh[k]; red.A_gam[k] += w->A_gam[k]; }
+                for (int v = 0; v < m.V; v++) {
+                    if (w->d_E[v]) {
+                        red.d_E[v] = 1;
+                        int32_t *dst = red.A_E + (size_t)v * H;
+                        const int32_t *src = w->A_E + (size_t)v * H;
+                        for (int j = 0; j < H; j++) dst[j] += src[j];
+                    }
                 }
             }
+            for (int k = 0; k < V34_N_HEADS * m.MD; k++) red.A_wh[k] += w->A_wh[k];
             for (int u = 0; u < m.n_coarse; u++) {
                 if (w->d_Wc[u]) {
                     red.d_Wc[u] = 1;
