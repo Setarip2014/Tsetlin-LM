@@ -1,0 +1,91 @@
+==============================================================================================================
+[v33.3] FineWeb-Edu 16 MB Scaling Gate (0 n-grams, 0 hashes, 0 FP, 0 BP)
+        preset=3t_6ks_3k_1920 | scales=['50m', '250m'] | threads=16/16 | chunk=8192 | warm=1,500,000 | mm=2 | sw_mult=2.0 | doc_reset=False
+==============================================================================================================
+  [Tree Build] Building train-only PPMI-SVD + SemFreq tree on 12,600,000 toks...
+  [Tree Build] Done in 1.9s | seen=8185/8192 | MD=22 avg_b=11.86 | c64 p1=0.502 flips=161
+
+  >>> [tsetlin_v33_3_w256 | 50m | 15.46/16 MB | preset=3t_6ks_3k_1920 | W=256/256 hm=7 H3=w0/sc64 | ep=2 T=16 chunk=8192 warm=1,500,000 mm=2 sw=2.0 | N=13,061,180 toks | rst=0]
+    ep 1/2 (  73.2s,  178.5k tok/s) | Val-100K=1.9407 (nat64=1.9407, d07=1.3906+d8p=0.5500, T1=14.81%)
+    ep 2/2 (  30.7s,  424.8k tok/s) | Val-100K=1.9091 (nat64=1.9091, d07=1.3848+d8p=0.5242, T1=15.04%)
+  [tsetlin_v33_3_w256 50m | 15.46/16 MB] Val-100KB=1.9091 (T1=15.04%) | Val-500KB=1.9399 (nat64=1.9399, T1=15.39%) | 12.6 us/tok (0.9+9.6+1.9+0.2) | tr=105.1s | H0u=75/99 H0b=89/95 H1=22/36 H2=16/30 H3=24/24
+
+  >>> [tsetlin_v33_3_w256 | 250m | 15.46/16 MB | preset=3t_6ks_3k_1920 | W=256/256 hm=7 H3=w0/sc64 | ep=1 T=16 chunk=8192 warm=1,500,000 mm=2 sw=2.0 | N=63,958,918 toks | rst=0]
+    ep 1/1 ( 192.8s,  331.7k tok/s) | Val-100K=1.8818 (nat64=1.8818, d07=1.3754+d8p=0.5064, T1=15.62%)
+  [tsetlin_v33_3_w256 250m | 15.46/16 MB] Val-100KB=1.8818 (T1=15.62%) | Val-500KB=1.9136 (nat64=1.9136, T1=15.90%) | 12.8 us/tok (0.9+9.7+1.9+0.2) | tr=193.6s | H0u=79/110 H0b=93/102 H1=23/36 H2=19/28 H3=24/24
+  [Saved ckpt] v28_results/v33_3_ckpts/tsetlin_v33_3_w256_250m_16mb_int8.npz
+
+  >>> [tsetlin_v33_3_w2048 | 50m | 15.47/16 MB | preset=3t_6ks_3k_1920 | W=2048/128 hm=15 H3=w2048/sc64 | ep=2 T=16 chunk=8192 warm=1,500,000 mm=2 sw=2.0 | N=13,061,180 toks | rst=0]
+    ep 1/2 (  77.1s,  169.5k tok/s) | Val-100K=1.8850 (nat64=1.8850, d07=1.3737+d8p=0.5113, T1=15.77%)
+    ep 2/2 (  32.0s,  407.9k tok/s) | Val-100K=1.8588 (nat64=1.8588, d07=1.3678+d8p=0.4910, T1=16.03%)
+  [tsetlin_v33_3_w2048 50m | 15.47/16 MB] Val-100KB=1.8588 (T1=16.03%) | Val-500KB=1.8903 (nat64=1.8903, T1=16.33%) | 14.0 us/tok (2.1+9.6+2.1+0.3) | tr=110.4s | H0u=56/64 H0b=72/75 H1=13/19 H2=16/11 H3=12/76
+
+  >>> [tsetlin_v33_3_w2048 | 250m | 15.47/16 MB | preset=3t_6ks_3k_1920 | W=2048/128 hm=15 H3=w2048/sc64 | ep=1 T=16 chunk=8192 warm=1,500,000 mm=2 sw=2.0 | N=63,958,918 toks | rst=0]
+    ep 1/1 ( 203.8s,  313.8k tok/s) | Val-100K=1.8300 (nat64=1.8300, d07=1.3591+d8p=0.4709, T1=16.59%)
+  [tsetlin_v33_3_w2048 250m | 15.47/16 MB] Val-100KB=1.8300 (T1=16.59%) | Val-500KB=1.8627 (nat64=1.8627, T1=16.89%) | 14.0 us/tok (2.1+9.6+2.1+0.3) | tr=204.7s | H0u=58/63 H0b=76/76 H1=14/15 H2=18/9 H3=13/92
+  [Saved ckpt] v28_results/v33_3_ckpts/tsetlin_v33_3_w2048_250m_16mb_int8.npz
+
+==============================================================================================================
+[v33.3] 16 MB FineWeb-Edu Scaling Gate Summary (Val-100KB / Val-500KB)
+==============================================================================================================
+Model                        |   Size |   50m 100K/500K |  250m 100K/500K |   d100K |   d500K |   alpha | Notes
+--------------------------------------------------------------------------------------------------------------
+v29.1 (95% n-gram)           | 15.99M |  1.7335/1.7600  |  1.8081/1.8403  | +0.0746 | +0.0803 | -0.0281 | pruning collapse
+v30 (2L-Joint RNN)           | 15.36M |  1.7731/1.8023  |  1.7583/1.7883  | -0.0148 | -0.0140 | +0.0049 | 100.2 us/tok GPU-trained
+transformer_bf16             | 15.94M |  1.5342/1.5594  |  1.3957/1.4295  | -0.1385 | -0.1299 | +0.0548 | baseline
+tsetlin_v33_3_w256           | 15.46M |  1.9091/1.9399  |  1.8818/1.9136  | -0.0273 | -0.0263 | +0.0086 | 12.8us -> NO-GO (bpb=0 slp=0 spd=1)
+tsetlin_v33_3_w2048          | 15.47M |  1.8588/1.8903  |  1.8300/1.8627  | -0.0288 | -0.0276 | +0.0093 | 14.0us -> NO-GO (bpb=0 slp=0 spd=1)
+
+=== [Rollout Audit] FineWeb-Edu tsetlin_v33_3_w256 250m (15.46MB, Val500=1.9136) | W=256/256 H3=w0/sc64 | 15x80 toks ===
+  [GREEDY    ] ParenBal=100.0% (0/0) | QuoteBal=100.0% (0/0) | TopicRet(tok/cls)= 73.3%/ 40.0% | 4g-Loop= 83.0% (ZeroLoop=  0.0%) | SentEnd= 20.0% |   12.2 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significant role in the production of the production of the production of the production of the production of the production of the production of the production of the production
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 4 million years in the first day of the first day of the first day of the first day of the first day of the first day of the first day of the first day of the first day of the firs
+  [TOP4      ] ParenBal= 93.3% (0/1) | QuoteBal=100.0% (1/1) | TopicRet(tok/cls)= 86.7%/ 80.0% | 4g-Loop= 62.4% (ZeroLoop=  0.0%) | SentEnd= 53.3% |   38.3 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significantly of a social understanding and public language.\nThis knowledge by the Creating of a social understanding and public language.\nThis knowledge by the Creating of a so
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 1; and the first ostensibly democratic elections, but it is not a bloodless coup, and this past.\nThe next of a bloodless coup, and the first ostensibly democratic elections, but i
+  [ANCESTRAL ] ParenBal= 53.3% (1/8) | QuoteBal= 66.7% (0/5) | TopicRet(tok/cls)= 26.7%/ 93.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd=100.0% |   12.6 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  critical as clabit you are useful to bring valid today. Energy on the nonvent/step use.less Perander earlyMORISIT on the generate it to county with their summ - I's without charac
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9 have served twenty of the two need to say some species. stateskten, often at a novel structure. Ien 300 carrate by floorike.\nAlthough stop by the Rest Leiblinguring spring. AddD
+  [GREEDY_NR4] ParenBal= 86.7% (0/2) | QuoteBal=100.0% (1/1) | TopicRet(tok/cls)= 93.3%/ 86.7% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 73.3% |   40.4 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  public knowledge of the boundaries and engage to the boundaries in the boundaries that the boundaries to the bound of the bound of our privacy of the bounds of the bound by the bo
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9; the first oling of the first owing of the nation has been a few of the first of the first-be of the first.\nThe Treating of the cocial of the first time of the first day of the
+  [TOP4_NR4  ] ParenBal= 80.0% (0/3) | QuoteBal=100.0% (1/1) | TopicRet(tok/cls)= 86.7%/ 93.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 93.3% |   39.9 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significantly of a social understanding and public language of the boundaries in a social understanding on the subject, and the boundaries that are available to overstudious.\nThi
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 1; and the first oplayed to the first ovolated in the first owased to the second of the first odensions and the first step of the first step. In addition, this is a large part, and
+
+=== [Rollout Audit] FineWeb-Edu tsetlin_v33_3_w2048 250m (15.47MB, Val500=1.8627) | W=2048/128 H3=w2048/sc64 | 15x80 toks ===
+  [GREEDY    ] ParenBal= 93.3% (0/1) | QuoteBal=100.0% (1/1) | TopicRet(tok/cls)= 66.7%/ 60.0% | 4g-Loop= 84.2% (ZeroLoop=  0.0%) | SentEnd= 26.7% |   12.1 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significant role of the nation who have provided as well as well as well as well as well as well as well as well as well as well as well as well as well as well as well as well as
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9 million years of the first ostensibly democratic election of the first ostensibly democratic election of the first ostensibly democratic election of the first ostensibly democrat
+  [TOP4      ] ParenBal= 80.0% (0/3) | QuoteBal=100.0% (1/1) | TopicRet(tok/cls)= 60.0%/ 60.0% | 4g-Loop= 61.9% (ZeroLoop=  0.0%) | SentEnd= 40.0% |   39.7 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significant role to overstone of the Ferger of our prey; but it can be more about the Ferger of a public role and public library and public library.\nThis knowledge of the Ferger
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9% of the first olased by a fashions to their ownership of the first ostensing of the first olased by a fashions to their ownership of the nation's first olased by a fashions to th
+  [ANCESTRAL ] ParenBal= 33.3% (0/10) | QuoteBal= 80.0% (2/5) | TopicRet(tok/cls)= 53.3%/ 93.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd=100.0% |   13.0 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  Bevened by Central Jofire. Folizes.\nRain in 17, 9 forms of ADhar paper) Red Booking Reclus? al (You), He indicated the calcium initic question), where a commonly, the well- baby;
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9 have served twenty from 3410 years. The 100 trials were excituded by or the time. EducBut since the ways that might served theshough hubiles and water she grew a new Voyher Monan
+  [GREEDY_NR4] ParenBal= 86.7% (0/2) | QuoteBal= 86.7% (0/2) | TopicRet(tok/cls)=100.0%/ 93.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 40.0% |   42.5 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  public knowledge of the boundaries in the boundaries and the boundaries for the boundaries to the boundaries that the boundaries are the boundaries by the boundaries between the b
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9% of the first olas of the first of the first time of the first year of the first day of the first step of the first two of the first three of the first and the first step. The fi
+  [TOP4_NR4  ] ParenBal= 60.0% (0/6) | QuoteBal= 93.3% (0/1) | TopicRet(tok/cls)= 86.7%/ 73.3% | 4g-Loop=  0.0% (ZeroLoop=100.0%) | SentEnd= 80.0% |   42.7 us/tok
+    P01: " It allows us to overstep the boundaries of our private, immediate experiences and engage a public knowledge
+      ->  significant role to overstone of the Ferger of our prey; but it can be more about the Fergy of the Fiber of our private to the Fibroner,”\nIn a long time, but the Fibelny; but a l
+    P02:  Al-Bashir arose to power in 1989 through a bloodless coup, and this past April, won the first ostensibly demo
+      -> 9% of the first ov, the nation has been by the first of the first and the first oling to a large of the first of its first and the second of the first time of its first time of a l
