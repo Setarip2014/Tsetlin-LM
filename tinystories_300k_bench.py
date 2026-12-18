@@ -1,0 +1,1409 @@
+#!/usr/bin/env python3
+"""
+tinystories_300k_bench.py
+
+Strict `<= 300 KiB` (`307,200` B, incl. serialized lossless BPE & count-derived aux tables)
+TinyStories benchmark for pure-integer, zero-FP, zero-backprop/zero-BPTT Tsetlin models:
+
+  - `v33` *(pure Tsetlin)*: Sparse 2/3-tier depth-banded BS-CTM -> `SemFreq` binary tree
+    + `H0-H3` POPCNT/Dirichlet induction (`tsetlin_v33_3_kernel.c`, 0 FP, 0 BP, 0 n-grams,
+    0 hashes, deterministic OpenMP wave-synchronous training, adaptive `merge_mode=2`).
+  - `v34` *(integer minGRU bridge)*: `minGRU-q8s8 -> SemFreq` binary tree + `H0-H3`
+    (`tsetlin_v34_hybrid_kernel.c`, 0 FP, 0 cross-layer BPTT, within-layer diagonal RTRL
+    + 1-step `TokEmb`, bottom-anchored `fine_l0=0`, AVX2 / ARM NEON dotprod).
+
+Key design & audit-grade accounting:
+  1. Single canonical data source (no silent `/tmp` fallback): streams official
+     `roneneldan/TinyStories` `train` and `validation` splits (or explicit `--train-file` /
+     `--val-file`), resets state on story boundaries (`\\n\\n`), and caches the exact
+     tokenized `.u16` + BPE + `SemFreq` tree bundle in `--cache-dir` so `v33` and `v34`
+     share the bit-exact same tokens, vocabulary, tree, and validation slice.
+  2. Strictly lossless BPE round-trip verified on validation (`decode(encode(val)) == val`),
+     reporting true lossless `BPB (nat64)` (uncalibrated, primary) alongside `bpb_cal`
+     (9-point `tau` sweep, secondary), token `PPL`, and `Top-1` on `Val-12KB`, `Val-100KB`,
+     and full `Val` (default `200 KB`).
+  3. Exact byte-budget accounting: asserts `packed_total <= max_bytes` (default `307,200` B)
+     and prints packed/ROM bytes, load-time derived RAM tables, and runtime state/ring RAM.
+  4. Intra-epoch cosine step decay across shards (prevents single-epoch noise-floor plateau)
+     and best-val (`nat64`) checkpointing; final eval, ablations (`W=256 noH3`, `noH`), and
+     story rollouts run on the reloaded `eval_only=True` `int8` `.npz` bundle (also compatible
+     with `cp1_chat_demo.py --mode chat`).
+  5. Privacy-safe logs/JSON (records no hostnames, usernames, or hardware SKUs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent
+for _p in (str(ROOT), str(ROOT / "v28_scaling")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from cp1_chat_demo import bpe_serialized_bytes, load_cp1_bundle, save_cp1_bundle
+from tsetlin_lm_v33_2 import b5_pool, split_tree_tiers
+from tsetlin_lm_v33_3 import (
+    V333Model,
+    build_exp_lut_q16,
+    build_log_sig_lut_q9,
+    extract_heldout_prompts,
+    load_v333_kernel,
+    score_rollout_metrics,
+)
+from tsetlin_lm_v33_binary import (
+    build_binary_tree,
+    build_ecoc_codes,
+    build_sigmoid_lut_q16,
+    build_tok_aux_tables,
+)
+from v33_3_fineweb_gate import fast_ppmi_svd_embeddings
+from wt2_bpe1024 import FastWordBoundaryBPE
+
+CAP_300_KIB = 300 * 1024  # 307,200 bytes
+_NON_ASCII_RE = re.compile(r"[^\n\x20-\x7e]")
+_ASCII_BASE_SEED = "\n" + "".join(chr(c) for c in range(32, 127))
+
+DEFAULT_STORY_PROMPTS: tuple[str, ...] = (
+    "Once upon a time,",
+    "One day,",
+    "Once upon a time, there was a little girl named Lily.",
+    "Once upon a time, there was a little boy named Max.",
+    "Once upon a time, there was a little dog named Spot.",
+    "Lily and Max went to the park.",
+)
+
+
+# -------------------------------------------------------------------------
+# 1. Text Normalization, Cosine Schedule & Tee Logger
+# -------------------------------------------------------------------------
+
+def fast_normalize_text(text: str, lowercase: bool = False) -> str:
+    """Match `normalize_ascii` (printable ASCII 32..126 + newline, else space) at C speed."""
+    out = _NON_ASCII_RE.sub(" ", text)
+    return out.lower() if lowercase else out
+
+
+def cosine_factor(step_idx: int, total_steps: int, min_ratio: float) -> float:
+    """Smooth cosine decay from 1.0 (step 0) down to `min_ratio` (final step)."""
+    if total_steps <= 1:
+        return 1.0
+    prog = min(1.0, max(0.0, float(step_idx) / float(total_steps - 1)))
+    return float(min_ratio) + (1.0 - float(min_ratio)) * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+
+class _Tee:
+    def __init__(self, log_path: Path | None, append: bool = False):
+        self.log_path = log_path
+        if log_path is not None:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if log_path.exists() and not append:
+                log_path.unlink()
+
+    def write(self, msg: str = "") -> None:
+        print(msg, flush=True)
+        if self.log_path is not None:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+
+
+# -------------------------------------------------------------------------
+# 2. Canonical TinyStories Loader & Deterministic Cache
+# -------------------------------------------------------------------------
+
+def _iter_stories_hf(split: str):
+    from datasets import load_dataset
+    ds = load_dataset("roneneldan/TinyStories", split=split, streaming=True)
+    for row in ds:
+        txt = str(row.get("text", "")).strip()
+        if txt:
+            yield txt
+
+
+def _iter_stories_file(path: Path):
+    buf: list[str] = []
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            s = line.rstrip("\r\n")
+            if s == "":
+                if buf:
+                    blk = "\n".join(buf).strip()
+                    if blk:
+                        yield blk
+                    buf.clear()
+            else:
+                buf.append(s)
+    if buf:
+        blk = "\n".join(buf).strip()
+        if blk:
+            yield blk
+
+
+def _serialize_bpe(bpe: FastWordBoundaryBPE) -> dict[str, np.ndarray]:
+    v_blobs = [s.encode("utf-8") for s in bpe.vocab]
+    v_offs = np.zeros(len(v_blobs) + 1, dtype=np.int32)
+    v_offs[1:] = np.cumsum([len(b) for b in v_blobs])
+    v_raw = np.frombuffer(b"".join(v_blobs), dtype=np.uint8)
+    merges = (
+        np.asarray(bpe.merges, dtype=np.uint16).reshape(-1, 2)
+        if bpe.merges
+        else np.zeros((0, 2), dtype=np.uint16)
+    )
+    return {"v_raw": v_raw, "v_offs": v_offs, "merges": merges}
+
+
+def _deserialize_bpe(z: Any) -> FastWordBoundaryBPE:
+    v_raw = bytes(z["v_raw"].tolist())
+    v_offs = z["v_offs"].tolist()
+    vocab = [v_raw[v_offs[i] : v_offs[i + 1]].decode("utf-8") for i in range(len(v_offs) - 1)]
+    merges = [(int(a), int(b)) for a, b in z["merges"].tolist()]
+    bpe = FastWordBoundaryBPE(len(vocab))
+    bpe.vocab = vocab
+    bpe.merges = merges
+    bpe.merge_rank = {p: i for i, p in enumerate(merges)}
+    base_len = len(vocab) - len(merges)
+    bpe.char_to_id = {vocab[i]: i for i in range(base_len)}
+    return bpe
+
+
+def _make_reset_mask(ids: np.ndarray, nl_id: int, enabled: bool) -> np.ndarray:
+    rst = np.zeros(len(ids), dtype=np.uint8)
+    if enabled and len(ids) >= 3 and nl_id >= 0:
+        rst[2:] = ((ids[1:-1] == nl_id) & (ids[:-2] == nl_id)).astype(np.uint8)
+    return rst
+
+
+def _prefix_for_bytes(ids: np.ndarray, bpe: FastWordBoundaryBPE, target_bytes: int) -> tuple[np.ndarray, int]:
+    """Return shortest token prefix whose exact decoded UTF-8 length >= target_bytes."""
+    vocab = bpe.vocab
+    tot = 0
+    cut = len(ids)
+    for i, t in enumerate(ids.tolist()):
+        tot += len(vocab[int(t)].encode("utf-8"))
+        if tot >= target_bytes:
+            cut = i + 1
+            break
+    sub = np.ascontiguousarray(ids[:cut], dtype=np.uint16)
+    return sub, int(tot)
+
+
+def load_or_prepare_tinystories(
+    vocab_size: int,
+    lowercase: bool,
+    train_tokens: int,
+    val_bytes_target: int,
+    bpe_sample_chars: int,
+    svd_tokens: int,
+    cache_dir: Path,
+    train_file: Path | None,
+    val_file: Path | None,
+    rebuild_cache: bool,
+    tee: _Tee,
+) -> dict[str, Any]:
+    """Load or build strictly disjoint TinyStories train/val `.u16` + BPE + SemFreq tree."""
+    case_tag = "lower" if lowercase else "mixed"
+    src_tag = (
+        f"file_{train_file.stem}"
+        if train_file is not None
+        else "hf_TinyStories"
+    )
+    key = f"ts300k_{src_tag}_v{vocab_size}_{case_tag}_tr{train_tokens}_vb{val_bytes_target}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tr_path = cache_dir / f"{key}.train.u16"
+    meta_path = cache_dir / f"{key}.meta.npz"
+
+    if (not rebuild_cache) and tr_path.exists() and meta_path.exists():
+        t0 = time.time()
+        z = np.load(meta_path, allow_pickle=False)
+        bpe = _deserialize_bpe(z)
+        tr_ids = np.ascontiguousarray(np.fromfile(tr_path, dtype=np.uint16), dtype=np.uint16)
+        va_ids = np.ascontiguousarray(z["va_ids"], dtype=np.uint16)
+        va_bytes = int(z["va_bytes"])
+        tr_bytes = int(z["tr_bytes"])
+        n_tr_stories = int(z["n_tr_stories"])
+        n_va_stories = int(z["n_va_stories"])
+        emb = np.ascontiguousarray(z["emb"], dtype=np.float32)
+        tree = {
+            "kind": "sem_freq",
+            "V": int(z["tree_V"]),
+            "n_nodes": int(z["tree_nn"]),
+            "MD": int(z["tree_MD"]),
+            "avg_len": float(z["tree_avg"]),
+            "child_l": np.ascontiguousarray(z["child_l"], dtype=np.int32),
+            "child_r": np.ascontiguousarray(z["child_r"], dtype=np.int32),
+            "path_len": np.ascontiguousarray(z["path_len"], dtype=np.uint8),
+            "path_nodes": np.ascontiguousarray(z["path_nodes"], dtype=np.int32),
+            "path_bits": np.ascontiguousarray(z["path_bits"], dtype=np.uint8),
+            "bias_init_q6": np.ascontiguousarray(z["bias_init_q6"], dtype=np.int32),
+        }
+        aux = {
+            "tok_c64": np.ascontiguousarray(z["tok_c64"], dtype=np.uint64),
+            "tok_bloom": np.ascontiguousarray(z["tok_bloom"], dtype=np.uint16),
+            "is_content": np.ascontiguousarray(z["is_content"], dtype=np.uint8),
+            "tok_tier": np.ascontiguousarray(z["tok_tier"], dtype=np.uint8),
+            "parity_toks": np.ascontiguousarray(z["parity_toks"], dtype=np.uint16),
+            "nl_id": int(z["nl_id"]),
+        }
+        tee.write(
+            f"[Data] Loaded cached {key} in {time.time() - t0:.2f}s | "
+            f"V={len(bpe.vocab)} ({bpe_serialized_bytes(bpe)} B BPE) | "
+            f"train={len(tr_ids):,} toks ({tr_bytes/1e6:.2f} MB, {tr_bytes/max(1,len(tr_ids)):.3f} B/tok, "
+            f"{n_tr_stories:,} stories) | val={len(va_ids):,} toks ({va_bytes:,} B, {n_va_stories:,} stories)"
+        )
+        return {
+            "source": f"{'file' if train_file else 'hf:roneneldan/TinyStories'} ({case_tag})",
+            "bpe": bpe, "tr_ids": tr_ids, "va_ids": va_ids,
+            "tr_bytes": tr_bytes, "va_bytes": va_bytes,
+            "n_tr_stories": n_tr_stories, "n_va_stories": n_va_stories,
+            "emb": emb, "tree": tree, "aux": aux,
+        }
+
+    t0 = time.time()
+    if (train_file is None) != (val_file is None):
+        raise ValueError("Specify both --train-file and --val-file together, or omit both to stream HuggingFace.")
+    src_desc = f"file:{train_file.name}+{val_file.name}" if train_file is not None else "hf:roneneldan/TinyStories"
+    tee.write(f"[Data] Streaming {src_desc} ({case_tag}) -> target train={train_tokens:,} toks, val>={val_bytes_target:,} B...")
+
+    # 1. Validation split (strictly disjoint)
+    va_iter = _iter_stories_file(val_file) if val_file is not None else _iter_stories_hf("validation")
+    va_parts: list[str] = []
+    va_bytes = 0
+    for raw in va_iter:
+        s = fast_normalize_text(raw, lowercase=lowercase).strip()
+        if len(s) < 20:
+            continue
+        blk = s + "\n\n"
+        va_parts.append(blk)
+        va_bytes += len(blk)
+        if va_bytes >= val_bytes_target:
+            break
+    if not va_parts:
+        raise RuntimeError("Validation split yielded zero usable stories.")
+    va_txt = "".join(va_parts)
+    va_bytes = len(va_txt.encode("utf-8"))
+    n_va_stories = len(va_parts)
+
+    # 2. Train split: collect BPE warmup sample first, then encode stream directly into uint16 chunks
+    tr_iter = _iter_stories_file(train_file) if train_file is not None else _iter_stories_hf("train")
+    seed_parts: list[str] = []
+    seed_chars = 0
+    n_tr_stories = 0
+    for raw in tr_iter:
+        s = fast_normalize_text(raw, lowercase=lowercase).strip()
+        if len(s) < 20:
+            continue
+        blk = s + "\n\n"
+        seed_parts.append(blk)
+        seed_chars += len(blk)
+        n_tr_stories += 1
+        if seed_chars >= bpe_sample_chars:
+            break
+    if not seed_parts:
+        raise RuntimeError("Train split yielded zero usable stories.")
+
+    seed_txt = "".join(seed_parts)
+    seed_parts.clear()
+    # Seed all printable ASCII symbols once (only valid base chars) so encode/decode is 100pct lossless
+    base_seed = _ASCII_BASE_SEED.lower() if lowercase else _ASCII_BASE_SEED
+    bpe = FastWordBoundaryBPE(target_vocab=vocab_size)
+    tb = time.time()
+    bpe.train(seed_txt + "\n" + base_seed)
+    V = len(bpe.vocab)
+    assert V == vocab_size, f"Expected vocab_size={vocab_size}, got {V}"
+    bpe_b = bpe_serialized_bytes(bpe)
+    tee.write(f"[Data] Trained lossless BPE V={V} ({bpe_b} B) on {len(seed_txt)/1e6:.2f} MB train text in {time.time() - tb:.1f}s")
+
+    va_ids = np.ascontiguousarray(bpe.encode(va_txt), dtype=np.uint16)
+    va_dec = bpe.decode(va_ids)
+    assert va_dec == va_txt, "Validation BPE round-trip mismatch! Check ASCII normalization."
+    assert len(va_dec.encode("utf-8")) == va_bytes
+
+    enc_chunks: list[np.ndarray] = []
+    tok_tot = 0
+    tr_bytes = 0
+    next_report = 5_000_000
+    enc_buf: list[str] = [seed_txt]
+    enc_buf_len = len(seed_txt)
+    del seed_txt
+
+    def _flush_buf() -> bool:
+        nonlocal tok_tot, tr_bytes, enc_buf_len, next_report
+        if not enc_buf:
+            return False
+        text_blk = "".join(enc_buf)
+        enc_buf.clear()
+        enc_buf_len = 0
+        arr = np.ascontiguousarray(bpe.encode(text_blk), dtype=np.uint16)
+        if tok_tot + len(arr) >= train_tokens:
+            keep = train_tokens - tok_tot
+            arr = np.ascontiguousarray(arr[:keep], dtype=np.uint16)
+            enc_chunks.append(arr)
+            tok_tot += len(arr)
+            tr_bytes += sum(len(bpe.vocab[int(t)].encode("utf-8")) for t in arr.tolist())
+            return True
+        enc_chunks.append(arr)
+        tok_tot += len(arr)
+        tr_bytes += len(text_blk.encode("utf-8"))
+        if tok_tot >= next_report:
+            tee.write(f"[Data]   encoded {tok_tot/1e6:.2f}/{train_tokens/1e6:.2f}M train toks ({time.time() - t0:.1f}s)")
+            next_report += 5_000_000
+        return False
+
+    done = _flush_buf()
+    if not done:
+        for raw in tr_iter:
+            s = fast_normalize_text(raw, lowercase=lowercase).strip()
+            if len(s) < 20:
+                continue
+            blk = s + "\n\n"
+            enc_buf.append(blk)
+            enc_buf_len += len(blk)
+            n_tr_stories += 1
+            if enc_buf_len >= 2_000_000:
+                if _flush_buf():
+                    break
+        if tok_tot < train_tokens and enc_buf:
+            _flush_buf()
+
+    tr_ids = np.ascontiguousarray(np.concatenate(enc_chunks), dtype=np.uint16)
+    enc_chunks.clear()
+    if len(tr_ids) < train_tokens:
+        tee.write(f"[Data] Note: stream ended at {len(tr_ids):,} toks (< requested {train_tokens:,}).")
+
+    # 3. Train-only PPMI-SVD embeddings + SemFreq tree + aux tables
+    ts = time.time()
+    svd_slice = tr_ids[: min(len(tr_ids), svd_tokens)]
+    emb, counts = fast_ppmi_svd_embeddings(svd_slice, V, dim=min(128, V - 32), k_ctx=min(256, V), seed=3301)
+    emb = np.ascontiguousarray(emb, dtype=np.float32)
+    tok_bloom, is_content, tok_tier, _, parity_toks, nl_id = build_tok_aux_tables(V, counts, bpe.vocab)
+    c64_u64, _, _ = build_ecoc_codes(emb, counts, 64, "simhash", seed=3311)
+    tok_c64 = np.ascontiguousarray(c64_u64[:, 0], dtype=np.uint64)
+    tree = build_binary_tree(emb, counts, "sem_freq", max_depth=22)
+    aux = {
+        "tok_c64": tok_c64, "tok_bloom": tok_bloom, "is_content": is_content,
+        "tok_tier": tok_tier, "parity_toks": parity_toks, "nl_id": int(nl_id),
+    }
+
+    # 4. Persist cache for instant reuse across v33 / v34 / repeat runs
+    tr_ids.tofile(tr_path)
+    meta_blob: dict[str, Any] = {
+        **_serialize_bpe(bpe),
+        "va_ids": va_ids,
+        "va_bytes": np.array(va_bytes, dtype=np.int64),
+        "tr_bytes": np.array(tr_bytes, dtype=np.int64),
+        "n_tr_stories": np.array(n_tr_stories, dtype=np.int64),
+        "n_va_stories": np.array(n_va_stories, dtype=np.int64),
+        "emb": emb,
+        "tree_V": np.array(tree["V"], dtype=np.int32),
+        "tree_nn": np.array(tree["n_nodes"], dtype=np.int32),
+        "tree_MD": np.array(tree["MD"], dtype=np.int32),
+        "tree_avg": np.array(tree["avg_len"], dtype=np.float64),
+        "child_l": np.ascontiguousarray(tree["child_l"], dtype=np.int32),
+        "child_r": np.ascontiguousarray(tree["child_r"], dtype=np.int32),
+        "path_len": np.ascontiguousarray(tree["path_len"], dtype=np.uint8),
+        "path_nodes": np.ascontiguousarray(tree["path_nodes"], dtype=np.int32),
+        "path_bits": np.ascontiguousarray(tree["path_bits"], dtype=np.uint8),
+        "bias_init_q6": np.ascontiguousarray(tree["bias_init_q6"], dtype=np.int32),
+        "tok_c64": tok_c64,
+        "tok_bloom": np.ascontiguousarray(tok_bloom, dtype=np.uint16),
+        "is_content": np.ascontiguousarray(is_content, dtype=np.uint8),
+        "tok_tier": np.ascontiguousarray(tok_tier, dtype=np.uint8),
+        "parity_toks": np.ascontiguousarray(parity_toks, dtype=np.uint16),
+        "nl_id": np.array(int(nl_id), dtype=np.int32),
+    }
+    np.savez(meta_path, **meta_blob)
+    tee.write(
+        f"[Data] Ready in {time.time() - t0:.1f}s (SVD+tree {time.time() - ts:.1f}s) | "
+        f"SemFreq MD={tree['MD']} avg_depth={tree['avg_len']:.2f} | "
+        f"train={len(tr_ids):,} toks ({tr_bytes/1e6:.2f} MB, {tr_bytes/max(1,len(tr_ids)):.3f} B/tok, "
+        f"{n_tr_stories:,} stories) | val={len(va_ids):,} toks ({va_bytes:,} B, lossless=OK)"
+    )
+    return {
+        "source": f"{src_desc} ({case_tag})",
+        "bpe": bpe, "tr_ids": tr_ids, "va_ids": va_ids,
+        "tr_bytes": tr_bytes, "va_bytes": va_bytes,
+        "n_tr_stories": n_tr_stories, "n_va_stories": n_va_stories,
+        "emb": emb, "tree": tree, "aux": aux,
+    }
+
+
+# -------------------------------------------------------------------------
+# 3. Tree-Aware <= 300 KiB Auto-Packers & Exact Byte Accounting
+# -------------------------------------------------------------------------
+
+def safe_b5_pool(C: int, lm: int = 2) -> list[tuple[int, int, int, int]]:
+    """Balanced B5 clause pool that avoids banker's-rounding collapse on small C (e.g. 64..384)."""
+    assert C >= 64 and C % 64 == 0, f"C must be positive multiple of 64 (got {C})"
+    if C >= 512:
+        return b5_pool(C, lm)
+    nb = C // 64
+    if nb == 1:
+        return [(64, 0, 12, lm)]
+    if nb == 2:
+        return [(64, 0, 4, lm), (64, 0, 12, lm)]
+    if nb == 3:
+        return [(64, 0, 4, lm), (64, 0, 8, lm), (64, 0, 12, lm)]
+    if nb == 4:
+        return [(64, 0, 4, lm), (64, 0, 8, lm), (64, 0, 12, lm), (64, 19, 23, lm)]
+    if nb == 5:
+        return [(64, 0, 4, lm), (64, 0, 8, lm), (64, 0, 12, lm), (64, 12, 19, lm), (64, 19, 23, lm)]
+    # nb == 6 (384) or nb == 7 (448)
+    c_t1 = 128
+    c_t12 = 64 if nb == 6 else 128
+    return [(c_t1, 0, 4, lm), (c_t12, 0, 8, lm), (64, 0, 12, lm), (64, 12, 19, lm), (64, 19, 23, lm)]
+
+
+def safe_b5_nested_multi(cuts_c: list[int], lm: int = 2) -> list[tuple[int, int, int, int]]:
+    prev = 0
+    spec: list[tuple[int, int, int, int]] = []
+    for c in sorted(set(cuts_c)):
+        assert c > prev and (c - prev) % 64 == 0, f"Invalid nested cutoff {c} after {prev}"
+        spec.extend(safe_b5_pool(c - prev, lm))
+        prev = c
+    return spec
+
+
+def _v33_band_hyper(C: int) -> tuple[int, int]:
+    """Scale-matched (w_rsh, step_w) following v33.3 / CP-1 conventions."""
+    if C >= 2048:
+        return 4, 20
+    if C >= 512:
+        return 3, 28
+    return 2, 36
+
+
+def _v33_extra_aux_bytes(V: int, aux: dict[str, Any]) -> int:
+    """Count-derived static aux tables not included inside `V333Model.footprint_bytes()`."""
+    return int(V + V + len(aux["parity_toks"]) * 2)  # is_content[V] + tok_tier[V] + parity_toks
+
+
+def _v33_fixed_bytes(V: int, tree: dict[str, Any], head_mask: int) -> int:
+    nn = int(tree["n_nodes"])
+    MD = int(tree["MD"])
+    fixed = nn * 4 + V * 8 + (3 if head_mask < 0 else 5) * MD * 2
+    if head_mask >= 0 and (head_mask & 8):
+        fixed += nn
+    fixed += nn * 2  # b8 as int16 across all bands
+    return int(fixed)
+
+
+def pick_v33_config(
+    V: int,
+    tree: dict[str, Any],
+    aux: dict[str, Any],
+    bpe_bytes: int,
+    max_bytes: int,
+    budget_mode: str,
+    head_mask: int,
+    share_b2: bool,
+    clauses_override: str | None,
+) -> tuple[tuple[int, ...], list[dict[str, Any]], str]:
+    """Build exact 2- or 3-tier v33.3 clause config fitting strictly inside `max_bytes`."""
+    overhead = (bpe_bytes + _v33_extra_aux_bytes(V, aux)) if budget_mode == "strict" else 0
+    model_cap = max_bytes - overhead
+    fixed = _v33_fixed_bytes(V, tree, head_mask)
+    if model_cap <= fixed + 4096:
+        raise ValueError(f"Budget {max_bytes} B too small for v33 V={V} (overhead={overhead}, fixed={fixed})")
+
+    if V <= 256:
+        cuts: tuple[int, ...] = (4,)
+    else:
+        cuts = (4, 8)
+    bs = split_tree_tiers(tree, cuts)
+    nb_list = [int(x) for x in bs["n_nodes_b"]]
+    # Guard against degenerate empty fine band
+    if len(cuts) == 2 and nb_list[2] == 0:
+        cuts = (4,)
+        bs = split_tree_tiers(tree, cuts)
+        nb_list = [int(x) for x in bs["n_nodes_b"]]
+
+    def _w_bytes(cs: list[int]) -> int:
+        tot = fixed + nb_list[0] * cs[0] + cs[0] * 4
+        if len(cs) >= 2:
+            tot += nb_list[1] * cs[1]
+        if len(cs) == 3:
+            tot += nb_list[2] * cs[2] + (0 if share_b2 else cs[2] * 4)
+        return tot
+
+    if clauses_override:
+        cs = [int(x.strip()) for x in clauses_override.split(",") if x.strip()]
+        assert len(cs) == len(nb_list), f"Expected {len(nb_list)} clause counts for cuts={cuts}, got {cs}"
+        for c in cs:
+            assert c >= 64 and c % 64 == 0, f"Clause counts must be multiples of 64, got {cs}"
+        assert cs[1] <= cs[0], f"Band 1 shares prefix from band 0, need C1 <= C0 (got {cs})"
+        if len(cs) == 3 and share_b2:
+            assert cs[2] <= cs[0], f"Band 2 shares prefix from band 0, need C2 <= C0 (got {cs})"
+    elif len(nb_list) == 2:
+        best_score = -1.0
+        cs = [1024, 512]
+        for c0 in range(1536, 4097, 512):
+            rem = model_cap - (fixed + nb_list[0] * c0 + c0 * 4)
+            if rem < nb_list[1] * 128:
+                continue
+            c1 = min(c0, (rem // max(1, nb_list[1]) // 64) * 64)
+            if c1 < 128:
+                continue
+            # Prefer high total weight utilization with rich C1 (d>=4 governs most bits) and strong C0
+            sc = (nb_list[0] * c0 + nb_list[1] * c1) + 4.0 * c1 + 0.5 * min(c0, 3072)
+            if sc > best_score:
+                best_score = sc
+                cs = [c0, c1]
+    else:
+        best_score = -1.0
+        cs = [1024, 256, 128]
+        n0, n1, n2 = nb_list
+        for c0 in (2048, 3072, 2560, 1536, 1024):
+            for c1 in range(256, min(c0, 1536) + 1, 64):
+                base = fixed + n0 * c0 + c0 * 4 + n1 * c1
+                rem = model_cap - base
+                denom = n2 + (0 if share_b2 else 4)
+                if rem < denom * 128:
+                    continue
+                c2 = min(c1, (rem // max(1, denom) // 64) * 64)
+                if c2 < 128:
+                    continue
+                if share_b2 and c2 > c0:
+                    continue
+                # Favor balanced 2:1..3:1 C1:C2 (matching v33.3 WT2/FineWeb optimal density) & full budget use
+                used = base + denom * c2
+                ratio = float(c1) / float(c2)
+                bal_pen = abs(ratio - 2.3) * 18000.0
+                c2_floor = 0.0 if c2 >= 256 else -12000.0
+                c0_bonus = 6000.0 if c0 == 3072 else (4000.0 if c0 == 2048 else 0.0)
+                sc = float(used) - bal_pen + c2_floor + c0_bonus
+                if sc > best_score:
+                    best_score = sc
+                    cs = [c0, c1, c2]
+
+    assert _w_bytes(cs) <= model_cap, f"v33 config {cs} exceeds budget: {_w_bytes(cs)} > {model_cap}"
+    wr0, sw0 = _v33_band_hyper(cs[0])
+    wr1, sw1 = _v33_band_hyper(cs[1])
+    if len(cs) == 2:
+        cfgs = [
+            dict(C=cs[0], pool=safe_b5_nested_multi([cs[1], cs[0]]), w_rsh=wr0, step_w=sw0),
+            dict(C=cs[1], share_from=0, share_ta_cred=1, w_rsh=wr1, step_w=sw1),
+        ]
+        pname = f"2t_{cs[0]}s_{cs[1]}"
+    else:
+        wr2, sw2 = _v33_band_hyper(cs[2])
+        nested = [cs[2], cs[1], cs[0]] if share_b2 else [cs[1], cs[0]]
+        b2 = (
+            dict(C=cs[2], share_from=0, share_ta_cred=0, w_rsh=wr2, step_w=sw2)
+            if share_b2
+            else dict(C=cs[2], pool=safe_b5_pool(cs[2]), w_rsh=wr2, step_w=sw2)
+        )
+        cfgs = [
+            dict(C=cs[0], pool=safe_b5_nested_multi(nested), w_rsh=wr0, step_w=sw0),
+            dict(C=cs[1], share_from=0, share_ta_cred=1, w_rsh=wr1, step_w=sw1),
+            b2,
+        ]
+        pname = f"3t_{cs[0]}s_{cs[1]}_{cs[2]}{'s' if share_b2 else ''}"
+    return cuts, cfgs, pname
+
+
+def _v34_est_bytes(V: int, nc: int, nf: int, MD: int, L: int, H: int, F: int, head_mask: int) -> int:
+    nn = V - 1
+    Dc = L * H
+    Df = F * H
+    b = V * H + 2 * L * H * H + 5 * L * H + nc * (Dc + 2) + nf * (Df + 2) + nn * 4 + (513 * 2 + 513)
+    if head_mask != 0:
+        b += V * 8 + 5 * MD * 2
+        if head_mask & 8:
+            b += nn
+    return int(b)
+
+
+def pick_v34_config(
+    V: int,
+    tree: dict[str, Any],
+    bpe_bytes: int,
+    max_bytes: int,
+    budget_mode: str,
+    head_mask: int,
+    layers_ov: int,
+    hidden_ov: int,
+    fine_ov: int,
+    fine_l0: int,
+) -> tuple[int, int, int, int]:
+    """Pick `(L, H, F, fine_l0)` (H multiple of 16) fitting strictly inside `max_bytes`."""
+    bs = split_tree_tiers(tree, (8,))
+    nc, nf = int(bs["n_nodes_b"][0]), int(bs["n_nodes_b"][1])
+    MD = int(tree["MD"])
+    overhead = bpe_bytes if budget_mode == "strict" else 0
+    model_cap = max_bytes - overhead
+
+    if layers_ov > 0 and hidden_ov > 0:
+        L = layers_ov
+        H = hidden_ov
+        F = fine_ov if fine_ov > 0 else 1
+        fl0 = (L - F) if fine_l0 < 0 else fine_l0
+        est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask)
+        assert est <= model_cap, f"v34 L={L} H={H} F={F} needs {est} B > {model_cap} B"
+        return L, H, F, fl0
+
+    # Ordered by capacity & empirical v34 efficiency (bottom-anchored fine_l0=0, L=2..3 sweet spot)
+    prefs_map: dict[int, list[tuple[int, int, int]]] = {
+        256: [
+            (2, 192, 1), (3, 144, 2), (3, 144, 1), (4, 128, 1),
+            (2, 176, 1), (3, 128, 2), (2, 160, 2), (1, 256, 1),
+        ],
+        512: [
+            (3, 128, 1), (2, 144, 2), (3, 112, 2), (2, 144, 1),
+            (2, 128, 2), (4, 96, 2), (3, 112, 1), (2, 128, 1), (1, 192, 1),
+        ],
+        1024: [
+            (4, 80, 1), (2, 80, 2), (3, 80, 2), (2, 96, 1),
+            (3, 80, 1), (4, 64, 2), (2, 80, 1), (2, 64, 2),
+        ],
+    }
+    for L, H, F in prefs_map[V]:
+        F_eff = min(F, L)
+        fl0 = (L - F_eff) if fine_l0 < 0 else min(fine_l0, L - F_eff)
+        if _v34_est_bytes(V, nc, nf, MD, L, H, F_eff, head_mask) <= model_cap:
+            return L, H, F_eff, fl0
+    raise ValueError(f"No v34 config fits model_cap={model_cap} B for V={V}")
+
+
+def format_v33_accounting(m: V333Model, V: int, tree: dict[str, Any], aux: dict[str, Any], bpe_b: int, attn_win: int, h3_win: int) -> dict[str, int]:
+    nn = int(tree["n_nodes"])
+    MD = int(tree["MD"])
+    core = m.footprint_bytes(tok_c64_nbytes=V * 8)
+    extra_aux = _v33_extra_aux_bytes(V, aux)
+    strict_total = core + extra_aux + bpe_b
+    # Reconstructible from child_l/r + fixed seed at load time (0 B on disk/ROM)
+    derived_ram = V * 4 * 2 + nn + nn * 4 + V + V * MD * 4 + V * MD
+    # Runtime context ring & H3 subtree counts (V333Ctx upper bound)
+    state_ram = 4096 * (2 + 8 + 2) + nn * 4 + 256
+    del attn_win, h3_win
+    return {
+        "core_model_bytes": int(core),
+        "extra_aux_bytes": int(extra_aux),
+        "bpe_bytes": int(bpe_b),
+        "strict_total_bytes": int(strict_total),
+        "derived_ram_bytes": int(derived_ram),
+        "state_ram_bytes": int(state_ram),
+    }
+
+
+def format_v34_accounting(m: Any, V: int, tree: dict[str, Any], bpe_b: int, attn_win: int, h3_win: int) -> dict[str, int]:
+    nn = int(tree["n_nodes"])
+    MD = int(tree["MD"])
+    core = m.footprint_bytes()
+    strict_total = core + bpe_b
+    derived_ram = nn + nn * 4 + V + V * MD * 4 + V * MD
+    rnn_state = int(m.L * m.H)
+    ring_state = (4096 * (2 + 8 + 2) + nn * 4) if m.head_mask != 0 else 0
+    del attn_win, h3_win
+    return {
+        "core_model_bytes": int(core),
+        "extra_aux_bytes": 0,
+        "bpe_bytes": int(bpe_b),
+        "strict_total_bytes": int(strict_total),
+        "derived_ram_bytes": int(derived_ram),
+        "rnn_state_bytes": int(rnn_state),
+        "state_ram_bytes": int(rnn_state + ring_state),
+    }
+
+
+def _v33_payload(m: V333Model) -> dict[str, np.ndarray]:
+    m.sync_eval()
+    payload: dict[str, np.ndarray] = {
+        "cuts": np.array(m.cuts, dtype=np.int32),
+        "head_mask": np.array(m.head_mask, dtype=np.int32),
+        "wh8": m.wh8.copy(),
+        "wc8": m.wc8.copy(),
+        "node_p1_q8": m.bs["node_p1_q8"].copy(),
+        "band_C": np.array([h.C for h in m.holders], dtype=np.int32),
+        "band_share": np.array([h.share_from for h in m.holders], dtype=np.int32),
+        "band_wr": np.array([h.s.w_rsh for h in m.holders], dtype=np.int32),
+    }
+    for bi, h in enumerate(m.holders):
+        payload[f"W8_{bi}"] = h.W_8.copy()
+        payload[f"b8_{bi}"] = h.b8.copy()
+        if h.share_from < 0:
+            payload[f"lit0_{bi}"] = h.lit0.copy()
+            payload[f"lit1_{bi}"] = h.lit1.copy()
+    return payload
+
+
+def _bpb_to_ppl(bpb: float, bytes_per_tok: float) -> float:
+    val = bpb * bytes_per_tok
+    if val > 50.0:
+        return float("inf")
+    return float(2.0 ** val)
+
+
+# -------------------------------------------------------------------------
+# 4. Rollout Audit & Story Generation
+# -------------------------------------------------------------------------
+
+def run_rollouts(
+    m: Any,
+    backend: str,
+    label: str,
+    bpe: FastWordBoundaryBPE,
+    aux: dict[str, Any],
+    va_ids: np.ndarray,
+    sig: np.ndarray,
+    lsig: np.ndarray,
+    elut: np.ndarray,
+    attn_win: int,
+    h2_win: int,
+    h3_win: int,
+    gen_len: int,
+    n_heldout: int,
+    lowercase: bool,
+    prompts_override: list[str] | None,
+    tee: _Tee,
+) -> dict[str, Any]:
+    vocab = bpe.vocab
+    is_glue = (aux["is_content"] == 0).astype(np.uint8)
+    modes = (
+        ("greedy", 1, 16, 0),
+        ("greedy_nr4", 1, 16, 4),
+        ("top4_nr4", 4, 16, 4),
+    )
+
+    tee.write(f"\n=== [Story Prompts] {label} (gen_len={gen_len}, 0 FP) ===")
+    raw_prompts = prompts_override if prompts_override else list(DEFAULT_STORY_PROMPTS)
+    p_arrays: list[np.ndarray] = []
+    for pt in raw_prompts:
+        norm = fast_normalize_text(pt, lowercase=lowercase)
+        arr = np.ascontiguousarray(bpe.encode(norm), dtype=np.uint16)
+        if len(arr) == 0:
+            arr = np.array([bpe.char_to_id.get(" ", 0)], dtype=np.uint16)
+        p_arrays.append(arr)
+
+    for mname, tk, bw, nr in modes:
+        out, us_tok = m.generate_batch(
+            p_arrays, aux, sig, lsig, elut,
+            gen_len=gen_len, top_k=tk, beam_w=bw, no_repeat_ngram=nr,
+            attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64,
+            seed=3400 + tk * 17 + nr,
+        )
+        tee.write(f"--- {mname.upper()} ({us_tok:.1f} us/tok, pure-int 0-FP) ---")
+        for pt, row in zip(raw_prompts, out):
+            txt = "".join(vocab[int(t)] for t in row.tolist())
+            stop = txt.find("\n\n")
+            if stop >= 0:
+                txt = txt[:stop]
+            shown = txt.replace("\n", "\\n")
+            tee.write(f"  Prompt: {pt!r}")
+            tee.write(f"       -> {shown!r}")
+
+    held_stats: dict[str, Any] = {}
+    if n_heldout > 0 and len(va_ids) > 200:
+        hp = extract_heldout_prompts(va_ids, vocab, n_prompts=n_heldout, prompt_len=32, start_lo=0)
+        tee.write(f"\n=== [Held-Out Val Rollouts] {label} ({len(hp)}x{gen_len} toks) ===")
+        for mname, tk, bw, nr in modes:
+            out, us_tok = m.generate_batch(
+                hp, aux, sig, lsig, elut,
+                gen_len=gen_len, top_k=tk, beam_w=bw, no_repeat_ngram=nr,
+                attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64,
+                seed=5100 + tk * 31 + nr,
+            )
+            ms = [score_rollout_metrics(p, row.tolist(), vocab, None, is_glue) for p, row in zip(hp, out)]
+            qb = 100.0 * sum(x["quote_bal"] for x in ms) / len(ms)
+            hq = sum(x["has_quote"] for x in ms)
+            tr = 100.0 * sum(x["topic_ret_tok"] for x in ms) / len(ms)
+            lr = 100.0 * sum(x["loop_4g_rate"] for x in ms) / len(ms)
+            zl = 100.0 * sum(x["zero_4g_loop"] for x in ms) / len(ms)
+            se = 100.0 * sum(x["sent_end"] for x in ms) / len(ms)
+            held_stats[mname] = {
+                "quote_bal_pct": round(qb, 1),
+                "has_quote": int(hq),
+                "topic_ret_pct": round(tr, 1),
+                "loop_4g_pct": round(lr, 1),
+                "zero_loop_pct": round(zl, 1),
+                "sent_end_pct": round(se, 1),
+                "us_tok": round(us_tok, 1),
+            }
+            tee.write(
+                f"  [{mname:10s}] QuoteBal={qb:5.1f}% (hasQ={hq:2d}/{len(ms)}) | "
+                f"TopicRet={tr:5.1f}% | 4g-Loop={lr:5.1f}% (ZeroLoop={zl:5.1f}%) | "
+                f"SentEnd={se:5.1f}% | {us_tok:5.1f} us/tok"
+            )
+    del backend
+    return held_stats
+
+
+# -------------------------------------------------------------------------
+# 5. Train + Final Evaluation Runners (`v33` and `v34`)
+# -------------------------------------------------------------------------
+
+def _eval_and_report_final(
+    backend: str,
+    ckpt_path: Path,
+    acct: dict[str, int],
+    data: dict[str, Any],
+    doc_reset: bool,
+    attn_win: int,
+    h2_win: int,
+    h3_win: int,
+    tr_sec: float,
+    tot_tok_steps: int,
+    best_nat64_seen: float,
+    final_nat64_seen: float,
+    best_step_toks: int,
+    args: argparse.Namespace,
+    sig: np.ndarray,
+    lsig: np.ndarray,
+    elut: np.ndarray,
+    tee: _Tee,
+) -> dict[str, Any]:
+    _, bpe2, _, aux2, m2, meta2 = load_cp1_bundle(ckpt_path)
+    nl_id = int(aux2["nl_id"])
+    va_ids = data["va_ids"]
+    va_bytes = int(data["va_bytes"])
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+
+    ev_full = m2.eval_stream(
+        va_ids, va_rst, va_bytes, aux2,
+        attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=True,
+    )
+    bpt_va = float(va_bytes) / float(max(1, len(va_ids) - 1))
+    ppl_nat = _bpb_to_ppl(ev_full["bpb_nat64"], bpt_va)
+
+    v100_ids, v100_b = _prefix_for_bytes(va_ids, bpe2, 100_000)
+    ev_100 = m2.eval_stream(
+        v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+        attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=False,
+    )
+    v12_ids, v12_b = _prefix_for_bytes(va_ids, bpe2, 12_000)
+    ev_12 = m2.eval_stream(
+        v12_ids, _make_reset_mask(v12_ids, nl_id, doc_reset), v12_b, aux2,
+        attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=False,
+    )
+
+    if backend == "v33":
+        spd_break = f"ctx={ev_full['us_ctx']:.1f} cl={ev_full['us_cl']:.1f} wk={ev_full['us_wk']:.1f} ps={ev_full['us_ps']:.1f}"
+    else:
+        spd_break = f"rnn={ev_full['us_rnn']:.1f} attn={ev_full['us_attn']:.1f} tree={ev_full['us_tree']:.1f}"
+
+    label = f"{backend} {meta2['preset']} (V={meta2['vocab_size']}, {acct['strict_total_bytes']/1024:.1f} KiB)"
+    tee.write(f"\n--- [Final Reloaded Best-Val Eval] {label} ---")
+    tee.write(
+        f"  Val-Full ({va_bytes:,} B, {len(va_ids)-1:,} tgts, {bpt_va:.3f} B/tok): "
+        f"BPB_nat64={ev_full['bpb_nat64']:.4f} | BPB_cal={ev_full['bpb_cal']:.4f} (tau={ev_full['best_tau']:.0f}) | "
+        f"d07={ev_full['bpb_d07']:.4f}+d8p={ev_full['bpb_d8p']:.4f} | PPL={ppl_nat:.2f} | T1={ev_full['t1']:.2f}%"
+    )
+    tee.write(
+        f"  Val-100K ({v100_b:,} B): BPB_nat64={ev_100['bpb_nat64']:.4f} (cal={ev_100['bpb_cal']:.4f}, T1={ev_100['t1']:.2f}%) | "
+        f"Val-12K ({v12_b:,} B): BPB_nat64={ev_12['bpb_nat64']:.4f} (cal={ev_12['bpb_cal']:.4f}, T1={ev_12['t1']:.2f}%)"
+    )
+    tee.write(
+        f"  Decode (1c greedy, 0 FP): {ev_full['us_sa']:.2f} us/tok ({spd_break}) | "
+        f"Gates: {m2.gate_summary()}"
+    )
+    tee.write(
+        f"  Selection: best_nat64={best_nat64_seen:.4f} @ {best_step_toks/1e6:.2f}M tok-steps "
+        f"(final_nat64={final_nat64_seen:.4f}) | Saved: {ckpt_path} ({ckpt_path.stat().st_size/1024:.1f} KiB .npz)"
+    )
+
+    # Ablations on Val-100K (isolate H3 cache and all induction heads)
+    abl: dict[str, Any] = {}
+    if not args.skip_ablations and m2.head_mask != 0:
+        ev_w256 = m2.eval_stream(
+            v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+            attn_win=256, h2_win=128, h3_win=0, h3_scale=64, bench_standalone=True,
+        )
+        saved_hm = m2.head_mask
+        m2.head_mask = 0
+        ev_noh = m2.eval_stream(
+            v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+            attn_win=0, h2_win=0, h3_win=0, h3_scale=64, bench_standalone=True,
+        )
+        m2.head_mask = saved_hm
+        abl = {
+            "w256_noh3_nat64": round(ev_w256["bpb_nat64"], 4),
+            "w256_noh3_t1": round(ev_w256["t1"], 2),
+            "w256_noh3_us": round(ev_w256["us_sa"], 2),
+            "no_heads_nat64": round(ev_noh["bpb_nat64"], 4),
+            "no_heads_t1": round(ev_noh["t1"], 2),
+            "no_heads_us": round(ev_noh["us_sa"], 2),
+        }
+        tee.write(
+            f"  [Ablation Val-100K] W=256 noH3: nat64={ev_w256['bpb_nat64']:.4f} "
+            f"(T1={ev_w256['t1']:.2f}%, {ev_w256['us_sa']:.2f} us/tok) | "
+            f"Backbone-only (hm=0): nat64={ev_noh['bpb_nat64']:.4f} "
+            f"(T1={ev_noh['t1']:.2f}%, {ev_noh['us_sa']:.2f} us/tok)"
+        )
+
+    held_stats = {}
+    if not args.skip_rollouts:
+        held_stats = run_rollouts(
+            m2, backend, label, bpe2, aux2, va_ids, sig, lsig, elut,
+            attn_win=attn_win, h2_win=h2_win, h3_win=h3_win,
+            gen_len=args.gen_len, n_heldout=args.n_heldout_prompts,
+            lowercase=(args.case == "lower"), prompts_override=None, tee=tee,
+        )
+
+    return {
+        "backend": backend,
+        "preset": meta2["preset"],
+        "vocab_size": int(meta2["vocab_size"]),
+        "source": data["source"],
+        "train_tokens": int(len(data["tr_ids"])),
+        "epochs": int(meta2["epochs"]),
+        "total_tok_steps": int(tot_tok_steps),
+        "train_sec": round(tr_sec, 2),
+        "train_tok_s": round(tot_tok_steps / max(tr_sec, 1e-9), 1),
+        "accounting": acct,
+        "val_full_bytes": va_bytes,
+        "val_bytes_per_tok": round(bpt_va, 4),
+        "val_full_nat64": round(ev_full["bpb_nat64"], 4),
+        "val_full_cal": round(ev_full["bpb_cal"], 4),
+        "val_full_tau": float(ev_full["best_tau"]),
+        "val_full_d07": round(ev_full["bpb_d07"], 4),
+        "val_full_d8p": round(ev_full["bpb_d8p"], 4),
+        "val_full_ppl": round(ppl_nat, 3),
+        "val_full_t1": round(ev_full["t1"], 2),
+        "val_100k_nat64": round(ev_100["bpb_nat64"], 4),
+        "val_100k_t1": round(ev_100["t1"], 2),
+        "val_12k_nat64": round(ev_12["bpb_nat64"], 4),
+        "val_12k_t1": round(ev_12["t1"], 2),
+        "final_shard_nat64": round(final_nat64_seen, 4),
+        "best_step_toks": int(best_step_toks),
+        "decode_us_tok_1c": round(ev_full["us_sa"], 2),
+        "ablations_100k": abl,
+        "rollouts": held_stats,
+        "ckpt": str(ckpt_path),
+    }
+
+
+def train_v33(
+    data: dict[str, Any],
+    args: argparse.Namespace,
+    sig: np.ndarray,
+    lsig: np.ndarray,
+    elut: np.ndarray,
+    tee: _Tee,
+) -> dict[str, Any]:
+    bpe, tree, aux = data["bpe"], data["tree"], data["aux"]
+    tr_ids, va_ids = data["tr_ids"], data["va_ids"]
+    va_bytes = int(data["va_bytes"])
+    V = len(bpe.vocab)
+    bpe_b = bpe_serialized_bytes(bpe)
+    nl_id = int(aux["nl_id"])
+    doc_reset = not args.no_doc_reset
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+
+    lib = load_v333_kernel()
+    max_t = int(lib.v333_omp_max_threads_c())
+    T = args.threads if args.threads > 0 else max(1, min(max_t, 16))
+    sw_mult = args.sw_mult if args.sw_mult > 0 else (2.0 if T >= 4 else 1.0)
+
+    cuts, cfgs, pname = pick_v33_config(
+        V, tree, aux, bpe_b, args.max_bytes, args.budget_mode,
+        args.head_mask, args.v33_share_b2, args.v33_clauses,
+    )
+    cfgs = [dict(c) for c in cfgs]
+    for c in cfgs:
+        c["step_w"] = int(round(c["step_w"] * sw_mult))
+        c["step_b"] = int(round(c.get("step_b", 32) * (1.5 if T >= 4 else 1.0)))
+
+    m = V333Model(lib, tree, cuts, cfgs, head_mask=args.head_mask, seed=args.seed)
+    acct = format_v33_accounting(m, V, tree, aux, bpe_b, args.attn_win, args.h3_win)
+    checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
+    assert checked <= args.max_bytes, f"v33 exceeded budget: {checked} > {args.max_bytes}"
+
+    band_desc = ", ".join(
+        f"b{i}:n={h.n_nodes} C={h.C}{'s' if h.share_from >= 0 else ''}"
+        for i, h in enumerate(m.holders)
+    )
+    tee.write("\n" + "=" * 100)
+    tee.write(
+        f"[v33 Pure-Tsetlin] preset={pname} | V={V} | cuts={cuts} ({band_desc}) | "
+        f"T={T}/{max_t} | sw_mult={sw_mult:g} | hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
+    )
+    tee.write(
+        f"  Footprint: core={acct['core_model_bytes']:,} B + aux={acct['extra_aux_bytes']:,} B + "
+        f"BPE={acct['bpe_bytes']:,} B = {acct['strict_total_bytes']:,} B "
+        f"({acct['strict_total_bytes']/1024:.2f} KiB <= {args.max_bytes/1024:.2f} KiB, mode={args.budget_mode}) | "
+        f"derived_RAM={acct['derived_ram_bytes']/1024:.1f} KiB | state_RAM={acct['state_ram_bytes']/1024:.1f} KiB"
+    )
+    tee.write("=" * 100)
+
+    epochs = args.v33_epochs if args.v33_epochs > 0 else args.epochs
+    shard_sz = max(65_536, args.shard_tokens)
+    n_sh = max(1, (len(tr_ids) + shard_sz - 1) // shard_sz)
+    tot_shards = epochs * n_sh
+    peak_sw = list(m.base_sw)
+    peak_sb = list(m.base_sb)
+    peak_sc = int(round(48 * (1.5 if T >= 4 else 1.0)))
+    bpt_va = float(va_bytes) / float(max(1, len(va_ids) - 1))
+
+    ckpt_path = Path(args.ckpt_dir) / f"ts300k_v33_{pname}_v{V}_{args.case}.npz"
+    best_nat = float("inf")
+    final_nat = float("inf")
+    best_toks = 0
+    done_toks = 0
+    tr_sec = 0.0
+    g_sh = 0
+
+    for ep in range(epochs):
+        for si in range(n_sh):
+            s0 = si * shard_sz
+            s1 = min(len(tr_ids), s0 + shard_sz)
+            if s1 - s0 < 4:
+                continue
+            seg = np.ascontiguousarray(tr_ids[s0:s1], dtype=np.uint16)
+            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            fac = cosine_factor(g_sh, tot_shards, min_ratio=0.25)
+            m.base_sw = [max(4, int(round(v * fac))) for v in peak_sw]
+            m.base_sb = [max(4, int(round(v * fac))) for v in peak_sb]
+            sc = max(4, int(round(peak_sc * fac)))
+
+            is_first = (g_sh == 0)
+            warm = min(args.ta_warm_toks, max(65_536, len(seg) // 2)) if (is_first and T > 1) else 0
+            if warm >= len(seg) - 64:
+                warm = max(0, len(seg) // 2)
+            # Freeze TAs after shard 0 warmup (or after ep 0 when T == 1)
+            freeze_ep = 1 if (is_first or (T == 1 and ep == 0)) else 0
+
+            ts = time.time()
+            m.train_epoch(
+                seg, rst, aux, sig,
+                ep=0, ta_freeze_ep=freeze_ep, sw_decay=False, step_copy=sc,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                n_threads=T, sync_chunk=args.v33_sync_chunk, ta_warm_toks=warm, merge_mode=2,
+                seed=args.seed + ep * 313 + si * 17,
+            )
+            dt = time.time() - ts
+            tr_sec += dt
+            done_toks += len(seg) - 1
+            ev = m.eval_stream(
+                va_ids, va_rst, va_bytes, aux,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                bench_standalone=False,
+            )
+            nat = float(ev["bpb_nat64"])
+            final_nat = nat
+            mark = ""
+            if nat < best_nat:
+                best_nat = nat
+                best_toks = done_toks
+                meta = {
+                    "backend": "v33", "preset": pname, "family": "ts300k",
+                    "source": data["source"], "vocab_size": V, "case": args.case,
+                    "train_toks": int(len(tr_ids)), "epochs": int(epochs),
+                    "model_bytes": acct["core_model_bytes"],
+                    "extra_aux_bytes": acct["extra_aux_bytes"],
+                    "bpe_bytes": acct["bpe_bytes"],
+                    "total_bytes": acct["strict_total_bytes"],
+                    "val_bpb": round(nat, 4), "val_t1": round(ev["t1"], 2),
+                }
+                save_cp1_bundle(ckpt_path, "v33", bpe, tree, aux, _v33_payload(m), meta)
+                mark = " *"
+            tee.write(
+                f"  ep {ep+1}/{epochs} sh {si+1}/{n_sh} ({done_toks/1e6:5.2f}M, {dt:5.1f}s, "
+                f"{(len(seg)-1)/max(dt,1e-9)/1e3:6.1f}k tok/s, lr={fac:.2f}) | "
+                f"Val nat64={nat:.4f} (cal={ev['bpb_cal']:.4f}, d07={ev['bpb_d07']:.4f}+d8p={ev['bpb_d8p']:.4f}) | "
+                f"PPL={_bpb_to_ppl(nat, bpt_va):6.2f} | T1={ev['t1']:5.2f}%{mark}"
+            )
+            g_sh += 1
+
+    return _eval_and_report_final(
+        "v33", ckpt_path, acct, data, doc_reset,
+        args.attn_win, args.h2_win, args.h3_win,
+        tr_sec, done_toks, best_nat, final_nat, best_toks,
+        args, sig, lsig, elut, tee,
+    )
+
+
+def train_v34(
+    data: dict[str, Any],
+    args: argparse.Namespace,
+    sig: np.ndarray,
+    lsig: np.ndarray,
+    elut: np.ndarray,
+    tee: _Tee,
+) -> dict[str, Any]:
+    from tsetlin_lm_v34_hybrid import SIMD_NAMES, V34HybridModel, load_v34_kernel
+
+    bpe, tree, aux = data["bpe"], data["tree"], data["aux"]
+    tr_ids, va_ids = data["tr_ids"], data["va_ids"]
+    va_bytes = int(data["va_bytes"])
+    V = len(bpe.vocab)
+    bpe_b = bpe_serialized_bytes(bpe)
+    nl_id = int(aux["nl_id"])
+    doc_reset = not args.no_doc_reset
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+
+    lib = load_v34_kernel()
+    max_t = int(lib.v34_omp_max_threads_c())
+    T = args.threads if args.threads > 0 else max(1, min(max_t, 16))
+    simd_name = SIMD_NAMES.get(int(lib.v34_simd_mode_c()), "unknown")
+    bc = args.v34_batch_chunks if args.v34_batch_chunks > 0 else max(8, T)
+
+    L, H, F, fl0 = pick_v34_config(
+        V, tree, bpe_b, args.max_bytes, args.budget_mode, args.head_mask,
+        args.v34_layers, args.v34_hidden, args.v34_fine_layers, args.v34_fine_l0,
+    )
+    m = V34HybridModel(
+        lib, tree, V=V, H=H, n_layers=L, fine_layers=F, fine_l0=fl0,
+        head_mask=args.head_mask,
+        init_emb=(None if args.no_svd_emb else data["emb"]),
+        seed=args.seed,
+    )
+    acct = format_v34_accounting(m, V, tree, bpe_b, args.attn_win, args.h3_win)
+    checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
+    assert checked <= args.max_bytes, f"v34 exceeded budget: {checked} > {args.max_bytes}"
+    pname = f"mingru{L}_H{H}_f{F}_fl{fl0}"
+
+    tee.write("\n" + "=" * 100)
+    tee.write(
+        f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | simd={simd_name} | "
+        f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step) | svd={int(not args.no_svd_emb)} | "
+        f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
+    )
+    tee.write(
+        f"  Footprint: core={acct['core_model_bytes']:,} B + BPE={acct['bpe_bytes']:,} B = "
+        f"{acct['strict_total_bytes']:,} B ({acct['strict_total_bytes']/1024:.2f} KiB <= "
+        f"{args.max_bytes/1024:.2f} KiB, mode={args.budget_mode}) | "
+        f"derived_RAM={acct['derived_ram_bytes']/1024:.1f} KiB | "
+        f"state_RAM={acct['state_ram_bytes']/1024:.1f} KiB (rnn={acct['rnn_state_bytes']} B)"
+    )
+    tee.write("=" * 100)
+
+    epochs = args.v34_epochs if args.v34_epochs > 0 else args.epochs
+    shard_sz = max(65_536, args.shard_tokens)
+    n_sh = max(1, (len(tr_ids) + shard_sz - 1) // shard_sz)
+    tot_shards = epochs * n_sh
+    bpt_va = float(va_bytes) / float(max(1, len(va_ids) - 1))
+
+    ckpt_path = Path(args.ckpt_dir) / f"ts300k_v34_{pname}_v{V}_{args.case}.npz"
+    best_nat = float("inf")
+    final_nat = float("inf")
+    best_toks = 0
+    done_toks = 0
+    tr_sec = 0.0
+    g_sh = 0
+
+    for ep in range(epochs):
+        for si in range(n_sh):
+            s0 = si * shard_sz
+            s1 = min(len(tr_ids), s0 + shard_sz)
+            if s1 - s0 < 4:
+                continue
+            seg = np.ascontiguousarray(tr_ids[s0:s1], dtype=np.uint16)
+            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            fac = cosine_factor(g_sh, tot_shards, min_ratio=0.15)
+            sc = max(8, int(round(args.v34_step_cell * fac)))
+            se = max(8, int(round(args.v34_step_emb * fac)))
+            st_w = max(8, int(round(args.v34_step_tree * fac)))
+            shd = max(4, int(round(args.v34_step_head * fac)))
+
+            st = m.train_epoch(
+                seg, rst, aux, sig, ep=0,
+                chunk_len=args.v34_chunk_len, overlap=64, batch_chunks=bc, n_threads=T,
+                use_rtrl=1, step_cell=sc, step_emb=se, step_tree=st_w, step_head=shd,
+                wd_sh=args.v34_wd_sh, decay=False,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                seed=args.seed + ep * 313 + si * 17,
+            )
+            dt = float(st["sec"])
+            tr_sec += dt
+            done_toks += len(seg) - 1
+            ev = m.eval_stream(
+                va_ids, va_rst, va_bytes, aux,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                bench_standalone=False,
+            )
+            nat = float(ev["bpb_nat64"])
+            final_nat = nat
+            mark = ""
+            if nat < best_nat:
+                best_nat = nat
+                best_toks = done_toks
+                meta = {
+                    "backend": "v34", "preset": pname, "family": "ts300k",
+                    "source": data["source"], "vocab_size": V, "case": args.case,
+                    "train_toks": int(len(tr_ids)), "epochs": int(epochs),
+                    "model_bytes": acct["core_model_bytes"],
+                    "extra_aux_bytes": 0,
+                    "bpe_bytes": acct["bpe_bytes"],
+                    "total_bytes": acct["strict_total_bytes"],
+                    "val_bpb": round(nat, 4), "val_t1": round(ev["t1"], 2),
+                }
+                save_cp1_bundle(ckpt_path, "v34", bpe, tree, aux, m.to_payload(), meta)
+                mark = " *"
+            tee.write(
+                f"  ep {ep+1}/{epochs} sh {si+1}/{n_sh} ({done_toks/1e6:5.2f}M, {dt:5.1f}s, "
+                f"{st['tok_s']/1e3:6.1f}k tok/s, lr={fac:.2f} [{sc}/{se}/{st_w}/{shd}]) | "
+                f"Val nat64={nat:.4f} (cal={ev['bpb_cal']:.4f}, d07={ev['bpb_d07']:.4f}+d8p={ev['bpb_d8p']:.4f}) | "
+                f"PPL={_bpb_to_ppl(nat, bpt_va):6.2f} | T1={ev['t1']:5.2f}%{mark}"
+            )
+            g_sh += 1
+
+    return _eval_and_report_final(
+        "v34", ckpt_path, acct, data, doc_reset,
+        args.attn_win, args.h2_win, args.h3_win,
+        tr_sec, done_toks, best_nat, final_nat, best_toks,
+        args, sig, lsig, elut, tee,
+    )
+
+
+def cmd_generate(args: argparse.Namespace) -> None:
+    if not args.ckpt:
+        raise ValueError("--ckpt is required for --mode generate")
+    sig, lsig, elut = build_sigmoid_lut_q16(), build_log_sig_lut_q9(), build_exp_lut_q16()
+    backend, bpe, _, aux, m, meta = load_cp1_bundle(Path(args.ckpt))
+    tee = _Tee(Path(args.out_log) if args.out_log else None, append=args.append_log)
+    prompts = [p.strip() for p in args.prompts.split("||") if p.strip()] if args.prompts else None
+    label = f"{backend} {meta['preset']} (V={meta['vocab_size']}, {meta['total_bytes']/1024:.1f} KiB)"
+    run_rollouts(
+        m, backend, label, bpe, aux, np.zeros(0, dtype=np.uint16), sig, lsig, elut,
+        attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win,
+        gen_len=args.gen_len, n_heldout=0,
+        lowercase=(str(meta.get("case", "mixed")) == "lower"),
+        prompts_override=prompts, tee=tee,
+    )
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Strict <= 300 KiB TinyStories Pure-Integer Tsetlin Benchmark")
+    ap.add_argument("--mode", choices=["train", "generate"], default="train")
+    ap.add_argument("--backend", choices=["v33", "v34", "both"], default="both",
+                    help="v33 (pure Tsetlin), v34 (int8 minGRU-SemFreq bridge), or both on identical data")
+    ap.add_argument("--vocab-size", type=int, choices=[256, 512, 1024], default=512,
+                    help="Lossless WordBoundaryBPE vocab size (default: 512)")
+    ap.add_argument("--case", choices=["mixed", "lower"], default="mixed",
+                    help="Text casing: mixed (default TinyStories) or lower (matches v12 251KB)")
+    ap.add_argument("--max-bytes", type=int, default=CAP_300_KIB,
+                    help="Hard packed footprint cap in bytes (default: 307200 = 300 KiB)")
+    ap.add_argument("--budget-mode", choices=["strict", "weights_only"], default="strict",
+                    help="strict bills BPE + count-derived aux inside max-bytes; weights_only excludes them")
+
+    # Data & caching (no silent fallback)
+    ap.add_argument("--train-tokens", type=int, default=10_000_000,
+                    help="Number of training tokens to stream/encode (default: 10,000,000)")
+    ap.add_argument("--val-bytes", type=int, default=200_000,
+                    help="Minimum held-out validation bytes from official validation split (default: 200,000)")
+    ap.add_argument("--bpe-sample-chars", type=int, default=3_000_000,
+                    help="Train-only character prefix used to fit BPE merges (default: 3,000,000)")
+    ap.add_argument("--svd-tokens", type=int, default=3_000_000,
+                    help="Train-only token prefix used for PPMI-SVD and SemFreq tree (default: 3,000,000)")
+    ap.add_argument("--train-file", default=None, help="Optional local UTF-8/ASCII train text file (blank-line stories)")
+    ap.add_argument("--val-file", default=None, help="Optional local UTF-8/ASCII val text file (blank-line stories)")
+    ap.add_argument("--cache-dir", default="/tmp/ts300k_cache", help="Directory for tokenized .u16 and tree cache")
+    ap.add_argument("--rebuild-cache", action="store_true", help="Force rebuilding tokenized dataset cache")
+    ap.add_argument("--no-doc-reset", action="store_true", help="Disable state reset on blank-line story boundaries")
+
+    # Shared training / context
+    ap.add_argument("--epochs", type=int, default=1, help="Default epochs for both backends (default: 1)")
+    ap.add_argument("--shard-tokens", type=int, default=2_000_000, help="Tokens per eval/decay shard (default: 2,000,000)")
+    ap.add_argument("--threads", type=int, default=0, help="OpenMP threads (0 = auto, capped at 16)")
+    ap.add_argument("--head-mask", type=int, default=15, help="Induction head bitmask (15 = H0u/H0b/H1/H2/H3, 0 = none)")
+    ap.add_argument("--attn-win", type=int, default=1024, help="H0/H1 induction window (default: 1024)")
+    ap.add_argument("--h2-win", type=int, default=128, help="H2 semantic-POPCNT window (default: 128)")
+    ap.add_argument("--h3-win", type=int, default=1024, help="H3 Dirichlet subtree cache window (default: 1024)")
+    ap.add_argument("--seed", type=int, default=3401, help="Deterministic RNG seed")
+
+    # v33 pure-Tsetlin knobs
+    ap.add_argument("--v33-epochs", type=int, default=0, help="Override epoch count for v33 (0 = use --epochs)")
+    ap.add_argument("--v33-clauses", default=None, help="Override v33 clause counts, e.g. 2048,768,256")
+    ap.add_argument("--v33-share-b2", action="store_true", help="Share band-2 clause literals from band 0")
+    ap.add_argument("--v33-sync-chunk", type=int, default=8192, help="OpenMP sync chunk size for v33 (default: 8192)")
+    ap.add_argument("--ta-warm-toks", type=int, default=500_000, help="Single-thread TA warmup tokens on shard 0 (default: 500,000)")
+    ap.add_argument("--sw-mult", type=float, default=0.0, help="v33 step_w multiplier (0 = auto: 2.0 if T>=4 else 1.0)")
+
+    # v34 integer-minGRU bridge knobs
+    ap.add_argument("--v34-epochs", type=int, default=0, help="Override epoch count for v34 (0 = use --epochs)")
+    ap.add_argument("--v34-layers", type=int, default=0, help="Override v34 L (1..4; 0 = auto)")
+    ap.add_argument("--v34-hidden", type=int, default=0, help="Override v34 H (mult of 16; 0 = auto)")
+    ap.add_argument("--v34-fine-layers", type=int, default=0, help="Override v34 fine_layers (0 = auto)")
+    ap.add_argument("--v34-fine-l0", type=int, default=0, help="Start layer for fine d8+ (0=bottom, -1=top)")
+    ap.add_argument("--v34-chunk-len", type=int, default=128, help="v34 RTRL chunk length (default: 128)")
+    ap.add_argument("--v34-batch-chunks", type=int, default=0, help="v34 chunks per update (0 = auto: max(8, T))")
+    ap.add_argument("--v34-step-cell", type=int, default=128, help="v34 peak L1-Adam step for cell weights")
+    ap.add_argument("--v34-step-emb", type=int, default=192, help="v34 peak L1-Adam step for TokEmb")
+    ap.add_argument("--v34-step-tree", type=int, default=192, help="v34 peak L1-Adam step for SemFreq head")
+    ap.add_argument("--v34-step-head", type=int, default=64, help="v34 peak L1-Adam step for H0-H3 gates")
+    ap.add_argument("--v34-wd-sh", type=int, default=11, help="v34 weight decay right-shift (default: 11)")
+    ap.add_argument("--no-svd-emb", action="store_true", help="Disable train-only PPMI-SVD TokEmb init for v34")
+
+    # Eval, generation & outputs
+    ap.add_argument("--gen-len", type=int, default=80, help="Tokens to generate per rollout prompt (default: 80)")
+    ap.add_argument("--n-heldout-prompts", type=int, default=15, help="Held-out val prompts for rollout metrics (default: 15)")
+    ap.add_argument("--skip-ablations", action="store_true", help="Skip W=256/noH ablation evals")
+    ap.add_argument("--skip-rollouts", action="store_true", help="Skip story prompt and held-out rollout generation")
+    ap.add_argument("--ckpt-dir", default="/tmp/ts300k_ckpts", help="Directory for best-val int8 .npz bundles")
+    ap.add_argument("--ckpt", default=None, help="Checkpoint path for --mode generate")
+    ap.add_argument("--prompts", default=None, help="Custom prompts separated by || for --mode generate")
+    ap.add_argument("--out-log", default=None, help="Optional privacy-safe text log output path")
+    ap.add_argument("--append-log", action="store_true", help="Append to --out-log instead of overwriting")
+    ap.add_argument("--out-json", default=None, help="Optional JSON summary output path")
+    args = ap.parse_args()
+
+    if args.mode == "generate":
+        cmd_generate(args)
+        return
+
+    tee = _Tee(Path(args.out_log) if args.out_log else None, append=args.append_log)
+    data = load_or_prepare_tinystories(
+        vocab_size=args.vocab_size,
+        lowercase=(args.case == "lower"),
+        train_tokens=args.train_tokens,
+        val_bytes_target=args.val_bytes,
+        bpe_sample_chars=args.bpe_sample_chars,
+        svd_tokens=args.svd_tokens,
+        cache_dir=Path(args.cache_dir),
+        train_file=(Path(args.train_file) if args.train_file else None),
+        val_file=(Path(args.val_file) if args.val_file else None),
+        rebuild_cache=args.rebuild_cache,
+        tee=tee,
+    )
+    sig = build_sigmoid_lut_q16()
+    lsig = build_log_sig_lut_q9()
+    elut = build_exp_lut_q16()
+
+    results: list[dict[str, Any]] = []
+    if args.backend in ("v33", "both"):
+        results.append(train_v33(data, args, sig, lsig, elut, tee))
+    if args.backend in ("v34", "both"):
+        results.append(train_v34(data, args, sig, lsig, elut, tee))
+
+    tee.write("\n" + "=" * 108)
+    tee.write(
+        f"[Summary] TinyStories <= {args.max_bytes/1024:.1f} KiB | {data['source']} | "
+        f"V={args.vocab_size} | budget_mode={args.budget_mode} | doc_reset={not args.no_doc_reset}"
+    )
+    tee.write("=" * 108)
+    tee.write(
+        f"{'Model':30s} | {'KiB':>6s} | {'TokSteps':>8s} | {'Val-Full nat64':>14s} | "
+        f"{'Val-100K':>8s} | {'Val-12K':>7s} | {'PPL':>6s} | {'T1':>6s} | {'1c us/tok':>9s} | {'Train s':>7s}"
+    )
+    tee.write("-" * 108)
+    for r in results:
+        nm = f"{r['backend']} {r['preset']}"
+        tee.write(
+            f"{nm:30s} | {r['accounting']['strict_total_bytes']/1024:6.1f} | "
+            f"{r['total_tok_steps']/1e6:7.2f}M | "
+            f"{r['val_full_nat64']:14.4f} | {r['val_100k_nat64']:8.4f} | "
+            f"{r['val_12k_nat64']:7.4f} | {r['val_full_ppl']:6.2f} | "
+            f"{r['val_full_t1']:5.2f}% | "
+            f"{r['decode_us_tok_1c']:9.2f} | {r['train_sec']:7.1f}"
+        )
+    tee.write(
+        "Note: Compare external models (e.g. ~300 KiB ternary minGRU SSM) via lossless BPB (nat64) on the\n"
+        "      same official validation split & ASCII casing, and note any difference in training token count."
+    )
+
+    if args.out_json:
+        jp = Path(args.out_json)
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text(json.dumps({"results": results}, indent=2) + "\n", encoding="utf-8")
+        tee.write(f"[Saved JSON] {jp}")
+
+
+if __name__ == "__main__":
+    main()
