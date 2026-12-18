@@ -523,6 +523,8 @@ def load_cp1_bundle(path: Path) -> tuple[str, FastWordBoundaryBPE, dict, dict, A
         m = V333Model(lib, tree, cuts, cfgs, head_mask=hm, eval_only=True)
         m.wh8[:] = z["m_wh8"]
         m.wc8[:] = z["m_wc8"]
+        m.w_head_q6 = None
+        m.w_copy_q6 = None
         m.bs["node_p1_q8"][:] = z["m_node_p1_q8"]
         for bi, h in enumerate(m.holders):
             h.W_8[:] = z[f"m_W8_{bi}"]

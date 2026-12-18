@@ -449,6 +449,9 @@ class V333Model:
             self.w_head_q6[4 * MD : 5 * MD] = 24 * 64
         self.wh8 = np.ascontiguousarray((self.w_head_q6 >> 6).astype(np.int32))
         self.wc8 = np.ascontiguousarray((self.w_copy_q6 >> 6).astype(np.int32))
+        if eval_only:
+            self.w_head_q6 = None
+            self.w_copy_q6 = None
         self.arr_t = V333BandStruct * self.n_bands
 
     def footprint_bytes(self, tok_c64_nbytes: int = 8192 * 8) -> int:
