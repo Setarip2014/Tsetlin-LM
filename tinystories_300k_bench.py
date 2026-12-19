@@ -181,6 +181,42 @@ def _make_reset_mask(ids: np.ndarray, nl_id: int, enabled: bool) -> np.ndarray:
     return rst
 
 
+def _shuffle_story_stream(ids: np.ndarray, nl_id: int, seed: int) -> np.ndarray:
+    """Deterministically permute complete blank-line-delimited stories without rebuilding cache."""
+    n = len(ids)
+    if n < 8 or nl_id < 0:
+        return ids
+    cuts = np.nonzero((ids[:-2] == nl_id) & (ids[1:-1] == nl_id) & (ids[2:] != nl_id))[0] + 2
+    if len(cuts) < 2:
+        return ids
+    starts = np.empty(len(cuts) + 1, dtype=np.int64)
+    starts[0] = 0
+    starts[1:] = cuts
+    ends = np.empty(len(cuts) + 1, dtype=np.int64)
+    ends[:-1] = cuts
+    ends[-1] = n
+    has_partial_tail = not (
+        (ends[-1] - starts[-1] >= 2)
+        and int(ids[ends[-1] - 1]) == nl_id
+        and int(ids[ends[-1] - 2]) == nl_id
+    )
+    n_perm = len(starts) - 1 if has_partial_tail else len(starts)
+    if n_perm < 2:
+        return ids
+    order = np.random.default_rng(seed).permutation(n_perm)
+    out = np.empty(n, dtype=np.uint16)
+    pos = 0
+    for idx in order.tolist():
+        s, e = int(starts[idx]), int(ends[idx])
+        ln = e - s
+        out[pos : pos + ln] = ids[s:e]
+        pos += ln
+    if has_partial_tail:
+        s, e = int(starts[-1]), int(ends[-1])
+        out[pos : pos + (e - s)] = ids[s:e]
+    return out
+
+
 def _prefix_for_bytes(ids: np.ndarray, bpe: FastWordBoundaryBPE, target_bytes: int) -> tuple[np.ndarray, int]:
     """Return shortest token prefix whose exact decoded UTF-8 length >= target_bytes."""
     vocab = bpe.vocab
@@ -617,6 +653,251 @@ def pick_v33_config(
     return cuts, cfgs, pname
 
 
+def pick_v334_config(
+    V: int,
+    tree: dict[str, Any],
+    aux: dict[str, Any],
+    bpe_bytes: int,
+    max_bytes: int,
+    budget_mode: str,
+    head_mask: int,
+    xor_ctx: int,
+    pop_nw: int,
+    pop_mode: int,
+    pop_z: int,
+    pop_t_inc: int,
+    share_b2: bool,
+    and_override: str | None,
+    pop_override: str | None,
+    w_rsh_override: str | None = None,
+) -> tuple[tuple[int, ...], list[dict[str, Any]], str]:
+    """Build exact 2- or 3-tier v33.4 (L<=2 + Signed Ternary-POPCNT + VSA-XOR) config <= max_bytes."""
+    from tsetlin_lm_v33_4 import (
+        pop_slot_nested_multi,
+        pop_slot_pool,
+        safe_b5_nested_multi_v334,
+        safe_b5_pool_v334,
+    )
+
+    overhead = (bpe_bytes + _v33_extra_aux_bytes(V, aux)) if budget_mode == "strict" else 0
+    model_cap = max_bytes - overhead
+    fixed = _v33_fixed_bytes(V, tree, head_mask)
+    if model_cap <= fixed + 4096:
+        raise ValueError(f"Budget {max_bytes} B too small for v334 V={V} (overhead={overhead}, fixed={fixed})")
+
+    cuts: tuple[int, ...] = (4,) if V <= 256 else (4, 8)
+    bs = split_tree_tiers(tree, cuts)
+    nb_list = [int(x) for x in bs["n_nodes_b"]]
+    if len(cuts) == 2 and nb_list[2] == 0:
+        cuts = (4,)
+        bs = split_tree_tiers(tree, cuts)
+        nb_list = [int(x) for x in bs["n_nodes_b"]]
+    n_bands = len(nb_list)
+    pop_b = pop_nw * 16 + pop_nw + 1  # 18 B/clause (nw=1) or 35 B/clause (nw=2)
+
+    def _w_bytes(ca: list[int], cp: list[int]) -> int:
+        tot = fixed + nb_list[0] * (ca[0] + cp[0]) + ca[0] * 4 + cp[0] * pop_b
+        if n_bands >= 2:
+            tot += nb_list[1] * (ca[1] + cp[1])
+        if n_bands == 3:
+            tot += nb_list[2] * (ca[2] + cp[2]) + (0 if share_b2 else (ca[2] * 4 + cp[2] * pop_b))
+        return int(tot)
+
+    def _parse_list(s: str | None) -> list[int] | None:
+        if not s:
+            return None
+        vals = [int(x.strip()) for x in s.split(",") if x.strip()]
+        assert len(vals) == n_bands, f"Expected {n_bands} counts for cuts={cuts}, got {vals}"
+        return vals
+
+    ca_ov = _parse_list(and_override)
+    cp_ov = _parse_list(pop_override)
+
+    if ca_ov is not None and cp_ov is not None:
+        ca, cp = ca_ov, cp_ov
+    elif cp_ov is not None and all(x == 0 for x in cp_ov):
+        # Pure L<=2 (with xor_ctx toggle): mirror pick_v33_config geometry
+        _, cfgs33, _ = pick_v33_config(
+            V, tree, aux, bpe_bytes, max_bytes, budget_mode, head_mask, share_b2, and_override, None
+        )
+        ca = [int(c["C"]) for c in cfgs33]
+        cp = [0] * n_bands
+    elif ca_ov is not None and all(x == 0 for x in ca_ov):
+        # Pure Signed Ternary-POPCNT auto-packer
+        ca = [0] * n_bands
+        cp = [512, 256, 128][:n_bands]
+        best_sc = -1.0
+        if n_bands == 2:
+            n0, n1 = nb_list
+            for p0 in range(512, 2561, 64):
+                rem = model_cap - (fixed + n0 * p0 + p0 * pop_b)
+                if rem < n1 * 64:
+                    continue
+                p1 = min(p0, (rem // max(1, n1) // 64) * 64)
+                if p1 < 64:
+                    continue
+                used = _w_bytes(ca, [p0, p1])
+                sc = float(used) + 4.0 * p1
+                if sc > best_sc:
+                    best_sc = sc
+                    cp = [p0, p1]
+        else:
+            n0, n1, n2 = nb_list
+            target_ratio = 4.5 if V <= 512 else 2.5
+            for p0 in range(768, 2561, 128):
+                for p1 in range(256, min(p0, 1280) + 1, 64):
+                    base = fixed + n0 * p0 + p0 * pop_b + n1 * p1
+                    rem = model_cap - base
+                    denom = n2 + (0 if share_b2 else pop_b)
+                    if rem < denom * 64:
+                        continue
+                    p2 = min(p1, (rem // max(1, denom) // 64) * 64)
+                    if p2 < 64:
+                        continue
+                    used = base + denom * p2
+                    ratio = float(p1) / float(p2)
+                    sc = float(used) - abs(ratio - target_ratio) * 5000.0 + (3000.0 if p2 == 192 else 0.0)
+                    if sc > best_sc:
+                        best_sc = sc
+                        cp = [p0, p1, p2]
+    else:
+        # Balanced Hybrid (L<=2 + Signed Ternary-POPCNT): ~60-70pct AND, ~30-40pct POPCNT
+        ca = [1024, 256, 128][:n_bands]
+        cp = [256, 128, 64][:n_bands]
+        best_sc = -1.0
+        if n_bands == 2:
+            n0, n1 = nb_list
+            for p0 in (256, 384, 512, 640, 768):
+                for a0 in range(512, 2561, 128):
+                    rem = model_cap - (fixed + n0 * (a0 + p0) + a0 * 4 + p0 * pop_b)
+                    if rem < n1 * 128:
+                        continue
+                    c1 = min(a0 + p0, (rem // max(1, n1) // 64) * 64)
+                    p1 = min(p0, max(64, ((c1 * 3) // 8 // 64) * 64))
+                    a1 = min(a0, c1 - p1)
+                    if a1 < 64:
+                        continue
+                    used = _w_bytes([a0, a1], [p0, p1])
+                    if used <= model_cap and float(used) + 3.0 * (a1 + p1) > best_sc:
+                        best_sc = float(used) + 3.0 * (a1 + p1)
+                        ca, cp = [a0, a1], [p0, p1]
+        else:
+            n0, n1, n2 = nb_list
+            target_ratio = 4.5 if V <= 512 else 2.5
+            for p0 in (512, 640, 768, 384):
+                for a0 in range(1536, 2561, 64):
+                    for p1 in range(256, min(p0, 512) + 1, 64):
+                        for a1 in range(384, min(a0, 768) + 1, 64):
+                            base = fixed + n0 * (a0 + p0) + a0 * 4 + p0 * pop_b + n1 * (a1 + p1)
+                            rem = model_cap - base
+                            if rem < n2 * 128:
+                                continue
+                            p2 = 64
+                            a2_den = n2 + (0 if share_b2 else 4)
+                            p2_cost = n2 * p2 + (0 if share_b2 else p2 * pop_b)
+                            rem_a2 = rem - p2_cost
+                            if rem_a2 < a2_den * 64:
+                                continue
+                            a2 = min(a1, (rem_a2 // max(1, a2_den) // 64) * 64)
+                            if a2 < 64:
+                                continue
+                            used = base + p2_cost + a2_den * a2
+                            if used > model_cap:
+                                continue
+                            c1t, c2t = a1 + p1, a2 + p2
+                            ratio = float(c1t) / float(c2t)
+                            sc = (
+                                float(used)
+                                - abs(ratio - target_ratio) * 5000.0
+                                + (3000.0 if c2t == 192 else 0.0)
+                                + (2500.0 if p0 in (512, 640) else 0.0)
+                            )
+                            if sc > best_sc:
+                                best_sc = sc
+                                ca, cp = [a0, a1, a2], [p0, p1, p2]
+
+    for i in range(n_bands):
+        assert ca[i] >= 0 and (ca[i] == 0 or ca[i] % 64 == 0), f"C_and[{i}] must be 0 or mult of 64 (got {ca})"
+        assert cp[i] >= 0 and (cp[i] == 0 or cp[i] % 32 == 0), f"C_pop[{i}] must be 0 or mult of 32 (got {cp})"
+        assert ca[i] + cp[i] > 0, f"Band {i} must have C_and + C_pop > 0"
+    if n_bands >= 2:
+        assert ca[1] <= ca[0] and cp[1] <= cp[0], f"Band 1 shares prefix from band 0: ca={ca} cp={cp}"
+    if n_bands == 3 and share_b2:
+        assert ca[2] <= ca[0] and cp[2] <= cp[0], f"Band 2 shares prefix from band 0: ca={ca} cp={cp}"
+    assert _w_bytes(ca, cp) <= model_cap, f"v334 config ca={ca} cp={cp} exceeds budget: {_w_bytes(ca, cp)} > {model_cap}"
+
+    c_tots = [ca[i] + cp[i] for i in range(n_bands)]
+    sws = [_v33_band_hyper(ct)[1] for ct in c_tots]
+    if w_rsh_override:
+        wrs = [int(x.strip()) for x in w_rsh_override.split(",") if x.strip()]
+        assert len(wrs) == n_bands, f"Expected {n_bands} w_rsh values, got {wrs}"
+    else:
+        wrs = ([1, 0, 0] if V <= 512 else [2, 1, 0])[:n_bands]
+
+    nested_a = ([ca[2], ca[1], ca[0]] if (n_bands == 3 and share_b2) else [ca[1], ca[0]]) if n_bands >= 2 else [ca[0]]
+    nested_p = ([cp[2], cp[1], cp[0]] if (n_bands == 3 and share_b2) else [cp[1], cp[0]]) if n_bands >= 2 else [cp[0]]
+
+    cfgs: list[dict[str, Any]] = [
+        dict(
+            C_and=ca[0], C_pop=cp[0], pop_nw=pop_nw, pop_mode=(pop_mode if cp[0] > 0 else 0),
+            pop_z_q2=pop_z, pop_t_inc=pop_t_inc,
+            pool=(safe_b5_nested_multi_v334(nested_a, xor_ctx=xor_ctx) if ca[0] > 0 else None),
+            pop_slot=(pop_slot_nested_multi(nested_p, pop_nw=pop_nw, xor_ctx=xor_ctx) if cp[0] > 0 else None),
+            w_rsh=wrs[0], step_w=sws[0],
+        )
+    ]
+    if n_bands >= 2:
+        cfgs.append(dict(
+            C_and=ca[1], C_pop=cp[1], pop_nw=pop_nw, pop_mode=(pop_mode if cp[1] > 0 else 0),
+            pop_z_q2=pop_z, pop_t_inc=pop_t_inc,
+            share_from=0, share_ta_cred=1, w_rsh=wrs[1], step_w=sws[1],
+        ))
+    if n_bands == 3:
+        if share_b2:
+            cfgs.append(dict(
+                C_and=ca[2], C_pop=cp[2], pop_nw=pop_nw, pop_mode=(pop_mode if cp[2] > 0 else 0),
+                pop_z_q2=pop_z, pop_t_inc=pop_t_inc,
+                share_from=0, share_ta_cred=0, w_rsh=wrs[2], step_w=sws[2],
+            ))
+        else:
+            cfgs.append(dict(
+                C_and=ca[2], C_pop=cp[2], pop_nw=pop_nw, pop_mode=(pop_mode if cp[2] > 0 else 0),
+                pop_z_q2=pop_z, pop_t_inc=pop_t_inc,
+                pool=(safe_b5_pool_v334(ca[2], xor_ctx=xor_ctx) if ca[2] > 0 else None),
+                pop_slot=(pop_slot_pool(cp[2], pop_nw=pop_nw, xor_ctx=xor_ctx) if cp[2] > 0 else None),
+                w_rsh=wrs[2], step_w=sws[2],
+            ))
+
+    has_and = any(x > 0 for x in ca)
+    has_pop = any(x > 0 for x in cp)
+    c_str = "_".join(str(x) for x in c_tots)
+    if has_and and not has_pop:
+        pname = f"and_{c_str}_x{xor_ctx}"
+    elif has_pop and not has_and:
+        pname = f"pop_{c_str}_w{pop_nw}m{pop_mode}x{xor_ctx}"
+    else:
+        pname = f"hyb_{c_str}_w{pop_nw}m{pop_mode}x{xor_ctx}"
+    return cuts, cfgs, pname
+
+
+def format_v334_accounting(m: Any, V: int, tree: dict[str, Any], aux: dict[str, Any], bpe_b: int) -> dict[str, int]:
+    nn = int(tree["n_nodes"])
+    MD = int(tree["MD"])
+    core = m.footprint_bytes(tok_c64_nbytes=V * 8)
+    extra_aux = _v33_extra_aux_bytes(V, aux)
+    strict_total = core + extra_aux + bpe_b
+    derived_ram = V * 4 * 2 + nn + nn * 4 + V + V * MD * 4 + V * MD
+    state_ram = 4096 * (2 + 8 + 2) + nn * 4 + 256
+    return {
+        "core_model_bytes": int(core),
+        "extra_aux_bytes": int(extra_aux),
+        "bpe_bytes": int(bpe_b),
+        "strict_total_bytes": int(strict_total),
+        "derived_ram_bytes": int(derived_ram),
+        "state_ram_bytes": int(state_ram),
+    }
+
+
 def _v34_est_bytes(V: int, nc: int, nf: int, MD: int, L: int, H: int, F: int, head_mask: int) -> int:
     nn = V - 1
     Dc = L * H
@@ -895,11 +1176,11 @@ def run_rollouts(
         ("greedy_nr4", 1, bw_def, 4, gen_head_mask),
         ("top4_nr4", 4, bw_def, 4, gen_head_mask),
     ]
-    if backend == "v341" and gen_head_mask < 0 and (m.head_mask & 7) != 0 and (m.head_mask & 8) != 0:
+    if backend in ("v334", "v341") and gen_head_mask < 0 and (m.head_mask & 7) != 0 and (m.head_mask & 8) != 0:
         modes.append(("greedy_h3", 1, bw_def, 0, 8))
 
     def _gen(ps: list[np.ndarray], tk: int, bw: int, nr: int, ghm: int, sd: int) -> tuple[np.ndarray, float]:
-        if backend == "v341":
+        if backend in ("v334", "v341"):
             return m.generate_batch(
                 ps, aux, sig, lsig, elut,
                 gen_len=gen_len, top_k=tk, beam_w=bw, no_repeat_ngram=nr,
@@ -925,7 +1206,7 @@ def run_rollouts(
 
     for mname, tk, bw, nr, ghm in modes:
         out, us_tok = _gen(p_arrays, tk, bw, nr, ghm, 3400 + tk * 17 + nr)
-        ghm_sfx = f", gen_hm={ghm}" if (backend == "v341" and ghm >= 0) else ""
+        ghm_sfx = f", gen_hm={ghm}" if (backend in ("v334", "v341") and ghm >= 0) else ""
         tee.write(f"--- {mname.upper()} ({us_tok:.1f} us/tok, pure-int 0-FP{ghm_sfx}) ---")
         for pt, row in zip(raw_prompts, out):
             txt = "".join(vocab[int(t)] for t in row.tolist())
@@ -967,7 +1248,7 @@ def run_rollouts(
 
 
 # -------------------------------------------------------------------------
-# 5. Train + Final Evaluation Runners (`v33`, `v34`, and `v341`)
+# 5. Train + Final Evaluation Runners (`v33`, `v334`, `v34`, and `v341`)
 # -------------------------------------------------------------------------
 
 def _eval_and_report_final(
@@ -1020,7 +1301,7 @@ def _eval_and_report_final(
         attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=False,
     )
 
-    if backend == "v33":
+    if backend in ("v33", "v334"):
         spd_break = f"ctx={ev_full['us_ctx']:.1f} cl={ev_full['us_cl']:.1f} wk={ev_full['us_wk']:.1f} ps={ev_full['us_ps']:.1f}"
     elif backend == "v341":
         spd_break = f"rnn={ev_full['us_rnn']:.1f} attn={ev_full['us_attn']:.1f} head={ev_full['us_tree']:.1f}"
@@ -1055,7 +1336,7 @@ def _eval_and_report_final(
     else:
         tee.write(f"  Loaded: {ckpt_path} ({ckpt_path.stat().st_size/1024:.1f} KiB .npz)")
 
-    # Ablations on Val-100K (mask bit 8 to truly disable H3 in v33.3 where h3_win=0 is unbounded)
+    # Ablations on Val-100K (mask bit 8 to truly disable H3 in v33.3/v33.4 where h3_win=0 is unbounded)
     abl: dict[str, Any] = {}
     if not args.skip_ablations and m2.head_mask != 0:
         saved_hm = m2.head_mask
@@ -1117,12 +1398,17 @@ def _eval_and_report_final(
 
     held_stats = {}
     if not args.skip_rollouts:
+        ghm_val = (
+            int(getattr(args, "v334_gen_head_mask", -1))
+            if backend == "v334"
+            else int(getattr(args, "v341_gen_head_mask", -1))
+        )
         held_stats = run_rollouts(
             m2, backend, label, bpe2, aux2, va_ids, sig, lsig, elut,
             attn_win=attn_win, h2_win=h2_win, h3_win=h3_win,
             gen_len=args.gen_len, n_heldout=args.n_heldout_prompts,
             lowercase=(args.case == "lower"), prompts_override=None, tee=tee,
-            gen_head_mask=int(getattr(args, "v341_gen_head_mask", -1)),
+            gen_head_mask=ghm_val,
         )
 
     return {
@@ -1202,7 +1488,7 @@ def train_v33(
     tee.write("\n" + "=" * 100)
     tee.write(
         f"[v33 Pure-Tsetlin] preset={pname} | V={V} | cuts={cuts} ({band_desc}) | "
-        f"T={T}/{max_t} | mm={args.v33_merge_mode} | sw_mult={sw_mult:g} | warm={args.ta_warm_toks:,} | "
+        f"shuf={int(args.shuffle_stories)} | T={T}/{max_t} | mm={args.v33_merge_mode} | sw_mult={sw_mult:g} | warm={args.ta_warm_toks:,} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
     )
     tee.write(
@@ -1232,12 +1518,13 @@ def train_v33(
     g_sh = 0
 
     for ep in range(epochs):
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
-            s1 = min(len(tr_ids), s0 + shard_sz)
+            s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
-            seg = np.ascontiguousarray(tr_ids[s0:s1], dtype=np.uint16)
+            seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
             rst = _make_reset_mask(seg, nl_id, doc_reset)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=0.25)
             m.base_sw = [max(4, int(round(v * fac))) for v in peak_sw]
@@ -1301,6 +1588,155 @@ def train_v33(
     )
 
 
+def train_v334(
+    data: dict[str, Any],
+    args: argparse.Namespace,
+    sig: np.ndarray,
+    lsig: np.ndarray,
+    elut: np.ndarray,
+    tee: _Tee,
+) -> dict[str, Any]:
+    from tsetlin_lm_v33_4 import V334Model, load_v334_kernel
+
+    bpe, tree, aux = data["bpe"], data["tree"], data["aux"]
+    tr_ids, va_ids = data["tr_ids"], data["va_ids"]
+    va_bytes = int(data["va_bytes"])
+    V = len(bpe.vocab)
+    bpe_b = bpe_serialized_bytes(bpe)
+    nl_id = int(aux["nl_id"])
+    doc_reset = not args.no_doc_reset
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+
+    lib = load_v334_kernel()
+    max_t = int(lib.v334_omp_max_threads_c())
+    T = args.threads if args.threads > 0 else max(1, min(max_t, 16))
+    sw_mult = args.sw_mult if args.sw_mult > 0 else (2.0 if T >= 4 else 1.0)
+
+    cuts, cfgs, pname = pick_v334_config(
+        V, tree, aux, bpe_b, args.max_bytes, args.budget_mode,
+        args.head_mask, args.v334_xor_ctx, args.v334_pop_nw, args.v334_pop_mode,
+        args.v334_pop_z, args.v334_pop_t_inc, args.v334_share_b2,
+        args.v334_and_clauses, args.v334_pop_clauses,
+        w_rsh_override=args.v334_w_rsh,
+    )
+    cfgs = [dict(c) for c in cfgs]
+    for c in cfgs:
+        c["step_w"] = int(round(c["step_w"] * sw_mult))
+        c["step_b"] = int(round(c.get("step_b", 32) * (1.5 if T >= 4 else 1.0)))
+
+    m = V334Model(lib, tree, cuts, cfgs, xor_ctx=args.v334_xor_ctx, head_mask=args.head_mask, seed=args.seed)
+    acct = format_v334_accounting(m, V, tree, aux, bpe_b)
+    checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
+    assert checked <= args.max_bytes, f"v334 exceeded budget: {checked} > {args.max_bytes}"
+
+    band_desc = ", ".join(
+        f"b{i}:n={h.n_nodes} a={h.C_and}+p={h.C_pop}{'s' if h.share_from >= 0 else ''} rsh={h.s.w_rsh}"
+        for i, h in enumerate(m.holders)
+    )
+    tee.write("\n" + "=" * 100)
+    tee.write(
+        f"[v33.4 Superposition Tsetlin] preset={pname} | V={V} | cuts={cuts} ({band_desc}) | "
+        f"xor={args.v334_xor_ctx} pop_nw={args.v334_pop_nw} pop_m={args.v334_pop_mode} z={args.v334_pop_z} "
+        f"shuf={int(args.shuffle_stories)} | T={T}/{max_t} | mm={args.v33_merge_mode} | sw_mult={sw_mult:g} | "
+        f"warm={args.ta_warm_toks:,} | hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
+    )
+    tee.write(
+        f"  Footprint: core={acct['core_model_bytes']:,} B + aux={acct['extra_aux_bytes']:,} B + "
+        f"BPE={acct['bpe_bytes']:,} B = {acct['strict_total_bytes']:,} B "
+        f"({acct['strict_total_bytes']/1024:.2f} KiB <= {args.max_bytes/1024:.2f} KiB, mode={args.budget_mode}) | "
+        f"derived_RAM={acct['derived_ram_bytes']/1024:.1f} KiB | state_RAM={acct['state_ram_bytes']/1024:.1f} KiB"
+    )
+    tee.write("=" * 100)
+
+    epochs = args.v334_epochs if args.v334_epochs > 0 else args.epochs
+    shard_sz = max(65_536, args.shard_tokens)
+    n_sh = max(1, (len(tr_ids) + shard_sz - 1) // shard_sz)
+    tot_shards = epochs * n_sh
+    peak_sw = list(m.base_sw)
+    peak_sb = list(m.base_sb)
+    peak_sc = int(round(48 * (1.5 if T >= 4 else 1.0)))
+    bpt_va = float(va_bytes) / float(max(1, len(va_ids) - 1))
+
+    tag_sfx = f"_{args.tag}" if args.tag else ""
+    ckpt_path = Path(args.ckpt_dir) / f"ts300k_v334_{pname}_hm{args.head_mask}_v{V}_{args.case}{tag_sfx}.npz"
+    best_nat = float("inf")
+    final_nat = float("inf")
+    best_toks = 0
+    done_toks = 0
+    tr_sec = 0.0
+    g_sh = 0
+
+    for ep in range(epochs):
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
+        for si in range(n_sh):
+            s0 = si * shard_sz
+            s1 = min(len(ep_ids), s0 + shard_sz)
+            if s1 - s0 < 4:
+                continue
+            seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
+            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            fac = cosine_factor(g_sh, tot_shards, min_ratio=0.25)
+            m.base_sw = [max(4, int(round(v * fac))) for v in peak_sw]
+            m.base_sb = [max(4, int(round(v * fac))) for v in peak_sb]
+            sc = max(4, int(round(peak_sc * fac)))
+
+            is_first = (g_sh == 0)
+            warm = min(args.ta_warm_toks, max(65_536, (len(seg) * 3) // 4)) if (is_first and T > 1) else 0
+            if warm >= len(seg) - 64:
+                warm = max(0, len(seg) // 2)
+            freeze_ep = 1 if (is_first or (T == 1 and ep == 0)) else 0
+
+            ts = time.time()
+            m.train_epoch(
+                seg, rst, aux, sig,
+                ep=0, ta_freeze_ep=freeze_ep, sw_decay=False, step_copy=sc,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                n_threads=T, sync_chunk=args.v33_sync_chunk, ta_warm_toks=warm, merge_mode=args.v33_merge_mode,
+                seed=args.seed + ep * 313 + si * 17,
+            )
+            dt = time.time() - ts
+            tr_sec += dt
+            done_toks += len(seg) - 1
+            ev = m.eval_stream(
+                va_ids, va_rst, va_bytes, aux,
+                attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+                bench_standalone=False,
+            )
+            nat = float(ev["bpb_nat64"])
+            final_nat = nat
+            mark = ""
+            if nat < best_nat:
+                best_nat = nat
+                best_toks = done_toks
+                meta = {
+                    "backend": "v334", "preset": pname, "family": "ts300k",
+                    "source": data["source"], "vocab_size": V, "case": args.case,
+                    "train_toks": int(len(tr_ids)), "epochs": int(epochs),
+                    "model_bytes": acct["core_model_bytes"],
+                    "extra_aux_bytes": acct["extra_aux_bytes"],
+                    "bpe_bytes": acct["bpe_bytes"],
+                    "total_bytes": acct["strict_total_bytes"],
+                    "val_bpb": round(nat, 4), "val_t1": round(ev["t1"], 2),
+                }
+                save_cp1_bundle(ckpt_path, "v334", bpe, tree, aux, m.to_payload(), meta)
+                mark = " *"
+            cs_info = f" | {m.clause_summary()}" if is_first else ""
+            tee.write(
+                f"  ep {ep+1}/{epochs} sh {si+1}/{n_sh} ({done_toks/1e6:5.2f}M, {dt:5.1f}s, "
+                f"{(len(seg)-1)/max(dt,1e-9)/1e3:6.1f}k tok/s, lr={fac:.2f}) | "
+                f"Val nat64={nat:.4f} (cal={ev['bpb_cal']:.4f}, d07={ev['bpb_d07']:.4f}+d8p={ev['bpb_d8p']:.4f}) | "
+                f"PPL={_bpb_to_ppl(nat, bpt_va):6.2f} | T1={ev['t1']:5.2f}%{mark}{cs_info}"
+            )
+            g_sh += 1
+
+    return _eval_and_report_final(
+        "v334", ckpt_path, acct, data, doc_reset,
+        args.attn_win, args.h2_win, args.h3_win,
+        tr_sec, done_toks, best_nat, final_nat, best_toks,
+        args, sig, lsig, elut, tee,
+    )
+
+
 def train_v34(
     data: dict[str, Any],
     args: argparse.Namespace,
@@ -1349,7 +1785,7 @@ def train_v34(
     tee.write(
         f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | simd={simd_name} | "
         f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
-        f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} | "
+        f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
     )
     tee.write(
@@ -1377,12 +1813,13 @@ def train_v34(
     g_sh = 0
 
     for ep in range(epochs):
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
-            s1 = min(len(tr_ids), s0 + shard_sz)
+            s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
-            seg = np.ascontiguousarray(tr_ids[s0:s1], dtype=np.uint16)
+            seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
             rst = _make_reset_mask(seg, nl_id, doc_reset)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=args.v34_min_lr_ratio)
             sc = max(8, int(round(args.v34_step_cell * fac)))
@@ -1515,7 +1952,7 @@ def train_v341(
         f"params={m.param_count()/1e3:.1f}k | simd={simd_name} | T={T}/{max_t} | "
         f"bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
         f"rsh={m.in_rsh}/{m.wp_rsh}/{m.rsh_cls}/{m.rsh_tok} | shift={use_shift} og={use_ogate} "
-        f"svd={int(not args.no_svd_emb)} | hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
+        f"svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
     )
     tee.write(
         f"  Footprint: core={acct['core_model_bytes']:,} B + BPE={acct['bpe_bytes']:,} B = "
@@ -1542,12 +1979,13 @@ def train_v341(
     g_sh = 0
 
     for ep in range(epochs):
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
-            s1 = min(len(tr_ids), s0 + shard_sz)
+            s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
-            seg = np.ascontiguousarray(tr_ids[s0:s1], dtype=np.uint16)
+            seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
             rst = _make_reset_mask(seg, nl_id, doc_reset)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=args.v34_min_lr_ratio)
             sc = max(4, int(round(args.v341_step_cell * fac)))
@@ -1617,13 +2055,14 @@ def cmd_generate(args: argparse.Namespace) -> None:
     tee = _Tee(Path(args.out_log) if args.out_log else None, append=args.append_log)
     prompts = [p.strip() for p in args.prompts.split("||") if p.strip()] if args.prompts else None
     label = f"{backend} {meta['preset']} (V={meta['vocab_size']}, {meta['total_bytes']/1024:.1f} KiB)"
+    ghm_val = args.v334_gen_head_mask if backend == "v334" else args.v341_gen_head_mask
     run_rollouts(
         m, backend, label, bpe, aux, np.zeros(0, dtype=np.uint16), sig, lsig, elut,
         attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win,
         gen_len=args.gen_len, n_heldout=0,
         lowercase=(str(meta.get("case", "mixed")) == "lower"),
         prompts_override=prompts, tee=tee,
-        gen_head_mask=args.v341_gen_head_mask,
+        gen_head_mask=ghm_val,
     )
 
 
@@ -1675,6 +2114,8 @@ def cmd_eval(args: argparse.Namespace) -> None:
     bpe_b = bpe_serialized_bytes(bpe)
     if backend == "v33":
         acct = format_v33_accounting(m, V, tree, aux, bpe_b, args.attn_win, args.h3_win)
+    elif backend == "v334":
+        acct = format_v334_accounting(m, V, tree, aux, bpe_b)
     elif backend == "v341":
         acct = format_v341_accounting(m, bpe_b)
     else:
@@ -1697,8 +2138,8 @@ def cmd_eval(args: argparse.Namespace) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Strict <= 300 KiB TinyStories Pure-Integer Tsetlin Benchmark")
     ap.add_argument("--mode", choices=["train", "eval", "generate"], default="train")
-    ap.add_argument("--backend", choices=["v33", "v34", "v341", "both", "all"], default="both",
-                    help="v33 (pure Tsetlin), v34 (int8 minGRU-SemFreq), v341 (packed gated minGRU + tied cluster), both (v33+v34), or all")
+    ap.add_argument("--backend", choices=["v33", "v334", "v34", "v341", "both", "all"], default="both",
+                    help="v33 (pure Tsetlin), v334 (VSA-XOR + Signed Ternary-POPCNT), v34 (int8 minGRU-SemFreq), v341 (packed gated minGRU), both (v33+v34), or all")
     ap.add_argument("--vocab-size", type=int, choices=[256, 384, 512, 1024, 2048], default=512,
                     help="Lossless WordBoundaryBPE vocab size (default: 512)")
     ap.add_argument("--case", choices=["mixed", "lower"], default="mixed",
@@ -1722,6 +2163,8 @@ def main() -> None:
     ap.add_argument("--cache-dir", default="/tmp/ts300k_cache", help="Directory for tokenized .u16 and tree cache")
     ap.add_argument("--rebuild-cache", action="store_true", help="Force rebuilding tokenized dataset cache")
     ap.add_argument("--no-doc-reset", action="store_true", help="Disable state reset on blank-line story boundaries")
+    ap.add_argument("--shuffle-stories", action="store_true",
+                    help="Deterministically shuffle complete stories per epoch (fixes sequential corpus drift without cache rebuild)")
 
     # Shared training / context
     ap.add_argument("--epochs", type=int, default=1, help="Default epochs for all backends (default: 1)")
@@ -1739,12 +2182,35 @@ def main() -> None:
     ap.add_argument("--v33-clauses", default=None, help="Override v33 clause counts, e.g. 3072,832,192")
     ap.add_argument("--v33-w-rsh", default=None, help="Override v33 per-band w_rsh shifts, e.g. 4,3,2")
     ap.add_argument("--v33-share-b2", action="store_true", help="Share band-2 clause literals from band 0")
-    ap.add_argument("--v33-sync-chunk", type=int, default=8192, help="OpenMP sync chunk size for v33 (default: 8192)")
+    ap.add_argument("--v33-sync-chunk", type=int, default=8192, help="OpenMP sync chunk size for v33/v334 (default: 8192)")
     ap.add_argument("--v33-merge-mode", type=int, choices=[0, 1, 2, 3], default=2,
-                    help="v33 OpenMP merge mode (0=FedAvg, 1=sqrt, 2=adaptive hit-scaled, 3=sum)")
+                    help="v33/v334 OpenMP merge mode (0=FedAvg, 1=sqrt, 2=adaptive hit-scaled, 3=sum)")
     ap.add_argument("--ta-warm-toks", type=int, default=1_000_000,
                     help="Single-thread TA warmup tokens on shard 0 (default: 1,000,000)")
-    ap.add_argument("--sw-mult", type=float, default=0.0, help="v33 step_w multiplier (0 = auto: 2.0 if T>=4 else 1.0)")
+    ap.add_argument("--sw-mult", type=float, default=0.0, help="v33/v334 step_w multiplier (0 = auto: 2.0 if T>=4 else 1.0)")
+
+    # v33.4 superposition pure-bitwise Tsetlin knobs (VSA-XOR + Signed Ternary-POPCNT)
+    ap.add_argument("--v334-epochs", type=int, default=0, help="Override epoch count for v334 (0 = use --epochs)")
+    ap.add_argument("--v334-xor-ctx", type=int, choices=[0, 1], default=1,
+                    help="Enable Scoped VSA Permutation-XOR context slices x[23..30] (default: 1)")
+    ap.add_argument("--v334-and-clauses", default=None,
+                    help="Override v334 L<=2 AND clause counts per band, e.g. 3072,832,192 or 0,0,0")
+    ap.add_argument("--v334-pop-clauses", default=None,
+                    help="Override v334 Signed Ternary-POPCNT clause counts per band, e.g. 512,320,64 or 0,0,0")
+    ap.add_argument("--v334-pop-nw", type=int, choices=[1, 2], default=2,
+                    help="Words per Signed Ternary-POPCNT clause (1=64-bit, 2=128-bit dual-slot; default: 2)")
+    ap.add_argument("--v334-pop-mode", type=int, choices=[1, 2], default=1,
+                    help="POPCNT firing mode (1=binary threshold 0-mul, 2=graded 1..4; default: 1)")
+    ap.add_argument("--v334-pop-z", type=int, default=8,
+                    help="POPCNT initial binomial z-score in Q2 (6=1.5s, 8=2.0s, 10=2.5s; default: 8)")
+    ap.add_argument("--v334-pop-t-inc", type=int, default=16,
+                    help="Signed Ternary TA inclusion threshold (default: 16)")
+    ap.add_argument("--v334-w-rsh", default=None,
+                    help="Override v334 per-band w_rsh shifts (default: 1,0,0 for V<=512)")
+    ap.add_argument("--v334-share-b2", action="store_true",
+                    help="Share band-2 clauses from band 0 in v334")
+    ap.add_argument("--v334-gen-head-mask", type=int, default=-1,
+                    help="Override head mask during v334 generation (-1=model default, 8=H3-only, 0=backbone-only)")
 
     # v34 integer-minGRU bridge knobs
     ap.add_argument("--v34-epochs", type=int, default=0, help="Override epoch count for v34 (0 = use --epochs)")
@@ -1834,6 +2300,8 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     if args.backend in ("v33", "both", "all"):
         results.append(train_v33(data, args, sig, lsig, elut, tee))
+    if args.backend in ("v334", "all"):
+        results.append(train_v334(data, args, sig, lsig, elut, tee))
     if args.backend in ("v34", "both", "all"):
         results.append(train_v34(data, args, sig, lsig, elut, tee))
     if args.backend in ("v341", "all"):

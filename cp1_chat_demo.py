@@ -533,6 +533,12 @@ def load_cp1_bundle(path: Path) -> tuple[str, FastWordBoundaryBPE, dict, dict, A
                 h.lit0[:] = z[f"m_lit0_{bi}"]
                 h.lit1[:] = z[f"m_lit1_{bi}"]
         return backend, bpe, tree, aux, m, meta
+    elif backend == "v334":
+        from tsetlin_lm_v33_4 import V334Model, load_v334_kernel
+        lib = load_v334_kernel()
+        m_dict = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
+        m = V334Model.from_payload(lib, tree, m_dict)
+        return backend, bpe, tree, aux, m, meta
     elif backend == "v34":
         from tsetlin_lm_v34_hybrid import V34HybridModel, load_v34_kernel
         lib = load_v34_kernel()
