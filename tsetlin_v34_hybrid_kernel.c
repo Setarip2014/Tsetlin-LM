@@ -1,18 +1,19 @@
 /*
  * tsetlin_v34_hybrid_kernel.c
  *
- * Track A — Pure-Integer, Zero-FP, Zero-BPTT `minGRU-q8s8 -> SemFreq Binary Tree` Hybrid (`v34`).
+ * Track A — Pure-Integer, Zero-FP, Zero-BPTT `minGRU -> SemFreq Binary Tree` Hybrid (`v34`).
  *
  * Combines:
- *   1. Stacked `L`-layer `minGRU-q8s8` state backbone (`L = 1..4`, `H` hidden width,
- *      `int8` weights, `Q8` gate/candidate LUTs, exact `int8` `[-127, 127]` recurrent state,
- *      exact integer `Int-RMSNorm` via `isqrt_u32`).
+ *   1. Stacked `L`-layer `minGRU` state backbone (`L = 1..8`, `H` hidden width,
+ *      `int8` or row-scaled packed `int4` weights with 0 B unpack RAM, `Q8` gate/candidate LUTs,
+ *      exact `int8` `[-127, 127]` recurrent state, optional zero-byte 75/25 1-token channel shift,
+ *      and exact integer `Int-RMSNorm` via `isqrt_u32`).
  *   2. Strictly forward-only, within-layer exact diagonal RTRL (`O(H^2)` `int16` eligibility
- *      traces `e_wz`, `e_wh` per layer, zero cross-layer BPTT) + strictly 1-step local
- *      gradient into `TokEmb[V, H]` (`0` `O(V*H)` trace).
- *   3. Depth-banded `O(log V)` `SemFreq` binary-tree readout (coarse `d < 8` reads all `L`
- *      layers concatenated `L*H`; fine `d >= 8` reads top `fine_layers` concatenated `F*H`)
- *      — replacing the dense `H x V` softmax with ~12 integer dot products per token.
+ *      traces `e_wz`, `e_wh` per layer, zero temporal BPTT) + strictly 1-step local gradient
+ *      into `TokEmb[V, H]` + optional same-timestep instantaneous spatial gradient (`spatial_bp`).
+ *   3. Depth-banded `O(log V)` `SemFreq` binary-tree readout (`int8` or row-scaled packed `int4`;
+ *      coarse `d < coarse_cut` reads all `L` layers concatenated `L*H`; fine reads `F*H`)
+ *      — replacing dense `H x V` softmax with ~9-12 integer dot products per token.
  *   4. Optional `v33.3`-compatible 4-head POPCNT induction (`H0u/H0b/H1/H2`) + `O(1)` Bayesian
  *      Dirichlet subtree cache (`H3`) added directly onto each internal tree-node logit.
  *   5. Deterministic OpenMP chunk-parallel training: each wave of `batch_chunks` chunks runs
@@ -45,7 +46,7 @@
 
 #include "v28_scaling/v28_integer_math.h"
 
-#define V34_MAX_L        4
+#define V34_MAX_L        8
 #define V34_MAX_H        512
 #define V34_MAX_WIN      4096
 #define V34_MAX_DEPTH    24
@@ -91,6 +92,100 @@ static inline int32_t v34_shr_round(int32_t x, int sh) {
     if (sh <= 0) return x;
     int32_t h = 1 << (sh - 1);
     return (x + h + (x >> 31)) >> sh;
+}
+
+static inline int64_t v34_shr_trunc_i64(int64_t x, int sh) {
+    if (sh <= 0) return x;
+    return (x >= 0) ? (x >> sh) : -((-x) >> sh);
+}
+
+static inline int v34_row_bytes_i4(int n) {
+    return (n + 1) >> 1;
+}
+
+static inline uint32_t v34_q6_to_nibble(int32_t wq6, int32_t denom, int32_t half) {
+    int32_t q = (wq6 >= 0) ? ((wq6 + half) / denom) : -((-wq6 + half) / denom);
+    if (q < -7) q = -7;
+    else if (q > 7) q = 7;
+    return (uint32_t)q & 0x0Fu;
+}
+
+/* Pack 1 row of Q6 weights into block-32/16 signed int4 ([-7, +7]) + Q3 uint8 scale. */
+static inline void v34_pack_row_i4(const int16_t * __restrict__ w_q6, int n, uint8_t * __restrict__ dst_p4, uint8_t *dst_sc) {
+    int32_t amax = 0;
+    int64_t sum_abs = 0;
+    for (int j = 0; j < n; j++) {
+        int32_t a = (w_q6[j] < 0) ? -(int32_t)w_q6[j] : (int32_t)w_q6[j];
+        if (a > amax) amax = a;
+        sum_abs += (int64_t)a;
+    }
+    int32_t mean_abs = (n > 0) ? (int32_t)((sum_abs + (int64_t)(n >> 1)) / (int64_t)n) : 0;
+    int32_t eff = mean_abs * 3;
+    if (eff > amax) eff = amax;
+    int32_t sc = (eff + 28) / 56; /* eff_i8 * 8 / 7 = eff_q6 / 56, covers [0..127] -> [1..145] <= 255 */
+    if (sc < 1) sc = 1;
+    else if (sc > 255) sc = 255;
+    *dst_sc = (uint8_t)sc;
+
+    int32_t denom = sc << 3;
+    int32_t half = sc << 2;
+    int i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint8_t *pb = dst_p4 + (i >> 1);
+        for (int k = 0; k < 16; k++) {
+            uint32_t lo = v34_q6_to_nibble((int32_t)w_q6[i + k], denom, half);
+            uint32_t hi = v34_q6_to_nibble((int32_t)w_q6[i + 16 + k], denom, half);
+            pb[k] = (uint8_t)(lo | (hi << 4));
+        }
+    }
+    for (; i + 16 <= n; i += 16) {
+        uint8_t *pb = dst_p4 + (i >> 1);
+        for (int k = 0; k < 8; k++) {
+            uint32_t lo = v34_q6_to_nibble((int32_t)w_q6[i + k], denom, half);
+            uint32_t hi = v34_q6_to_nibble((int32_t)w_q6[i + 8 + k], denom, half);
+            pb[k] = (uint8_t)(lo | (hi << 4));
+        }
+    }
+    for (; i < n; i += 2) {
+        uint32_t lo = v34_q6_to_nibble((int32_t)w_q6[i], denom, half);
+        uint32_t hi = (i + 1 < n) ? v34_q6_to_nibble((int32_t)w_q6[i + 1], denom, half) : 0u;
+        dst_p4[i >> 1] = (uint8_t)(lo | (hi << 4));
+    }
+}
+
+/* Unpack raw signed int4 nibbles ([-7, +7]) in exact block-32/16/tail order. */
+static inline void v34_unpack_row_i4_raw(const uint8_t * __restrict__ p, int n, int8_t * __restrict__ dst_q) {
+    int i = 0;
+    for (; i + 32 <= n; i += 32) {
+        const uint8_t *pb = p + (i >> 1);
+        for (int k = 0; k < 16; k++) {
+            uint32_t u = (uint32_t)pb[k];
+            dst_q[i + k]      = (int8_t)((int32_t)((u & 0x0Fu) ^ 8u) - 8);
+            dst_q[i + 16 + k] = (int8_t)((int32_t)((u >> 4) ^ 8u) - 8);
+        }
+    }
+    for (; i + 16 <= n; i += 16) {
+        const uint8_t *pb = p + (i >> 1);
+        for (int k = 0; k < 8; k++) {
+            uint32_t u = (uint32_t)pb[k];
+            dst_q[i + k]     = (int8_t)((int32_t)((u & 0x0Fu) ^ 8u) - 8);
+            dst_q[i + 8 + k] = (int8_t)((int32_t)((u >> 4) ^ 8u) - 8);
+        }
+    }
+    for (; i < n; i += 2) {
+        uint32_t u = (uint32_t)p[i >> 1];
+        dst_q[i] = (int8_t)((int32_t)((u & 0x0Fu) ^ 8u) - 8);
+        if (i + 1 < n) dst_q[i + 1] = (int8_t)((int32_t)((u >> 4) ^ 8u) - 8);
+    }
+}
+
+/* Unpack packed int4 row + Q3 scale to int8 [-127, 127]. */
+static inline void v34_unpack_row_i4_scaled(const uint8_t * __restrict__ p, uint8_t sc_q3, int n, int8_t * __restrict__ dst_i8) {
+    v34_unpack_row_i4_raw(p, n, dst_i8);
+    int32_t sc = (int32_t)sc_q3;
+    for (int j = 0; j < n; j++) {
+        dst_i8[j] = v34_clamp_i8(v34_shr_round((int32_t)dst_i8[j] * sc, 3));
+    }
 }
 
 static inline uint32_t v34_isqrt_u32(uint32_t n) {
@@ -189,7 +284,115 @@ static inline int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * _
     return s;
 }
 
-/* Return active SIMD int8 dot-product path: 0=scalar, 1=avx2, 2=neon, 3=neon_dotprod */
+/* Bit-exact block-32/16 signed int4 x int8 dot product (0 shuffles on NEON/AVX2, 0 B unpack). */
+static inline int32_t v34_dot_i4_i8(const uint8_t * __restrict__ p, const int8_t * __restrict__ x, int n) {
+    int i = 0;
+    int32_t s = 0;
+#if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+    for (; i + 32 <= n; i += 32) {
+        __m256i p16 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(p + (i >> 1))));
+        __m256i wlo = _mm256_srai_epi16(_mm256_slli_epi16(p16, 12), 12);
+        __m256i whi = _mm256_srai_epi16(p16, 4);
+        __m256i xlo = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + i)));
+        __m256i xhi = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + i + 16)));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(wlo, xlo));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(whi, xhi));
+    }
+    acc0 = _mm256_add_epi32(acc0, acc1);
+    __m128i lo = _mm256_castsi256_si128(acc0);
+    __m128i hi = _mm256_extracti128_si256(acc0, 1);
+    __m128i v = _mm_add_epi32(lo, hi);
+    for (; i + 16 <= n; i += 16) {
+        __m128i p16 = _mm_cvtepi8_epi16(_mm_loadl_epi64((const __m128i *)(p + (i >> 1))));
+        __m128i wlo = _mm_srai_epi16(_mm_slli_epi16(p16, 12), 12);
+        __m128i whi = _mm_srai_epi16(p16, 4);
+        __m128i xlo = _mm_cvtepi8_epi16(_mm_loadl_epi64((const __m128i *)(x + i)));
+        __m128i xhi = _mm_cvtepi8_epi16(_mm_loadl_epi64((const __m128i *)(x + i + 8)));
+        v = _mm_add_epi32(v, _mm_madd_epi16(wlo, xlo));
+        v = _mm_add_epi32(v, _mm_madd_epi16(whi, xhi));
+    }
+    v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0x4E));
+    v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0xB1));
+    s = _mm_cvtsi128_si32(v);
+#elif defined(__ARM_NEON) && !defined(V34_FORCE_SCALAR)
+    int32x4_t acc0 = vdupq_n_s32(0);
+    int32x4_t acc1 = vdupq_n_s32(0);
+#ifdef __ARM_FEATURE_DOTPROD
+    for (; i + 32 <= n; i += 32) {
+        int8x16_t pk = vld1q_s8((const int8_t *)(p + (i >> 1)));
+        int8x16_t wlo = vshrq_n_s8(vshlq_n_s8(pk, 4), 4);
+        int8x16_t whi = vshrq_n_s8(pk, 4);
+        acc0 = vdotq_s32(acc0, wlo, vld1q_s8(x + i));
+        acc1 = vdotq_s32(acc1, whi, vld1q_s8(x + i + 16));
+    }
+    for (; i + 16 <= n; i += 16) {
+        int8x8_t pk = vld1_s8((const int8_t *)(p + (i >> 1)));
+        int8x8_t wlo = vshr_n_s8(vshl_n_s8(pk, 4), 4);
+        int8x8_t whi = vshr_n_s8(pk, 4);
+        acc0 = vdotq_s32(acc0, vcombine_s8(wlo, whi), vld1q_s8(x + i));
+    }
+#else
+    for (; i + 32 <= n; i += 32) {
+        int8x16_t pk = vld1q_s8((const int8_t *)(p + (i >> 1)));
+        int8x16_t wlo = vshrq_n_s8(vshlq_n_s8(pk, 4), 4);
+        int8x16_t whi = vshrq_n_s8(pk, 4);
+        int8x16_t x0 = vld1q_s8(x + i);
+        int8x16_t x1 = vld1q_s8(x + i + 16);
+        acc0 = vpadalq_s16(acc0, vmull_s8(vget_low_s8(wlo), vget_low_s8(x0)));
+        acc0 = vpadalq_s16(acc0, vmull_s8(vget_high_s8(wlo), vget_high_s8(x0)));
+        acc1 = vpadalq_s16(acc1, vmull_s8(vget_low_s8(whi), vget_low_s8(x1)));
+        acc1 = vpadalq_s16(acc1, vmull_s8(vget_high_s8(whi), vget_high_s8(x1)));
+    }
+    for (; i + 16 <= n; i += 16) {
+        int8x8_t pk = vld1_s8((const int8_t *)(p + (i >> 1)));
+        int8x8_t wlo = vshr_n_s8(vshl_n_s8(pk, 4), 4);
+        int8x8_t whi = vshr_n_s8(pk, 4);
+        acc0 = vpadalq_s16(acc0, vmull_s8(wlo, vld1_s8(x + i)));
+        acc1 = vpadalq_s16(acc1, vmull_s8(whi, vld1_s8(x + i + 8)));
+    }
+#endif
+    acc0 = vaddq_s32(acc0, acc1);
+#ifdef __aarch64__
+    s = vaddvq_s32(acc0);
+#else
+    int32x2_t vp = vpadd_s32(vget_low_s32(acc0), vget_high_s32(acc0));
+    s = vget_lane_s32(vpadd_s32(vp, vp), 0);
+#endif
+#else
+    for (; i + 32 <= n; i += 32) {
+        const uint8_t *pb = p + (i >> 1);
+        for (int k = 0; k < 16; k++) {
+            uint32_t u = (uint32_t)pb[k];
+            int32_t lo = (int32_t)((u & 0x0Fu) ^ 8u) - 8;
+            int32_t hi = (int32_t)((u >> 4) ^ 8u) - 8;
+            s += lo * (int32_t)x[i + k] + hi * (int32_t)x[i + 16 + k];
+        }
+    }
+    for (; i + 16 <= n; i += 16) {
+        const uint8_t *pb = p + (i >> 1);
+        for (int k = 0; k < 8; k++) {
+            uint32_t u = (uint32_t)pb[k];
+            int32_t lo = (int32_t)((u & 0x0Fu) ^ 8u) - 8;
+            int32_t hi = (int32_t)((u >> 4) ^ 8u) - 8;
+            s += lo * (int32_t)x[i + k] + hi * (int32_t)x[i + 8 + k];
+        }
+    }
+#endif
+    for (; i < n; i += 2) {
+        uint32_t u = (uint32_t)p[i >> 1];
+        int32_t lo = (int32_t)((u & 0x0Fu) ^ 8u) - 8;
+        s += lo * (int32_t)x[i];
+        if (i + 1 < n) {
+            int32_t hi = (int32_t)((u >> 4) ^ 8u) - 8;
+            s += hi * (int32_t)x[i + 1];
+        }
+    }
+    return s;
+}
+
+/* Return active SIMD int8/int4 dot-product path: 0=scalar, 1=avx2, 2=neon, 3=neon_dotprod */
 int32_t v34_simd_mode_c(void) {
 #if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
     return 1;
@@ -206,6 +409,28 @@ int32_t v34_simd_mode_c(void) {
 
 int32_t v34_dot_i8_c(const int8_t *a, const int8_t *b, int32_t n) {
     return v34_dot_i8(a, b, n);
+}
+
+int32_t v34_dot_i4_i8_c(const uint8_t *p, const int8_t *x, int32_t n) {
+    return v34_dot_i4_i8(p, x, n);
+}
+
+void v34_pack_rows_i4_c(
+    const int16_t *w_q6, int32_t n_rows, int32_t cols, uint8_t *dst_p4, uint8_t *dst_sc
+) {
+    int rb = v34_row_bytes_i4(cols);
+    for (int32_t r = 0; r < n_rows; r++) {
+        v34_pack_row_i4(w_q6 + (size_t)r * cols, cols, dst_p4 + (size_t)r * rb, dst_sc + r);
+    }
+}
+
+void v34_unpack_rows_i4_c(
+    const uint8_t *p4, const uint8_t *sc, int32_t n_rows, int32_t cols, int8_t *dst_i8
+) {
+    int rb = v34_row_bytes_i4(cols);
+    for (int32_t r = 0; r < n_rows; r++) {
+        v34_unpack_row_i4_scaled(p4 + (size_t)r * rb, sc[r], cols, dst_i8 + (size_t)r * cols);
+    }
 }
 
 /* -------------------------------------------------------------------------
@@ -440,7 +665,7 @@ typedef struct {
     int32_t in_rsh, rsh_c, rsh_f;
     int32_t head_mask, attn_win, h2_win, h3_win, h3_scale, h3_smooth_q8;
 
-    /* Eval int8 / int32 weights */
+    /* Eval int8 / int32 weights (NULL when corresponding *_bits == 4) */
     const int8_t  *E_8;       /* [V, H] */
     const int8_t  *Wz_8;      /* [L, H, H] */
     const int8_t  *Wh_8;      /* [L, H, H] */
@@ -465,39 +690,94 @@ typedef struct {
     const uint64_t *tok_c64;      /* [V] */
     const uint16_t *sig_q8;       /* [513] Q5 -> 0..256 */
     const int8_t   *tanh_q7;      /* [513] Q5 -> -127..127 */
+
+    /* v34+ extensions (appended for clean layout): int4 packing + channel shift + spatial_bp */
+    int32_t w_bits;     /* 8 or 4 (E, Wz, Wh) */
+    int32_t head_bits;  /* 8 or 4 (Wc, Wf) */
+    int32_t use_shift;  /* 0 or 1 (zero-byte 75/25 1-token channel shift) */
+    int32_t spatial_bp; /* 0 or 1 (same-timestep instantaneous cross-layer grad, 0 BPTT) */
+    const uint8_t *E_4;  /* [V, rb(H)] */
+    const uint8_t *Es;   /* [V] Q3 scale */
+    const uint8_t *Wz_4; /* [L, H, rb(H)] */
+    const uint8_t *Wzs;  /* [L, H] Q3 scale */
+    const uint8_t *Wh_4; /* [L, H, rb(H)] */
+    const uint8_t *Whs;  /* [L, H] Q3 scale */
+    const uint8_t *Wc_4; /* [n_coarse, rb(D_c)] */
+    const uint8_t *Wcs;  /* [n_coarse] Q3 scale */
+    const uint8_t *Wf_4; /* [n_fine, rb(D_f)] */
+    const uint8_t *Wfs;  /* [n_fine] Q3 scale */
 } V34EvalView;
 
-/* Run 1 token through L-layer minGRU-q8s8 + Int-RMSNorm. Updates h_st[L*H], writes y_cat[L*H]. */
+/* Run 1 token through L-layer minGRU + Int-RMSNorm. Updates h_st[L*H] & x_prev[L*H], writes y_cat[L*H]. */
 static inline void v34_mingru_step_eval(
-    const V34EvalView *m, uint16_t tok, int8_t *h_st, int8_t *y_cat
+    const V34EvalView *m, uint16_t tok, int8_t *h_st, int8_t *x_prev, int8_t *y_cat
 ) {
     const int L = m->L, H = m->H, in_rsh = m->in_rsh;
-    const int8_t *x = m->E_8 + (size_t)tok * H;
+    const int w4 = (m->w_bits == 4);
+    const int rb_H = w4 ? v34_row_bytes_i4(H) : H;
+    const int s_cut = m->use_shift ? (H - (H >> 2)) : H;
+    int8_t e_tmp[V34_MAX_H];
+    int8_t x_mix[V34_MAX_H];
+    const int8_t *x_cur;
+    if (w4) {
+        v34_unpack_row_i4_scaled(m->E_4 + (size_t)tok * rb_H, m->Es[tok], H, e_tmp);
+        x_cur = e_tmp;
+    } else {
+        x_cur = m->E_8 + (size_t)tok * H;
+    }
     for (int l = 0; l < L; l++) {
-        const int8_t  *wz = m->Wz_8 + (size_t)l * H * H;
-        const int8_t  *wh = m->Wh_8 + (size_t)l * H * H;
+        const int8_t *x;
+        if (m->use_shift) {
+            int8_t *xp = x_prev + (size_t)l * H;
+            memcpy(x_mix, x_cur, (size_t)s_cut);
+            memcpy(x_mix + s_cut, xp + s_cut, (size_t)(H - s_cut));
+            memcpy(xp + s_cut, x_cur + s_cut, (size_t)(H - s_cut));
+            x = x_mix;
+        } else {
+            x = x_cur;
+        }
         const int32_t *bz = m->bz_8 + (size_t)l * H;
         const int32_t *bh = m->bh_8 + (size_t)l * H;
         const int8_t  *gm = m->gam_8 + (size_t)l * H;
         int8_t *hl = h_st + (size_t)l * H;
         int8_t *yl = y_cat + (size_t)l * H;
         uint64_t ss = 0ULL;
-        for (int i = 0; i < H; i++) {
-            int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x, H), in_rsh);
-            int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x, H), in_rsh);
-            int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-            int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-            int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
-            int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-            hl[i] = hn;
-            ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+        if (w4) {
+            const uint8_t *wz4 = m->Wz_4 + (size_t)l * H * rb_H;
+            const uint8_t *wzs = m->Wzs  + (size_t)l * H;
+            const uint8_t *wh4 = m->Wh_4 + (size_t)l * H * rb_H;
+            const uint8_t *whs = m->Whs  + (size_t)l * H;
+            const int sh4 = in_rsh + 3;
+            for (int i = 0; i < H; i++) {
+                int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_H, x, H) * (int32_t)wzs[i], sh4);
+                int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_H, x, H) * (int32_t)whs[i], sh4);
+                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
+                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+                hl[i] = hn;
+                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+            }
+        } else {
+            const int8_t *wz = m->Wz_8 + (size_t)l * H * H;
+            const int8_t *wh = m->Wh_8 + (size_t)l * H * H;
+            for (int i = 0; i < H; i++) {
+                int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x, H), in_rsh);
+                int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x, H), in_rsh);
+                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
+                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+                hl[i] = hn;
+                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+            }
         }
         uint32_t rms = v34_isqrt_u32((uint32_t)(ss / (uint32_t)H) + 4u);
         if (rms < 2u) rms = 2u;
         for (int i = 0; i < H; i++) {
             yl[i] = v34_clamp_i8(((int32_t)hl[i] * (int32_t)gm[i]) / (int32_t)rms);
         }
-        x = yl;
+        x_cur = yl;
     }
 }
 
@@ -509,12 +789,22 @@ static inline int32_t v34_score_node_eval(
     int32_t bi = m->node_bidx[node];
     int32_t v;
     if (m->node_is_fine[node]) {
-        const int8_t *wf = m->Wf_8 + (size_t)bi * m->D_f;
         const int8_t *yf = y_cat + (size_t)m->fine_l0 * m->H;
-        v = m->bf_8[bi] + v34_shr_round(v34_dot_i8(wf, yf, m->D_f), m->rsh_f);
+        if (m->head_bits == 4) {
+            int rb_f = v34_row_bytes_i4(m->D_f);
+            v = m->bf_8[bi] + v34_shr_round(v34_dot_i4_i8(m->Wf_4 + (size_t)bi * rb_f, yf, m->D_f) * (int32_t)m->Wfs[bi], m->rsh_f + 3);
+        } else {
+            const int8_t *wf = m->Wf_8 + (size_t)bi * m->D_f;
+            v = m->bf_8[bi] + v34_shr_round(v34_dot_i8(wf, yf, m->D_f), m->rsh_f);
+        }
     } else {
-        const int8_t *wc = m->Wc_8 + (size_t)bi * m->D_c;
-        v = m->bc_8[bi] + v34_shr_round(v34_dot_i8(wc, y_cat, m->D_c), m->rsh_c);
+        if (m->head_bits == 4) {
+            int rb_c = v34_row_bytes_i4(m->D_c);
+            v = m->bc_8[bi] + v34_shr_round(v34_dot_i4_i8(m->Wc_4 + (size_t)bi * rb_c, y_cat, m->D_c) * (int32_t)m->Wcs[bi], m->rsh_c + 3);
+        } else {
+            const int8_t *wc = m->Wc_8 + (size_t)bi * m->D_c;
+            v = m->bc_8[bi] + v34_shr_round(v34_dot_i8(wc, y_cat, m->D_c), m->rsh_c);
+        }
     }
     if (m->head_mask != 0) {
         int32_t hv[V34_N_HEADS];
@@ -628,11 +918,21 @@ static void v34_run_chunk(
 ) {
     const int L = m->L, H = m->H, MD = m->MD;
     const int use_h3 = (m->head_mask & 8) != 0 && m->h3_win > 0;
+    const int w4 = (m->w_bits == 4);
+    const int h4 = (m->head_bits == 4);
+    const int rb_H  = w4 ? v34_row_bytes_i4(H) : H;
+    const int rb_Dc = h4 ? v34_row_bytes_i4(m->D_c) : m->D_c;
+    const int rb_Df = h4 ? v34_row_bytes_i4(m->D_f) : m->D_f;
+    const int s_cut = m->use_shift ? (H - (H >> 2)) : H;
+    const int sh4_in = m->in_rsh + 3;
+    const int sh_dx  = (m->in_rsh > 7) ? (m->in_rsh - 2) : 5;
     size_t LH = (size_t)L * H;
     size_t LHH = LH * H;
 
     int8_t h_st[V34_MAX_L * V34_MAX_H];
     int8_t h_prev[V34_MAX_L * V34_MAX_H];
+    int8_t x_prev[V34_MAX_L * V34_MAX_H];
+    int8_t x_in_buf[V34_MAX_L * V34_MAX_H];
     int8_t y_cat[V34_MAX_L * V34_MAX_H];
     int32_t z_buf[V34_MAX_L * V34_MAX_H];
     int8_t v_buf[V34_MAX_L * V34_MAX_H];
@@ -640,9 +940,15 @@ static void v34_run_chunk(
     int32_t d_y[V34_MAX_L * V34_MAX_H];
     int32_t d_h[V34_MAX_H];
     int32_t d_hat[V34_MAX_H];
-    int32_t d_x0[V34_MAX_H];
+    int32_t d_x32[V34_MAX_H];
+    int64_t d_x64[V34_MAX_H];
+    int8_t e_tmp[V34_MAX_H];
+    int8_t q_head[V34_MAX_L * V34_MAX_H];
+    int8_t qz_row[V34_MAX_H];
+    int8_t qh_row[V34_MAX_H];
 
     memset(h_st, 0, LH);
+    if (m->use_shift) memset(x_prev, 0, LH);
     if (update_backbone && use_rtrl) {
         memset(wk->e_wz, 0, LHH * sizeof(int16_t));
         memset(wk->e_wh, 0, LHH * sizeof(int16_t));
@@ -657,10 +963,14 @@ static void v34_run_chunk(
     for (int32_t p = start; p > warm0; p--) {
         if (rst && rst[p]) { warm0 = p; break; }
     }
+    uint16_t prev_tok = 0;
+    int has_prev = 0;
     /* Warmup causal context (H0-H3 ring + minGRU state) before `start` */
     for (int32_t p = warm0; p < start; p++) {
         uint16_t tok = ids[p];
-        v34_mingru_step_eval(m, tok, h_st, y_cat);
+        v34_mingru_step_eval(m, tok, h_st, x_prev, y_cat);
+        prev_tok = tok;
+        has_prev = 1;
         if (m->head_mask != 0) {
             v34_attn_push(&wk->actx, tok, m->tok_c64[tok], use_h3, m->h3_win, MD, m->path_len, m->path_nodes, m->path_bits);
         }
@@ -670,6 +980,8 @@ static void v34_run_chunk(
     for (int32_t p = start; p < lim; p++) {
         if (rst && p > warm0 && rst[p]) {
             memset(h_st, 0, LH);
+            if (m->use_shift) memset(x_prev, 0, LH);
+            has_prev = 0;
             if (update_backbone && use_rtrl) {
                 memset(wk->e_wz, 0, LHH * sizeof(int16_t));
                 memset(wk->e_wh, 0, LHH * sizeof(int16_t));
@@ -680,12 +992,31 @@ static void v34_run_chunk(
         }
         uint16_t x_tok = ids[p];
         uint16_t y_tok = ids[p + 1];
+        uint16_t cur_prev_tok = prev_tok;
+        int cur_has_prev = has_prev;
+        prev_tok = x_tok;
+        has_prev = 1;
 
-        /* 1. Forward minGRU-q8s8 + Int-RMSNorm (saving z, v, h_prev, rms for local RTRL) */
-        const int8_t *x_in = m->E_8 + (size_t)x_tok * H;
+        /* 1. Forward minGRU + Int-RMSNorm (saving z, v, h_prev, rms for local RTRL) */
+        const int8_t *x_cur;
+        if (w4) {
+            v34_unpack_row_i4_scaled(m->E_4 + (size_t)x_tok * rb_H, m->Es[x_tok], H, e_tmp);
+            x_cur = e_tmp;
+        } else {
+            x_cur = m->E_8 + (size_t)x_tok * H;
+        }
         for (int l = 0; l < L; l++) {
-            const int8_t  *wz = m->Wz_8 + (size_t)l * H * H;
-            const int8_t  *wh = m->Wh_8 + (size_t)l * H * H;
+            const int8_t *x_in;
+            if (m->use_shift) {
+                int8_t *xd = x_in_buf + (size_t)l * H;
+                int8_t *xp = x_prev + (size_t)l * H;
+                memcpy(xd, x_cur, (size_t)s_cut);
+                memcpy(xd + s_cut, xp + s_cut, (size_t)(H - s_cut));
+                memcpy(xp + s_cut, x_cur + s_cut, (size_t)(H - s_cut));
+                x_in = xd;
+            } else {
+                x_in = x_cur;
+            }
             const int32_t *bz = m->bz_8 + (size_t)l * H;
             const int32_t *bh = m->bh_8 + (size_t)l * H;
             const int8_t  *gm = m->gam_8 + (size_t)l * H;
@@ -695,18 +1026,40 @@ static void v34_run_chunk(
             int32_t *zl = z_buf + (size_t)l * H;
             int8_t  *vl = v_buf + (size_t)l * H;
             uint64_t ss = 0ULL;
-            for (int i = 0; i < H; i++) {
-                hp[i] = hl[i];
-                int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x_in, H), m->in_rsh);
-                int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x_in, H), m->in_rsh);
-                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                zl[i] = zi;
-                vl[i] = vi;
-                int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
-                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                hl[i] = hn;
-                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+            if (w4) {
+                const uint8_t *wz4 = m->Wz_4 + (size_t)l * H * rb_H;
+                const uint8_t *wzs = m->Wzs  + (size_t)l * H;
+                const uint8_t *wh4 = m->Wh_4 + (size_t)l * H * rb_H;
+                const uint8_t *whs = m->Whs  + (size_t)l * H;
+                for (int i = 0; i < H; i++) {
+                    hp[i] = hl[i];
+                    int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_H, x_in, H) * (int32_t)wzs[i], sh4_in);
+                    int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_H, x_in, H) * (int32_t)whs[i], sh4_in);
+                    int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                    int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                    zl[i] = zi;
+                    vl[i] = vi;
+                    int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
+                    int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+                    hl[i] = hn;
+                    ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+                }
+            } else {
+                const int8_t *wz = m->Wz_8 + (size_t)l * H * H;
+                const int8_t *wh = m->Wh_8 + (size_t)l * H * H;
+                for (int i = 0; i < H; i++) {
+                    hp[i] = hl[i];
+                    int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x_in, H), m->in_rsh);
+                    int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x_in, H), m->in_rsh);
+                    int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                    int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+                    zl[i] = zi;
+                    vl[i] = vi;
+                    int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
+                    int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+                    hl[i] = hn;
+                    ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+                }
             }
             uint32_t rms = v34_isqrt_u32((uint32_t)(ss / (uint32_t)H) + 4u);
             if (rms < 2u) rms = 2u;
@@ -714,7 +1067,7 @@ static void v34_run_chunk(
             for (int i = 0; i < H; i++) {
                 yl[i] = v34_clamp_i8(((int32_t)hl[i] * (int32_t)gm[i]) / (int32_t)rms);
             }
-            x_in = yl;
+            x_cur = yl;
         }
 
         /* 2. Push x_tok into H0-H3 induction context & extract candidates for predicting y_tok */
@@ -725,7 +1078,7 @@ static void v34_run_chunk(
             v34_attn_extract(&wk->actx, m->attn_win, m->h2_win, m->head_mask, &ac);
         }
 
-        /* 3. Walk SemFreq target path (~12 nodes), compute Boltzmann err_q8, accumulate tree grads + d_y */
+        /* 3. Walk SemFreq target path (~9-12 nodes), compute Boltzmann err_q8, accumulate tree grads + d_y */
         memset(d_y, 0, LH * sizeof(int32_t));
         uint8_t act[4];
         for (int h = 0; h < 4; h++) act[h] = (uint8_t)((1u << ac.cnt[h]) - 1u);
@@ -739,9 +1092,18 @@ static void v34_run_chunk(
             int is_f = (int)m->node_is_fine[nd];
             int32_t logit;
             if (is_f) {
-                logit = m->bf_8[bi] + v34_shr_round(v34_dot_i8(m->Wf_8 + (size_t)bi * m->D_f, y_cat + (size_t)m->fine_l0 * H, m->D_f), m->rsh_f);
+                const int8_t *yf = y_cat + (size_t)m->fine_l0 * H;
+                if (h4) {
+                    logit = m->bf_8[bi] + v34_shr_round(v34_dot_i4_i8(m->Wf_4 + (size_t)bi * rb_Df, yf, m->D_f) * (int32_t)m->Wfs[bi], m->rsh_f + 3);
+                } else {
+                    logit = m->bf_8[bi] + v34_shr_round(v34_dot_i8(m->Wf_8 + (size_t)bi * m->D_f, yf, m->D_f), m->rsh_f);
+                }
             } else {
-                logit = m->bc_8[bi] + v34_shr_round(v34_dot_i8(m->Wc_8 + (size_t)bi * m->D_c, y_cat, m->D_c), m->rsh_c);
+                if (h4) {
+                    logit = m->bc_8[bi] + v34_shr_round(v34_dot_i4_i8(m->Wc_4 + (size_t)bi * rb_Dc, y_cat, m->D_c) * (int32_t)m->Wcs[bi], m->rsh_c + 3);
+                } else {
+                    logit = m->bc_8[bi] + v34_shr_round(v34_dot_i8(m->Wc_8 + (size_t)bi * m->D_c, y_cat, m->D_c), m->rsh_c);
+                }
             }
             int32_t hv[V34_N_HEADS];
             hv[0] = hv[1] = hv[2] = hv[3] = hv[4] = 0;
@@ -763,7 +1125,6 @@ static void v34_run_chunk(
                 }
             }
             if (is_f) {
-                const int8_t * __restrict__ wf = m->Wf_8 + (size_t)bi * m->D_f;
                 const int8_t * __restrict__ yf = y_cat + (size_t)m->fine_l0 * H;
                 int32_t * __restrict__ aw = wk->A_Wf + (size_t)bi * m->D_f;
                 wk->d_Wf[bi] = 1;
@@ -773,22 +1134,42 @@ static void v34_run_chunk(
                     int dy_f_sh = 6 - (m->rsh_c - m->rsh_f);
                     if (dy_f_sh < 4) dy_f_sh = 4;
                     if (dy_f_sh > 8) dy_f_sh = 8;
-                    for (int k = 0; k < m->D_f; k++) {
-                        aw[k]  += v28_shr_trunc(err * (int32_t)yf[k], 4);
-                        dyf[k] += v28_shr_trunc(err * (int32_t)wf[k], dy_f_sh);
+                    if (h4) {
+                        v34_unpack_row_i4_raw(m->Wf_4 + (size_t)bi * rb_Df, m->D_f, q_head);
+                        int32_t es = err * (int32_t)m->Wfs[bi];
+                        int sh_d = dy_f_sh + 3;
+                        for (int k = 0; k < m->D_f; k++) {
+                            aw[k]  += v28_shr_trunc(err * (int32_t)yf[k], 4);
+                            dyf[k] += v28_shr_trunc(es * (int32_t)q_head[k], sh_d);
+                        }
+                    } else {
+                        const int8_t * __restrict__ wf = m->Wf_8 + (size_t)bi * m->D_f;
+                        for (int k = 0; k < m->D_f; k++) {
+                            aw[k]  += v28_shr_trunc(err * (int32_t)yf[k], 4);
+                            dyf[k] += v28_shr_trunc(err * (int32_t)wf[k], dy_f_sh);
+                        }
                     }
                 } else {
                     for (int k = 0; k < m->D_f; k++) aw[k] += v28_shr_trunc(err * (int32_t)yf[k], 4);
                 }
             } else {
-                const int8_t * __restrict__ wc = m->Wc_8 + (size_t)bi * m->D_c;
                 int32_t * __restrict__ aw = wk->A_Wc + (size_t)bi * m->D_c;
                 wk->d_Wc[bi] = 1;
                 wk->A_bc[bi] += err;
                 if (update_backbone) {
-                    for (int k = 0; k < m->D_c; k++) {
-                        aw[k]  += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
-                        d_y[k] += v28_shr_trunc(err * (int32_t)wc[k], 6);
+                    if (h4) {
+                        v34_unpack_row_i4_raw(m->Wc_4 + (size_t)bi * rb_Dc, m->D_c, q_head);
+                        int32_t es = err * (int32_t)m->Wcs[bi];
+                        for (int k = 0; k < m->D_c; k++) {
+                            aw[k]  += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
+                            d_y[k] += v28_shr_trunc(es * (int32_t)q_head[k], 9);
+                        }
+                    } else {
+                        const int8_t * __restrict__ wc = m->Wc_8 + (size_t)bi * m->D_c;
+                        for (int k = 0; k < m->D_c; k++) {
+                            aw[k]  += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
+                            d_y[k] += v28_shr_trunc(err * (int32_t)wc[k], 6);
+                        }
                     }
                 } else {
                     for (int k = 0; k < m->D_c; k++) aw[k] += v28_shr_trunc(err * (int32_t)y_cat[k], 4);
@@ -798,9 +1179,11 @@ static void v34_run_chunk(
 
         if (!update_backbone) continue;
 
-        /* 4. Per-layer strictly within-layer forward-only diagonal RTRL (0 cross-layer BPTT!) */
-        for (int l = 0; l < L; l++) {
-            const int8_t * __restrict__ xl = (l == 0) ? (m->E_8 + (size_t)x_tok * H) : (y_cat + (size_t)(l - 1) * H);
+        /* 4. Per-layer forward-only diagonal RTRL (+ optional same-timestep spatial_bp, 0 BPTT!) */
+        for (int l = L - 1; l >= 0; l--) {
+            const int8_t * __restrict__ xl = m->use_shift
+                ? (x_in_buf + (size_t)l * H)
+                : ((l == 0) ? (w4 ? e_tmp : (m->E_8 + (size_t)x_tok * H)) : (y_cat + (size_t)(l - 1) * H));
             const int8_t  *hl = h_st + (size_t)l * H;
             const int8_t  *hp = h_prev + (size_t)l * H;
             const int32_t *zl = z_buf + (size_t)l * H;
@@ -824,7 +1207,12 @@ static void v34_run_chunk(
                 d_h[i] = v28_clamp_i32((int32_t)(num / (int64_t)rms), -2048, 2048);
             }
 
-            if (l == 0) memset(d_x0, 0, (size_t)H * sizeof(int32_t));
+            const int need_dx = (l == 0) || (m->spatial_bp != 0);
+            const int lim_j = (l == 0) ? H : s_cut;
+            if (need_dx) {
+                if (w4) memset(d_x64, 0, (size_t)lim_j * sizeof(int64_t));
+                else    memset(d_x32, 0, (size_t)lim_j * sizeof(int32_t));
+            }
             int16_t *ewz_l = wk->e_wz + (size_t)l * H * H;
             int16_t *ewh_l = wk->e_wh + (size_t)l * H * H;
             int32_t *ebz_l = wk->e_bz + (size_t)l * H;
@@ -833,8 +1221,12 @@ static void v34_run_chunk(
             int32_t *awh_l = wk->A_Wh + (size_t)l * H * H;
             int32_t *abz_l = wk->A_bz + (size_t)l * H;
             int32_t *abh_l = wk->A_bh + (size_t)l * H;
-            const int8_t *wz_l = m->Wz_8 + (size_t)l * H * H;
-            const int8_t *wh_l = m->Wh_8 + (size_t)l * H * H;
+            const int8_t  *wz_l  = w4 ? NULL : (m->Wz_8 + (size_t)l * H * H);
+            const int8_t  *wh_l  = w4 ? NULL : (m->Wh_8 + (size_t)l * H * H);
+            const uint8_t *wz4_l = w4 ? (m->Wz_4 + (size_t)l * H * rb_H) : NULL;
+            const uint8_t *wzs_l = w4 ? (m->Wzs  + (size_t)l * H)        : NULL;
+            const uint8_t *wh4_l = w4 ? (m->Wh_4 + (size_t)l * H * rb_H) : NULL;
+            const uint8_t *whs_l = w4 ? (m->Whs  + (size_t)l * H)        : NULL;
 
             for (int i = 0; i < H; i++) {
                 int32_t zi = zl[i];
@@ -898,15 +1290,25 @@ static void v34_run_chunk(
                     }
                 }
 
-                /* Strictly 1-step (0-BPTT) gradient into TokEmb[x_tok] */
-                if (l == 0 && dhi != 0) {
+                /* Strictly same-timestep (0-BPTT) gradient into TokEmb or d_y[l - 1][0..s_cut) */
+                if (need_dx && dhi != 0) {
                     int32_t gki = v28_shr_trunc(dhi * dz, 9);
                     int32_t gui = v28_shr_trunc(dhi * dv, 9);
                     if (gki | gui) {
-                        const int8_t * __restrict__ wzi = wz_l + (size_t)i * H;
-                        const int8_t * __restrict__ whi = wh_l + (size_t)i * H;
-                        for (int j = 0; j < H; j++) {
-                            d_x0[j] += gki * (int32_t)wzi[j] + gui * (int32_t)whi[j];
+                        if (w4) {
+                            v34_unpack_row_i4_raw(wz4_l + (size_t)i * rb_H, H, qz_row);
+                            v34_unpack_row_i4_raw(wh4_l + (size_t)i * rb_H, H, qh_row);
+                            int64_t gks = (int64_t)gki * (int64_t)wzs_l[i];
+                            int64_t gus = (int64_t)gui * (int64_t)whs_l[i];
+                            for (int j = 0; j < lim_j; j++) {
+                                d_x64[j] += gks * (int64_t)qz_row[j] + gus * (int64_t)qh_row[j];
+                            }
+                        } else {
+                            const int8_t * __restrict__ wzi = wz_l + (size_t)i * H;
+                            const int8_t * __restrict__ whi = wh_l + (size_t)i * H;
+                            for (int j = 0; j < lim_j; j++) {
+                                d_x32[j] += gki * (int32_t)wzi[j] + gui * (int32_t)whi[j];
+                            }
                         }
                     }
                 }
@@ -914,7 +1316,29 @@ static void v34_run_chunk(
             if (l == 0) {
                 wk->d_E[x_tok] = 1;
                 int32_t * __restrict__ ae = wk->A_E + (size_t)x_tok * H;
-                for (int j = 0; j < H; j++) ae[j] += v28_shr_trunc(d_x0[j], 7);
+                if (w4) {
+                    for (int j = 0; j < s_cut; j++) ae[j] += (int32_t)v34_shr_trunc_i64(d_x64[j], 10);
+                    if (m->use_shift && cur_has_prev) {
+                        wk->d_E[cur_prev_tok] = 1;
+                        int32_t * __restrict__ aep = wk->A_E + (size_t)cur_prev_tok * H;
+                        for (int j = s_cut; j < H; j++) aep[j] += (int32_t)v34_shr_trunc_i64(d_x64[j], 10);
+                    }
+                } else {
+                    for (int j = 0; j < s_cut; j++) ae[j] += v28_shr_trunc(d_x32[j], 7);
+                    if (m->use_shift && cur_has_prev) {
+                        wk->d_E[cur_prev_tok] = 1;
+                        int32_t * __restrict__ aep = wk->A_E + (size_t)cur_prev_tok * H;
+                        for (int j = s_cut; j < H; j++) aep[j] += v28_shr_trunc(d_x32[j], 7);
+                    }
+                }
+            } else if (m->spatial_bp) {
+                int32_t * __restrict__ dy_prev = d_y + (size_t)(l - 1) * H;
+                if (w4) {
+                    int sh4_dx = sh_dx + 3;
+                    for (int j = 0; j < s_cut; j++) dy_prev[j] += (int32_t)v34_shr_trunc_i64(d_x64[j], sh4_dx);
+                } else {
+                    for (int j = 0; j < s_cut; j++) dy_prev[j] += v28_shr_trunc(d_x32[j], sh_dx);
+                }
             }
         }
     }
@@ -929,6 +1353,17 @@ static inline void v34_l1adam_sync_i16(
         v28_l1adam_step_i16(w_q6 + i, acc[i], m + i, v + i, step, eps, wd_sh, cap);
         w_8[i] = (int8_t)v28_q6_to_i8(w_q6[i]);
     }
+}
+
+static inline void v34_l1adam_sync_i16_i4_row(
+    int cols, int16_t *w_q6, uint8_t *w_4, uint8_t *w_sc, const int32_t *acc,
+    int32_t *m, int32_t *v, int32_t step, int32_t eps, int32_t wd_sh, int32_t cap
+) {
+    if (step <= 0) return;
+    for (int i = 0; i < cols; i++) {
+        v28_l1adam_step_i16(w_q6 + i, acc[i], m + i, v + i, step, eps, wd_sh, cap);
+    }
+    v34_pack_row_i4(w_q6, cols, w_4, w_sc);
 }
 
 static inline void v34_l1adam_sync_i32(
@@ -949,7 +1384,7 @@ void v34_train_epoch_c(
     int32_t step_cell, int32_t step_emb, int32_t step_tree, int32_t step_head, int32_t wd_sh,
     const V34EvalView *view_const,
     const uint16_t *sig_lut,
-    /* Master weights (Q6) + mutable eval mirrors */
+    /* Master weights (Q6) + mutable int8 eval mirrors (NULL when *_bits == 4) */
     int16_t *E_q6,  int8_t  *E_8,   int32_t *mE,  int32_t *vE,
     int16_t *Wz_q6, int8_t  *Wz_8,  int32_t *mWz, int32_t *vWz,
     int16_t *Wh_q6, int8_t  *Wh_8,  int32_t *mWh, int32_t *vWh,
@@ -960,11 +1395,19 @@ void v34_train_epoch_c(
     int32_t *bc_q6, int32_t *bc_8,  int32_t *mbc, int32_t *vbc,
     int16_t *Wf_q6, int8_t  *Wf_8,  int32_t *mWf, int32_t *vWf,
     int32_t *bf_q6, int32_t *bf_8,  int32_t *mbf, int32_t *vbf,
-    int32_t *wh_q6, int32_t *wh_8,  int32_t *mwh, int32_t *vwh
+    int32_t *wh_q6, int32_t *wh_8,  int32_t *mwh, int32_t *vwh,
+    /* Mutable packed int4 eval mirrors + Q3 scales (NULL when *_bits == 8) */
+    uint8_t *E_4,   uint8_t *Es,
+    uint8_t *Wz_4,  uint8_t *Wzs,
+    uint8_t *Wh_4,  uint8_t *Whs,
+    uint8_t *Wc_4,  uint8_t *Wcs,
+    uint8_t *Wf_4,  uint8_t *Wfs
 ) {
     V34EvalView m = *view_const;
     m.E_8 = E_8; m.Wz_8 = Wz_8; m.Wh_8 = Wh_8; m.bz_8 = bz_8; m.bh_8 = bh_8; m.gam_8 = gm_8;
     m.Wc_8 = Wc_8; m.bc_8 = bc_8; m.Wf_8 = Wf_8; m.bf_8 = bf_8; m.wh_8 = wh_8;
+    m.E_4 = E_4; m.Es = Es; m.Wz_4 = Wz_4; m.Wzs = Wzs; m.Wh_4 = Wh_4; m.Whs = Whs;
+    m.Wc_4 = Wc_4; m.Wcs = Wcs; m.Wf_4 = Wf_4; m.Wfs = Wfs;
 
     int T = (n_threads > 0) ? n_threads : 1;
 #ifndef _OPENMP
@@ -981,6 +1424,11 @@ void v34_train_epoch_c(
     size_t LH = (size_t)m.L * m.H;
     size_t LHH = LH * m.H;
     int H = m.H;
+    const int w4 = (m.w_bits == 4);
+    const int h4 = (m.head_bits == 4);
+    const int rb_H  = w4 ? v34_row_bytes_i4(H) : H;
+    const int rb_Dc = h4 ? v34_row_bytes_i4(m.D_c) : m.D_c;
+    const int rb_Df = h4 ? v34_row_bytes_i4(m.D_f) : m.D_f;
     const int update_backbone = (step_cell > 0 || step_emb > 0) ? 1 : 0;
 
     for (int32_t c0 = 0; c0 < n_chunks; c0 += batch_chunks) {
@@ -1034,11 +1482,19 @@ void v34_train_epoch_c(
         }
 
         /* Pure-integer L1-Adam updates (dense backbone + sparse dirty rows for TokEmb & SemFreq) */
-        v34_l1adam_sync_i16(LHH, Wz_q6, Wz_8, red.A_Wz, mWz, vWz, step_cell, 64, wd_sh, V34_W_CAP_Q6);
-        v34_l1adam_sync_i16(LHH, Wh_q6, Wh_8, red.A_Wh, mWh, vWh, step_cell, 64, wd_sh, V34_W_CAP_Q6);
-        v34_l1adam_sync_i32(LH,  bz_q6, bz_8, red.A_bz, mbz, vbz, step_cell, 64, V34_B_CAP_Q6);
-        v34_l1adam_sync_i32(LH,  bh_q6, bh_8, red.A_bh, mbh, vbh, step_cell, 64, V34_B_CAP_Q6);
         if (step_cell > 0) {
+            if (w4) {
+                for (size_t r = 0; r < LH; r++) {
+                    size_t off = r * (size_t)H;
+                    v34_l1adam_sync_i16_i4_row(H, Wz_q6 + off, Wz_4 + r * rb_H, Wzs + r, red.A_Wz + off, mWz + off, vWz + off, step_cell, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_i4_row(H, Wh_q6 + off, Wh_4 + r * rb_H, Whs + r, red.A_Wh + off, mWh + off, vWh + off, step_cell, 64, wd_sh, V34_W_CAP_Q6);
+                }
+            } else {
+                v34_l1adam_sync_i16(LHH, Wz_q6, Wz_8, red.A_Wz, mWz, vWz, step_cell, 64, wd_sh, V34_W_CAP_Q6);
+                v34_l1adam_sync_i16(LHH, Wh_q6, Wh_8, red.A_Wh, mWh, vWh, step_cell, 64, wd_sh, V34_W_CAP_Q6);
+            }
+            v34_l1adam_sync_i32(LH, bz_q6, bz_8, red.A_bz, mbz, vbz, step_cell, 64, V34_B_CAP_Q6);
+            v34_l1adam_sync_i32(LH, bh_q6, bh_8, red.A_bh, mbh, vbh, step_cell, 64, V34_B_CAP_Q6);
             for (size_t k = 0; k < LH; k++) {
                 v28_l1adam_step_i16(gm_q6 + k, red.A_gam[k], mgm + k, vgm + k, step_cell >> 1, 64, 0, V34_W_CAP_Q6);
                 int32_t gv = v28_q6_to_i8(gm_q6[k]);
@@ -1049,20 +1505,32 @@ void v34_train_epoch_c(
             for (int v = 0; v < m.V; v++) {
                 if (!red.d_E[v]) continue;
                 size_t off = (size_t)v * H;
-                v34_l1adam_sync_i16((size_t)H, E_q6 + off, E_8 + off, red.A_E + off, mE + off, vE + off, step_emb, 64, wd_sh, V34_W_CAP_Q6);
+                if (w4) {
+                    v34_l1adam_sync_i16_i4_row(H, E_q6 + off, E_4 + (size_t)v * rb_H, Es + v, red.A_E + off, mE + off, vE + off, step_emb, 64, wd_sh, V34_W_CAP_Q6);
+                } else {
+                    v34_l1adam_sync_i16((size_t)H, E_q6 + off, E_8 + off, red.A_E + off, mE + off, vE + off, step_emb, 64, wd_sh, V34_W_CAP_Q6);
+                }
             }
         }
         if (step_tree > 0) {
             for (int u = 0; u < m.n_coarse; u++) {
                 if (!red.d_Wc[u]) continue;
                 size_t off = (size_t)u * m.D_c;
-                v34_l1adam_sync_i16((size_t)m.D_c, Wc_q6 + off, Wc_8 + off, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                if (h4) {
+                    v34_l1adam_sync_i16_i4_row(m.D_c, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + u, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                } else {
+                    v34_l1adam_sync_i16((size_t)m.D_c, Wc_q6 + off, Wc_8 + off, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                }
                 v34_l1adam_sync_i32(1, bc_q6 + u, bc_8 + u, red.A_bc + u, mbc + u, vbc + u, step_tree, 64, V34_B_CAP_Q6);
             }
             for (int u = 0; u < m.n_fine; u++) {
                 if (!red.d_Wf[u]) continue;
                 size_t off = (size_t)u * m.D_f;
-                v34_l1adam_sync_i16((size_t)m.D_f, Wf_q6 + off, Wf_8 + off, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                if (h4) {
+                    v34_l1adam_sync_i16_i4_row(m.D_f, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + u, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                } else {
+                    v34_l1adam_sync_i16((size_t)m.D_f, Wf_q6 + off, Wf_8 + off, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                }
                 v34_l1adam_sync_i32(1, bf_q6 + u, bf_8 + u, red.A_bf + u, mbf + u, vbf + u, step_tree, 64, V34_B_CAP_Q6);
             }
         }
@@ -1091,8 +1559,10 @@ uint64_t v34_eval_stream_c(
     const int L = m->L, H = m->H, MD = m->MD;
     const int use_h3 = (m->head_mask & 8) != 0 && m->h3_win > 0;
     int8_t h_st[V34_MAX_L * V34_MAX_H];
+    int8_t x_prev[V34_MAX_L * V34_MAX_H];
     int8_t y_cat[V34_MAX_L * V34_MAX_H];
     memset(h_st, 0, (size_t)L * H);
+    if (m->use_shift) memset(x_prev, 0, (size_t)L * H);
     V34AttnCtx *actx = (V34AttnCtx *)calloc(1, sizeof(V34AttnCtx));
     uint64_t t_rnn = 0, t_attn = 0, t_tree = 0;
     uint64_t t_start = v34_now_ns();
@@ -1100,12 +1570,13 @@ uint64_t v34_eval_stream_c(
     for (int32_t p = 0; p < N - 1; p++) {
         if (rst && p > 0 && rst[p]) {
             memset(h_st, 0, (size_t)L * H);
+            if (m->use_shift) memset(x_prev, 0, (size_t)L * H);
             v34_attn_reset(actx, m->n_nodes, use_h3);
         }
         uint16_t x_tok = ids[p];
         uint16_t y_tok = ids[p + 1];
         uint64_t t0 = v34_now_ns();
-        v34_mingru_step_eval(m, x_tok, h_st, y_cat);
+        v34_mingru_step_eval(m, x_tok, h_st, x_prev, y_cat);
         uint64_t t1 = v34_now_ns();
         V34AttnCands ac;
         ac.cnt[0] = ac.cnt[1] = ac.cnt[2] = ac.cnt[3] = 0;
@@ -1143,17 +1614,20 @@ uint64_t v34_bench_greedy_c(
     const int L = m->L, H = m->H, MD = m->MD;
     const int use_h3 = (m->head_mask & 8) != 0 && m->h3_win > 0;
     int8_t h_st[V34_MAX_L * V34_MAX_H];
+    int8_t x_prev[V34_MAX_L * V34_MAX_H];
     int8_t y_cat[V34_MAX_L * V34_MAX_H];
     memset(h_st, 0, (size_t)L * H);
+    if (m->use_shift) memset(x_prev, 0, (size_t)L * H);
     V34AttnCtx *actx = (V34AttnCtx *)calloc(1, sizeof(V34AttnCtx));
     uint64_t t0 = v34_now_ns();
     for (int32_t p = 0; p < N - 1; p++) {
         if (rst && p > 0 && rst[p]) {
             memset(h_st, 0, (size_t)L * H);
+            if (m->use_shift) memset(x_prev, 0, (size_t)L * H);
             v34_attn_reset(actx, m->n_nodes, use_h3);
         }
         uint16_t x_tok = ids[p];
-        v34_mingru_step_eval(m, x_tok, h_st, y_cat);
+        v34_mingru_step_eval(m, x_tok, h_st, x_prev, y_cat);
         V34AttnCands ac;
         ac.cnt[0] = ac.cnt[1] = ac.cnt[2] = ac.cnt[3] = 0;
         if (m->head_mask != 0) {
@@ -1313,6 +1787,7 @@ uint64_t v34_generate_batch_c(
     const int L = m->L, H = m->H, MD = m->MD;
     const int use_h3 = (m->head_mask & 8) != 0 && m->h3_win > 0;
     int8_t h_st[V34_MAX_L * V34_MAX_H];
+    int8_t x_prev[V34_MAX_L * V34_MAX_H];
     int8_t y_cat[V34_MAX_L * V34_MAX_H];
     V34AttnCtx *actx = (V34AttnCtx *)calloc(1, sizeof(V34AttnCtx));
     uint16_t hist[V34_MAX_WIN];
@@ -1321,12 +1796,13 @@ uint64_t v34_generate_batch_c(
 
     for (int pi = 0; pi < n_prompts; pi++) {
         memset(h_st, 0, (size_t)L * H);
+        if (m->use_shift) memset(x_prev, 0, (size_t)L * H);
         v34_attn_reset(actx, m->n_nodes, use_h3);
         int32_t a = p_off[pi], b = p_off[pi + 1];
         int hlen = 0;
         for (int32_t k = a; k < b; k++) {
             uint16_t tok = p_ids[k];
-            v34_mingru_step_eval(m, tok, h_st, y_cat);
+            v34_mingru_step_eval(m, tok, h_st, x_prev, y_cat);
             if (m->head_mask != 0) {
                 v34_attn_push(actx, tok, m->tok_c64[tok], use_h3, m->h3_win, MD, m->path_len, m->path_nodes, m->path_bits);
             }
@@ -1344,7 +1820,7 @@ uint64_t v34_generate_batch_c(
             out_ids[(size_t)pi * gen_len + g] = nt;
             if (hlen < V34_MAX_WIN) hist[hlen++] = nt;
             if (g + 1 < gen_len) {
-                v34_mingru_step_eval(m, nt, h_st, y_cat);
+                v34_mingru_step_eval(m, nt, h_st, x_prev, y_cat);
                 if (m->head_mask != 0) {
                     v34_attn_push(actx, nt, m->tok_c64[nt], use_h3, m->h3_win, MD, m->path_len, m->path_nodes, m->path_bits);
                 }

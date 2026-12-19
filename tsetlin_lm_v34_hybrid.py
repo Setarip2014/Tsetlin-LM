@@ -76,6 +76,10 @@ def _ptr(arr: np.ndarray | None, ct):
     return arr.ctypes.data_as(ctypes.POINTER(ct))
 
 
+def v34_row_bytes_i4(cols: int) -> int:
+    return (int(cols) + 1) // 2
+
+
 class V34EvalView(ctypes.Structure):
     _fields_ = [
         ("V", c_i32), ("n_nodes", c_i32), ("MD", c_i32), ("n_coarse", c_i32), ("n_fine", c_i32),
@@ -91,6 +95,13 @@ class V34EvalView(ctypes.Structure):
         ("path_len", p_u8), ("path_nodes", p_i32), ("path_bits", p_u8),
         ("child_l", p_i32), ("child_r", p_i32),
         ("tok_c64", p_u64), ("sig_q8", p_u16), ("tanh_q7", p_i8),
+        ("w_bits", c_i32), ("head_bits", c_i32),
+        ("use_shift", c_i32), ("spatial_bp", c_i32),
+        ("E_4", p_u8), ("Es", p_u8),
+        ("Wz_4", p_u8), ("Wzs", p_u8),
+        ("Wh_4", p_u8), ("Whs", p_u8),
+        ("Wc_4", p_u8), ("Wcs", p_u8),
+        ("Wf_4", p_u8), ("Wfs", p_u8),
     ]
 
 
@@ -122,6 +133,12 @@ def load_v34_kernel(
     lib.v34_simd_mode_c.restype = c_i32
     lib.v34_dot_i8_c.argtypes = [p_i8, p_i8, c_i32]
     lib.v34_dot_i8_c.restype = c_i32
+    lib.v34_dot_i4_i8_c.argtypes = [p_u8, p_i8, c_i32]
+    lib.v34_dot_i4_i8_c.restype = c_i32
+    lib.v34_pack_rows_i4_c.argtypes = [p_i16, c_i32, c_i32, p_u8, p_u8]
+    lib.v34_pack_rows_i4_c.restype = None
+    lib.v34_unpack_rows_i4_c.argtypes = [p_u8, p_u8, c_i32, c_i32, p_i8]
+    lib.v34_unpack_rows_i4_c.restype = None
 
     lib.v34_train_epoch_c.argtypes = [
         c_i32, p_u16, p_u8,
@@ -140,6 +157,11 @@ def load_v34_kernel(
         p_i16, p_i8, p_i32, p_i32,
         p_i32, p_i32, p_i32, p_i32,
         p_i32, p_i32, p_i32, p_i32,
+        p_u8, p_u8,
+        p_u8, p_u8,
+        p_u8, p_u8,
+        p_u8, p_u8,
+        p_u8, p_u8,
     ]
     lib.v34_train_epoch_c.restype = None
 
@@ -190,7 +212,7 @@ def default_shifts(H: int, D_c: int, D_f: int) -> tuple[int, int, int]:
 
 
 # -------------------------------------------------------------------------
-# 2. V34HybridModel (minGRU-q8s8 -> SemFreq Binary Tree + H0-H3 Induction)
+# 2. V34HybridModel (minGRU -> SemFreq Binary Tree + H0-H3 Induction)
 # -------------------------------------------------------------------------
 
 class V34HybridModel:
@@ -215,10 +237,16 @@ class V34HybridModel:
         init_emb: np.ndarray | None = None,
         seed: int = 3401,
         eval_only: bool = False,
+        w_bits: int = 8,
+        head_bits: int = 8,
+        use_shift: int = 0,
+        spatial_bp: int = 0,
     ):
-        assert 1 <= n_layers <= 4, f"n_layers must be 1..4, got {n_layers}"
+        assert 1 <= n_layers <= 8, f"n_layers must be 1..8, got {n_layers}"
         assert 16 <= H <= 512, f"H must be 16..512, got {H}"
         assert 1 <= fine_layers <= n_layers, f"fine_layers must be 1..{n_layers}"
+        assert w_bits in (4, 8), f"w_bits must be 4 or 8, got {w_bits}"
+        assert head_bits in (4, 8), f"head_bits must be 4 or 8, got {head_bits}"
         if fine_l0 < 0:
             fine_l0 = n_layers - fine_layers
         assert 0 <= fine_l0 <= n_layers - fine_layers, f"fine_l0={fine_l0} out of range for L={n_layers}, F={fine_layers}"
@@ -236,6 +264,11 @@ class V34HybridModel:
         self.D_f = self.fine_layers * self.H
         self.head_mask = int(head_mask)
         self.eval_only = bool(eval_only)
+        self.w_bits = int(w_bits)
+        self.head_bits = int(head_bits)
+        self.use_shift = int(bool(use_shift))
+        self.spatial_bp = int(bool(spatial_bp))
+        self._backbone_frozen = False
 
         di, dc, df = default_shifts(self.H, self.D_c, self.D_f)
         self.in_rsh = int(di if in_rsh is None else in_rsh)
@@ -266,21 +299,48 @@ class V34HybridModel:
             self._init_trainable(emb_std, w_std, out_std, chrono_bias, init_emb, seed)
         self.sync_eval()
 
+    def _alloc_eval_mirrors(self) -> None:
+        rb_h = v34_row_bytes_i4(self.H)
+        rb_dc = v34_row_bytes_i4(self.D_c)
+        rb_df = v34_row_bytes_i4(self.D_f)
+        nf = max(1, self.n_fine)
+        if self.w_bits == 4:
+            self.E_8 = self.Wz_8 = self.Wh_8 = None
+            self.E_4 = np.zeros((self.V, rb_h), dtype=np.uint8)
+            self.Es = np.ones(self.V, dtype=np.uint8)
+            self.Wz_4 = np.zeros((self.L, self.H, rb_h), dtype=np.uint8)
+            self.Wzs = np.ones((self.L, self.H), dtype=np.uint8)
+            self.Wh_4 = np.zeros((self.L, self.H, rb_h), dtype=np.uint8)
+            self.Whs = np.ones((self.L, self.H), dtype=np.uint8)
+        else:
+            self.E_4 = self.Es = self.Wz_4 = self.Wzs = self.Wh_4 = self.Whs = None
+            self.E_8 = np.zeros((self.V, self.H), dtype=np.int8)
+            self.Wz_8 = np.zeros((self.L, self.H, self.H), dtype=np.int8)
+            self.Wh_8 = np.zeros((self.L, self.H, self.H), dtype=np.int8)
+
+        if self.head_bits == 4:
+            self.Wc_8 = self.Wf_8 = None
+            self.Wc_4 = np.zeros((self.n_coarse, rb_dc), dtype=np.uint8)
+            self.Wcs = np.ones(self.n_coarse, dtype=np.uint8)
+            self.Wf_4 = np.zeros((nf, rb_df), dtype=np.uint8)
+            self.Wfs = np.ones(nf, dtype=np.uint8)
+        else:
+            self.Wc_4 = self.Wcs = self.Wf_4 = self.Wfs = None
+            self.Wc_8 = np.zeros((self.n_coarse, self.D_c), dtype=np.int8)
+            self.Wf_8 = np.zeros((nf, self.D_f), dtype=np.int8)
+
+        self.bz_8 = np.zeros((self.L, self.H), dtype=np.int32)
+        self.bh_8 = np.zeros((self.L, self.H), dtype=np.int32)
+        self.gm_8 = np.full((self.L, self.H), 64, dtype=np.int8)
+        self.bc_8 = np.zeros(self.n_coarse, dtype=np.int32)
+        self.bf_8 = np.zeros(nf, dtype=np.int32)
+        self.wh_8 = np.zeros((N_HEADS, self.MD), dtype=np.int32)
+
     def _init_eval_only(self) -> None:
         self.E_q6 = self.Wz_q6 = self.Wh_q6 = self.gm_q6 = self.Wc_q6 = self.Wf_q6 = None
         self.bz_q6 = self.bh_q6 = self.bc_q6 = self.bf_q6 = self.wh_q6 = None
         self._opt: dict[str, np.ndarray] = {}
-        self.E_8 = np.zeros((self.V, self.H), dtype=np.int8)
-        self.Wz_8 = np.zeros((self.L, self.H, self.H), dtype=np.int8)
-        self.Wh_8 = np.zeros((self.L, self.H, self.H), dtype=np.int8)
-        self.bz_8 = np.zeros((self.L, self.H), dtype=np.int32)
-        self.bh_8 = np.zeros((self.L, self.H), dtype=np.int32)
-        self.gm_8 = np.full((self.L, self.H), 64, dtype=np.int8)
-        self.Wc_8 = np.zeros((self.n_coarse, self.D_c), dtype=np.int8)
-        self.bc_8 = np.zeros(self.n_coarse, dtype=np.int32)
-        self.Wf_8 = np.zeros((max(1, self.n_fine), self.D_f), dtype=np.int8)
-        self.bf_8 = np.zeros(max(1, self.n_fine), dtype=np.int32)
-        self.wh_8 = np.zeros((N_HEADS, self.MD), dtype=np.int32)
+        self._alloc_eval_mirrors()
 
     def _init_trainable(
         self, emb_std: float, w_std: float, out_std: float, chrono_bias: bool,
@@ -309,8 +369,8 @@ class V34HybridModel:
         self.bz_q6 = np.zeros((self.L, self.H), dtype=np.int32)
         if chrono_bias:
             for l in range(self.L):
-                lo = -48.0 - 16.0 * l  # Q5: [-1.5..-3.0] (slow memory)
-                hi = 32.0              # Q5: +1.0 (fast local syntax)
+                lo = -48.0 - 16.0 * min(l, 4)  # Q5: [-1.5..-3.5] (slow memory)
+                hi = 32.0                      # Q5: +1.0 (fast local syntax)
                 vals = np.rint(np.linspace(lo, hi, self.H) * 64.0)
                 self.bz_q6[l] = np.clip(vals, -V34_B_CAP_Q6, V34_B_CAP_Q6).astype(np.int32)
         self.bh_q6 = np.zeros((self.L, self.H), dtype=np.int32)
@@ -334,18 +394,7 @@ class V34HybridModel:
         for h, v in enumerate(init_h):
             self.wh_q6[h, :] = v * 64
 
-        # Eval mirrors
-        self.E_8 = np.empty_like(self.E_q6, dtype=np.int8)
-        self.Wz_8 = np.empty_like(self.Wz_q6, dtype=np.int8)
-        self.Wh_8 = np.empty_like(self.Wh_q6, dtype=np.int8)
-        self.bz_8 = np.empty_like(self.bz_q6, dtype=np.int32)
-        self.bh_8 = np.empty_like(self.bh_q6, dtype=np.int32)
-        self.gm_8 = np.empty_like(self.gm_q6, dtype=np.int8)
-        self.Wc_8 = np.empty_like(self.Wc_q6, dtype=np.int8)
-        self.bc_8 = np.empty_like(self.bc_q6, dtype=np.int32)
-        self.Wf_8 = np.empty_like(self.Wf_q6, dtype=np.int8)
-        self.bf_8 = np.empty_like(self.bf_q6, dtype=np.int32)
-        self.wh_8 = np.empty_like(self.wh_q6, dtype=np.int32)
+        self._alloc_eval_mirrors()
 
         # Pure-integer L1-Adam state (int32 Q4 EMA)
         self._opt = {}
@@ -358,27 +407,70 @@ class V34HybridModel:
             self._opt[f"m{name}"] = np.zeros(ref.shape, dtype=np.int32)
             self._opt[f"v{name}"] = np.zeros(ref.shape, dtype=np.int32)
 
-    def sync_eval(self) -> None:
+    def sync_eval(self, sync_backbone: bool | None = None, sync_head: bool = True) -> None:
         if self.E_q6 is None:
             return
-        self.E_8[:] = q6_to_i8(self.E_q6)
-        self.Wz_8[:] = q6_to_i8(self.Wz_q6)
-        self.Wh_8[:] = q6_to_i8(self.Wh_q6)
-        self.bz_8[:] = (self.bz_q6 >> 6).astype(np.int32)
-        self.bh_8[:] = (self.bh_q6 >> 6).astype(np.int32)
-        self.gm_8[:] = np.clip(q6_to_i8(self.gm_q6).astype(np.int32), 8, 127).astype(np.int8)
-        self.Wc_8[:] = q6_to_i8(self.Wc_q6)
-        self.bc_8[:] = (self.bc_q6 >> 6).astype(np.int32)
-        self.Wf_8[:] = q6_to_i8(self.Wf_q6)
-        self.bf_8[:] = (self.bf_q6 >> 6).astype(np.int32)
-        self.wh_8[:] = np.clip((self.wh_q6 >> 6).astype(np.int32), 0, 256)
+        do_bb = (not self._backbone_frozen) if sync_backbone is None else bool(sync_backbone)
+        if do_bb:
+            if self.w_bits == 4:
+                self.lib.v34_pack_rows_i4_c(
+                    _ptr(self.E_q6, ctypes.c_int16), self.V, self.H,
+                    _ptr(self.E_4, ctypes.c_uint8), _ptr(self.Es, ctypes.c_uint8),
+                )
+                self.lib.v34_pack_rows_i4_c(
+                    _ptr(self.Wz_q6, ctypes.c_int16), self.L * self.H, self.H,
+                    _ptr(self.Wz_4, ctypes.c_uint8), _ptr(self.Wzs, ctypes.c_uint8),
+                )
+                self.lib.v34_pack_rows_i4_c(
+                    _ptr(self.Wh_q6, ctypes.c_int16), self.L * self.H, self.H,
+                    _ptr(self.Wh_4, ctypes.c_uint8), _ptr(self.Whs, ctypes.c_uint8),
+                )
+            else:
+                self.E_8[:] = q6_to_i8(self.E_q6)
+                self.Wz_8[:] = q6_to_i8(self.Wz_q6)
+                self.Wh_8[:] = q6_to_i8(self.Wh_q6)
+            self.bz_8[:] = (self.bz_q6 >> 6).astype(np.int32)
+            self.bh_8[:] = (self.bh_q6 >> 6).astype(np.int32)
+            self.gm_8[:] = np.clip(q6_to_i8(self.gm_q6).astype(np.int32), 8, 127).astype(np.int8)
+        if sync_head:
+            if self.head_bits == 4:
+                self.lib.v34_pack_rows_i4_c(
+                    _ptr(self.Wc_q6, ctypes.c_int16), self.n_coarse, self.D_c,
+                    _ptr(self.Wc_4, ctypes.c_uint8), _ptr(self.Wcs, ctypes.c_uint8),
+                )
+                self.lib.v34_pack_rows_i4_c(
+                    _ptr(self.Wf_q6, ctypes.c_int16), max(1, self.n_fine), self.D_f,
+                    _ptr(self.Wf_4, ctypes.c_uint8), _ptr(self.Wfs, ctypes.c_uint8),
+                )
+            else:
+                self.Wc_8[:] = q6_to_i8(self.Wc_q6)
+                self.Wf_8[:] = q6_to_i8(self.Wf_q6)
+            self.bc_8[:] = (self.bc_q6 >> 6).astype(np.int32)
+            self.bf_8[:] = (self.bf_q6 >> 6).astype(np.int32)
+            self.wh_8[:] = np.clip((self.wh_q6 >> 6).astype(np.int32), 0, 256)
+
+    def param_count(self) -> int:
+        p = self.V * self.H + 2 * self.L * self.H * self.H + 3 * self.L * self.H
+        p += self.n_coarse * (self.D_c + 1) + self.n_fine * (self.D_f + 1)
+        if self.head_mask != 0:
+            p += N_HEADS * self.MD
+        return int(p)
 
     def footprint_bytes(self) -> int:
-        """Exact packed static inference footprint in bytes (0 hidden tables)."""
-        b_emb = self.V * self.H
-        b_cell = 2 * self.L * self.H * self.H + 2 * self.L * self.H * 2 + self.L * self.H
-        b_c = self.n_coarse * self.D_c + self.n_coarse * 2
-        b_f = self.n_fine * self.D_f + self.n_fine * 2
+        """Exact packed static inference footprint in bytes (0 hidden tables, 0 B unpack RAM)."""
+        if self.w_bits == 4:
+            rb_h = v34_row_bytes_i4(self.H)
+            b_emb = self.V * (rb_h + 1)
+            b_cell = 2 * self.L * self.H * (rb_h + 1) + 2 * self.L * self.H * 2 + self.L * self.H
+        else:
+            b_emb = self.V * self.H
+            b_cell = 2 * self.L * self.H * self.H + 2 * self.L * self.H * 2 + self.L * self.H
+        if self.head_bits == 4:
+            b_c = self.n_coarse * (v34_row_bytes_i4(self.D_c) + 1 + 2)
+            b_f = self.n_fine * (v34_row_bytes_i4(self.D_f) + 1 + 2)
+        else:
+            b_c = self.n_coarse * (self.D_c + 2)
+            b_f = self.n_fine * (self.D_f + 2)
         b_tree = self.n_nodes * 4  # int16 child_l, child_r
         b_lut = len(self.sig_q8) * 2 + len(self.tanh_q7)
         b_h = 0
@@ -395,6 +487,7 @@ class V34HybridModel:
         self, tok_c64: np.ndarray | None,
         attn_win: int = 2048, h2_win: int = 128, h3_win: int = 2048,
         h3_scale: int = 64, h3_smooth_q8: int = 256,
+        head_mask_override: int | None = None,
     ) -> V34EvalView:
         c64 = self._dummy_c64 if tok_c64 is None else np.ascontiguousarray(tok_c64, dtype=np.uint64)
         self._last_c64_ref = c64
@@ -412,7 +505,10 @@ class V34HybridModel:
         v.in_rsh = self.in_rsh
         v.rsh_c = self.rsh_c
         v.rsh_f = self.rsh_f
-        v.head_mask = self.head_mask
+        if head_mask_override is not None and head_mask_override >= 0:
+            v.head_mask = int(self.head_mask & int(head_mask_override))
+        else:
+            v.head_mask = self.head_mask
         v.attn_win = int(attn_win)
         v.h2_win = int(h2_win)
         v.h3_win = int(h3_win)
@@ -440,6 +536,20 @@ class V34HybridModel:
         v.tok_c64 = _ptr(c64, ctypes.c_uint64)
         v.sig_q8 = _ptr(self.sig_q8, ctypes.c_uint16)
         v.tanh_q7 = _ptr(self.tanh_q7, ctypes.c_int8)
+        v.w_bits = self.w_bits
+        v.head_bits = self.head_bits
+        v.use_shift = self.use_shift
+        v.spatial_bp = self.spatial_bp
+        v.E_4 = _ptr(self.E_4, ctypes.c_uint8)
+        v.Es = _ptr(self.Es, ctypes.c_uint8)
+        v.Wz_4 = _ptr(self.Wz_4, ctypes.c_uint8)
+        v.Wzs = _ptr(self.Wzs, ctypes.c_uint8)
+        v.Wh_4 = _ptr(self.Wh_4, ctypes.c_uint8)
+        v.Whs = _ptr(self.Whs, ctypes.c_uint8)
+        v.Wc_4 = _ptr(self.Wc_4, ctypes.c_uint8)
+        v.Wcs = _ptr(self.Wcs, ctypes.c_uint8)
+        v.Wf_4 = _ptr(self.Wf_4, ctypes.c_uint8)
+        v.Wfs = _ptr(self.Wfs, ctypes.c_uint8)
         return v
 
     def train_epoch(
@@ -469,6 +579,8 @@ class V34HybridModel:
         shuffle: bool = True,
     ) -> dict[str, Any]:
         assert self.E_q6 is not None, "Model was loaded eval_only=True"
+        if step_cell > 0 or step_emb > 0:
+            self._backbone_frozen = False
         self.sync_eval()
         ids = np.ascontiguousarray(ids, dtype=np.uint16)
         N = len(ids)
@@ -521,6 +633,11 @@ class V34HybridModel:
             _ptr(o["mbf"], ctypes.c_int32), _ptr(o["vbf"], ctypes.c_int32),
             _ptr(self.wh_q6, ctypes.c_int32), _ptr(self.wh_8, ctypes.c_int32),
             _ptr(o["mwh"], ctypes.c_int32), _ptr(o["vwh"], ctypes.c_int32),
+            _ptr(self.E_4, ctypes.c_uint8), _ptr(self.Es, ctypes.c_uint8),
+            _ptr(self.Wz_4, ctypes.c_uint8), _ptr(self.Wzs, ctypes.c_uint8),
+            _ptr(self.Wh_4, ctypes.c_uint8), _ptr(self.Whs, ctypes.c_uint8),
+            _ptr(self.Wc_4, ctypes.c_uint8), _ptr(self.Wcs, ctypes.c_uint8),
+            _ptr(self.Wf_4, ctypes.c_uint8), _ptr(self.Wfs, ctypes.c_uint8),
         )
         sec = time.perf_counter() - t0
         n_steps = (len(starts) + batch_chunks - 1) // batch_chunks
@@ -595,6 +712,7 @@ class V34HybridModel:
         h3_scale: int = 64,
         h3_smooth_q8: int = 256,
         seed: int = 3400,
+        gen_head_mask: int = -1,
     ) -> tuple[np.ndarray, float]:
         self.sync_eval()
         offs = [0]
@@ -606,7 +724,10 @@ class V34HybridModel:
         p_ids = np.ascontiguousarray(np.concatenate(flat), dtype=np.uint16)
         p_off = np.ascontiguousarray(offs, dtype=np.int32)
         out = np.empty((len(prompts), gen_len), dtype=np.uint16)
-        view = self._make_view(aux.get("tok_c64"), attn_win, h2_win, h3_win, h3_scale, h3_smooth_q8)
+        view = self._make_view(
+            aux.get("tok_c64"), attn_win, h2_win, h3_win, h3_scale, h3_smooth_q8,
+            head_mask_override=(gen_head_mask if gen_head_mask >= 0 else None),
+        )
         el = self.lib.v34_generate_batch_c(
             len(prompts), _ptr(p_ids, ctypes.c_uint16), _ptr(p_off, ctypes.c_int32),
             int(gen_len), int(top_k), int(beam_w), int(no_repeat_ngram),
@@ -622,44 +743,79 @@ class V34HybridModel:
         self.sync_eval()
         cfg = np.array(
             [self.V, self.L, self.H, self.fine_layers, self.coarse_cut,
-             self.head_mask, self.in_rsh, self.rsh_c, self.rsh_f, self.fine_l0],
+             self.head_mask, self.in_rsh, self.rsh_c, self.rsh_f, self.fine_l0,
+             self.w_bits, self.head_bits, self.use_shift, self.spatial_bp],
             dtype=np.int32,
         )
-        return {
+        out: dict[str, np.ndarray] = {
             "cfg": cfg,
             "node_p1_q8": self.node_p1_q8.copy(),
-            "E_8": self.E_8.copy(),
-            "Wz_8": self.Wz_8.copy(),
-            "Wh_8": self.Wh_8.copy(),
             "bz_8": self.bz_8.astype(np.int16),
             "bh_8": self.bh_8.astype(np.int16),
             "gm_8": self.gm_8.copy(),
-            "Wc_8": self.Wc_8.copy(),
             "bc_8": self.bc_8.astype(np.int16),
-            "Wf_8": self.Wf_8[: max(1, self.n_fine)].copy(),
             "bf_8": self.bf_8[: max(1, self.n_fine)].astype(np.int16),
             "wh_8": self.wh_8.astype(np.int16),
         }
+        if self.w_bits == 4:
+            out["E_4"] = self.E_4.copy()
+            out["Es"] = self.Es.copy()
+            out["Wz_4"] = self.Wz_4.copy()
+            out["Wzs"] = self.Wzs.copy()
+            out["Wh_4"] = self.Wh_4.copy()
+            out["Whs"] = self.Whs.copy()
+        else:
+            out["E_8"] = self.E_8.copy()
+            out["Wz_8"] = self.Wz_8.copy()
+            out["Wh_8"] = self.Wh_8.copy()
+        if self.head_bits == 4:
+            out["Wc_4"] = self.Wc_4.copy()
+            out["Wcs"] = self.Wcs.copy()
+            out["Wf_4"] = self.Wf_4[: max(1, self.n_fine)].copy()
+            out["Wfs"] = self.Wfs[: max(1, self.n_fine)].copy()
+        else:
+            out["Wc_8"] = self.Wc_8.copy()
+            out["Wf_8"] = self.Wf_8[: max(1, self.n_fine)].copy()
+        return out
 
     @classmethod
     def from_payload(cls, lib: ctypes.CDLL, tree: dict, d: dict[str, np.ndarray]) -> "V34HybridModel":
         vals = [int(x) for x in d["cfg"].tolist()]
         V, L, H, F, cc, hm, ir, rc, rf = vals[:9]
         fl0 = vals[9] if len(vals) >= 10 else (L - F)
+        wb = vals[10] if len(vals) >= 11 else 8
+        hb = vals[11] if len(vals) >= 12 else 8
+        ush = vals[12] if len(vals) >= 13 else 0
+        sbp = vals[13] if len(vals) >= 14 else 0
         m = cls(
             lib, tree, V=V, H=H, n_layers=L, fine_layers=F, fine_l0=fl0, coarse_cut=cc,
             head_mask=hm, in_rsh=ir, rsh_c=rc, rsh_f=rf, eval_only=True,
+            w_bits=wb, head_bits=hb, use_shift=ush, spatial_bp=sbp,
         )
         m.node_p1_q8[:] = d["node_p1_q8"]
-        m.E_8[:] = d["E_8"]
-        m.Wz_8[:] = d["Wz_8"]
-        m.Wh_8[:] = d["Wh_8"]
+        if wb == 4:
+            m.E_4[:] = d["E_4"]
+            m.Es[:] = d["Es"]
+            m.Wz_4[:] = d["Wz_4"]
+            m.Wzs[:] = d["Wzs"]
+            m.Wh_4[:] = d["Wh_4"]
+            m.Whs[:] = d["Whs"]
+        else:
+            m.E_8[:] = d["E_8"]
+            m.Wz_8[:] = d["Wz_8"]
+            m.Wh_8[:] = d["Wh_8"]
         m.bz_8[:] = d["bz_8"].astype(np.int32)
         m.bh_8[:] = d["bh_8"].astype(np.int32)
         m.gm_8[:] = d["gm_8"]
-        m.Wc_8[:] = d["Wc_8"]
+        if hb == 4:
+            m.Wc_4[:] = d["Wc_4"]
+            m.Wcs[:] = d["Wcs"]
+            m.Wf_4[:] = d["Wf_4"]
+            m.Wfs[:] = d["Wfs"]
+        else:
+            m.Wc_8[:] = d["Wc_8"]
+            m.Wf_8[:] = d["Wf_8"]
         m.bc_8[:] = d["bc_8"].astype(np.int32)
-        m.Wf_8[:] = d["Wf_8"]
         m.bf_8[:] = d["bf_8"].astype(np.int32)
         m.wh_8[:] = d["wh_8"].astype(np.int32)
         return m
@@ -668,19 +824,38 @@ class V34HybridModel:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **self.to_payload())
 
+    def _unpack_to_q6(self, p4: np.ndarray, sc: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+        cols = int(shape[-1])
+        n_rows = int(np.prod(shape[:-1]))
+        tmp = np.empty(shape, dtype=np.int8)
+        self.lib.v34_unpack_rows_i4_c(
+            _ptr(p4, ctypes.c_uint8), _ptr(sc, ctypes.c_uint8),
+            n_rows, cols, _ptr(tmp, ctypes.c_int8),
+        )
+        return np.ascontiguousarray(tmp.astype(np.int16) * np.int16(64))
+
     def enable_online_learn(self) -> None:
-        """Lazily restore Q6 master weights & L1-Adam state from int8 mirrors for live /learn."""
+        """Lazily restore Q6 master weights & L1-Adam state from int8/int4 mirrors for live /learn."""
         if self.E_q6 is not None:
             return
-        self.E_q6 = np.ascontiguousarray(self.E_8.astype(np.int16) * np.int16(64))
-        self.Wz_q6 = np.ascontiguousarray(self.Wz_8.astype(np.int16) * np.int16(64))
-        self.Wh_q6 = np.ascontiguousarray(self.Wh_8.astype(np.int16) * np.int16(64))
+        if self.w_bits == 4:
+            self.E_q6 = self._unpack_to_q6(self.E_4, self.Es, (self.V, self.H))
+            self.Wz_q6 = self._unpack_to_q6(self.Wz_4, self.Wzs, (self.L, self.H, self.H))
+            self.Wh_q6 = self._unpack_to_q6(self.Wh_4, self.Whs, (self.L, self.H, self.H))
+        else:
+            self.E_q6 = np.ascontiguousarray(self.E_8.astype(np.int16) * np.int16(64))
+            self.Wz_q6 = np.ascontiguousarray(self.Wz_8.astype(np.int16) * np.int16(64))
+            self.Wh_q6 = np.ascontiguousarray(self.Wh_8.astype(np.int16) * np.int16(64))
         self.bz_q6 = np.ascontiguousarray(self.bz_8.astype(np.int32) * np.int32(64))
         self.bh_q6 = np.ascontiguousarray(self.bh_8.astype(np.int32) * np.int32(64))
         self.gm_q6 = np.ascontiguousarray(self.gm_8.astype(np.int16) * np.int16(64))
-        self.Wc_q6 = np.ascontiguousarray(self.Wc_8.astype(np.int16) * np.int16(64))
+        if self.head_bits == 4:
+            self.Wc_q6 = self._unpack_to_q6(self.Wc_4, self.Wcs, (self.n_coarse, self.D_c))
+            self.Wf_q6 = self._unpack_to_q6(self.Wf_4, self.Wfs, (max(1, self.n_fine), self.D_f))
+        else:
+            self.Wc_q6 = np.ascontiguousarray(self.Wc_8.astype(np.int16) * np.int16(64))
+            self.Wf_q6 = np.ascontiguousarray(self.Wf_8.astype(np.int16) * np.int16(64))
         self.bc_q6 = np.ascontiguousarray(self.bc_8.astype(np.int32) * np.int32(64))
-        self.Wf_q6 = np.ascontiguousarray(self.Wf_8.astype(np.int16) * np.int16(64))
         self.bf_q6 = np.ascontiguousarray(self.bf_8.astype(np.int32) * np.int32(64))
         self.wh_q6 = np.ascontiguousarray(self.wh_8.astype(np.int32) * np.int32(64))
         self._opt = {}
@@ -693,6 +868,7 @@ class V34HybridModel:
             self._opt[f"m{name}"] = np.zeros(ref.shape, dtype=np.int32)
             self._opt[f"v{name}"] = np.zeros(ref.shape, dtype=np.int32)
         self.eval_only = False
+        self._backbone_frozen = True
 
     def online_learn(
         self,
@@ -775,19 +951,27 @@ def run_verify() -> None:
     c64 = rng.integers(0, 2**63, size=V, dtype=np.uint64)
     aux = {"tok_c64": c64}
 
-    # [1/8] SIMD vs V34_FORCE_SCALAR bit-exact parity (all lengths 1..513 incl. -128 + H sweep)
+    # [1/9] SIMD vs V34_FORCE_SCALAR bit-exact parity (int8 & int4, n=1..513 incl. -128 + H sweep)
     lib_sc = load_v34_kernel(Path("/tmp/libtsetlin_v34_scalar.so"), extra_flags=("-DV34_FORCE_SCALAR",))
     assert int(lib_sc.v34_simd_mode_c()) == 0
     a_full = rng.integers(-128, 128, size=513, dtype=np.int8)
     b_full = rng.integers(-128, 128, size=513, dtype=np.int8)
     a_ext = np.full(513, -128, dtype=np.int8)
     b_ext = np.full(513, -128, dtype=np.int8)
+    wq_full = rng.integers(-8128, 8129, size=513, dtype=np.int16)
+    p4_buf = np.empty(v34_row_bytes_i4(513), dtype=np.uint8)
+    sc_buf = np.empty(1, dtype=np.uint8)
     for n in range(1, 514):
         for aa, bb in ((a_full, b_full), (a_ext, b_ext), (a_ext, b_full)):
             d_simd = int(lib.v34_dot_i8_c(_ptr(aa, ctypes.c_int8), _ptr(bb, ctypes.c_int8), n))
             d_scal = int(lib_sc.v34_dot_i8_c(_ptr(aa, ctypes.c_int8), _ptr(bb, ctypes.c_int8), n))
             assert d_simd == d_scal, f"dot_i8 mismatch at n={n}: simd={d_simd} scalar={d_scal}"
-    for H in (16, 48, 64, 80, 128, 224, 256, 384, 512):
+        lib.v34_pack_rows_i4_c(_ptr(wq_full, ctypes.c_int16), 1, n, _ptr(p4_buf, ctypes.c_uint8), _ptr(sc_buf, ctypes.c_uint8))
+        for xx in (b_full, b_ext):
+            d4_simd = int(lib.v34_dot_i4_i8_c(_ptr(p4_buf, ctypes.c_uint8), _ptr(xx, ctypes.c_int8), n))
+            d4_scal = int(lib_sc.v34_dot_i4_i8_c(_ptr(p4_buf, ctypes.c_uint8), _ptr(xx, ctypes.c_int8), n))
+            assert d4_simd == d4_scal, f"dot_i4 mismatch at n={n}: simd={d4_simd} scalar={d4_scal}"
+    for H in (16, 48, 64, 80, 128, 176, 224, 256, 384, 512):
         ms1 = V34HybridModel(lib, tree, V=V, H=H, n_layers=1, fine_layers=1, head_mask=15, seed=3)
         ms2 = V34HybridModel(lib_sc, tree, V=V, H=H, n_layers=1, fine_layers=1, head_mask=15, seed=3)
         ms1.train_epoch(ids[:256], rst[:256], aux, sig, chunk_len=32, overlap=8, batch_chunks=4, n_threads=2, seed=9)
@@ -796,9 +980,9 @@ def run_verify() -> None:
         es2 = ms2.eval_stream(ids[:128], rst[:128], 512, aux, bench_standalone=False)
         diff = int(np.max(np.abs(es1["lo"] - es2["lo"])))
         assert diff == 0, f"SIMD vs scalar mismatch H={H}: {diff}"
-    print(f"  [1/8] SIMD ({simd_name}) vs scalar (n=1..513 incl. -128 + H=16..512): max_abs_diff = 0 [PASS]")
+    print(f"  [1/9] SIMD ({simd_name}) vs scalar (int8 & int4, n=1..513 incl. -128 + H=16..512): max_abs_diff = 0 [PASS]")
 
-    # [2/8] T=1 vs T=2 vs T=4 bit-exact determinism (both head_mask=0 and 15)
+    # [2/9] T=1 vs T=2 vs T=4 bit-exact determinism (both head_mask=0 and 15)
     for hm in (0, 15):
         m1 = V34HybridModel(lib, tree, V=V, H=64, n_layers=3, fine_layers=2, head_mask=hm, seed=11)
         m2 = V34HybridModel(lib, tree, V=V, H=64, n_layers=3, fine_layers=2, head_mask=hm, seed=11)
@@ -813,9 +997,9 @@ def run_verify() -> None:
         d14 = int(np.max(np.abs(e1["lo"] - e4["lo"])))
         assert d12 == 0 and d14 == 0, f"Thread mismatch hm={hm}: d12={d12}, d14={d14}"
         assert np.array_equal(e1["pr"], e2["pr"]) and np.array_equal(e1["pr"], e4["pr"])
-    print("  [2/8] OpenMP bit-exact determinism (T=1 vs T=2 vs T=4, hm=0 & 15): max_abs_diff = 0 [PASS]")
+    print("  [2/9] OpenMP bit-exact determinism (T=1 vs T=2 vs T=4, hm=0 & 15): max_abs_diff = 0 [PASS]")
 
-    # [3/8] Loss decrease & RTRL > 0-BPTT on delayed-copy motif (no induction heads)
+    # [3/9] Loss decrease & RTRL > 0-BPTT on delayed-copy motif (no induction heads)
     m_r = V34HybridModel(lib, tree, V=V, H=64, n_layers=2, fine_layers=1, head_mask=0, seed=21)
     m_z = V34HybridModel(lib, tree, V=V, H=64, n_layers=2, fine_layers=1, head_mask=0, seed=21)
     b0 = m_r.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
@@ -825,32 +1009,32 @@ def run_verify() -> None:
     br = m_r.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
     bz = m_z.eval_stream(ids[:2048], rst[:2048], 8192, aux, bench_standalone=False)["bpb_nat64"]
     assert br < b0 - 0.1 and bz < b0 - 0.05, f"Loss failed to drop: init={b0:.4f} rtrl={br:.4f} 0bptt={bz:.4f}"
-    print(f"  [3/8] Delayed-motif learning: init={b0:.4f} -> RTRL={br:.4f} vs 0-BPTT={bz:.4f} [PASS]")
+    print(f"  [3/9] Delayed-motif learning: init={b0:.4f} -> RTRL={br:.4f} vs 0-BPTT={bz:.4f} [PASS]")
 
-    # [4/8] generate_batch(top_k=1) == eval_stream greedy on causal prefixes (hm=0 & 15)
+    # [4/9] generate_batch(top_k=1) == eval_stream greedy on causal prefixes (hm=0 & 15)
     for hm in (0, 15):
         m = m1 if hm == 15 else m_r
         ev = m.eval_stream(ids[:600], None, 2400, aux, bench_standalone=True)
         for plen in (1, 17, 128, 300):
             out, _ = m.generate_batch([ids[:plen]], aux, sig, lsig, elut, gen_len=1, top_k=1, no_repeat_ngram=0)
             assert int(out[0, 0]) == int(ev["pr"][plen]), f"Gen mismatch hm={hm} plen={plen}: {out[0,0]} vs {ev['pr'][plen]}"
-    print("  [4/8] generate_batch(top_k=1) == eval_stream greedy (hm=0 & 15): 0 diff [PASS]")
+    print("  [4/9] generate_batch(top_k=1) == eval_stream greedy (hm=0 & 15): 0 diff [PASS]")
 
-    # [5/8] Beam Top-4 + nr4 & ancestral smoke test
+    # [5/9] Beam Top-4 + nr4 & ancestral smoke test
     out_t4, us_t4 = m1.generate_batch([ids[:64], ids[64:140]], aux, sig, lsig, elut, gen_len=24, top_k=4, beam_w=16, no_repeat_ngram=4, seed=42)
     out_an, _ = m1.generate_batch([ids[:64]], aux, sig, lsig, elut, gen_len=24, top_k=0, seed=42)
     assert out_t4.shape == (2, 24) and out_an.shape == (1, 24)
-    print(f"  [5/8] Beam-16 top4_nr4 ({us_t4:.1f} us/tok) & ancestral smoke test: [PASS]")
+    print(f"  [5/9] Beam-16 top4_nr4 ({us_t4:.1f} us/tok) & ancestral smoke test: [PASS]")
 
-    # [6/8] to_payload / from_payload round-trip exact parity
+    # [6/9] to_payload / from_payload round-trip exact parity
     pay = m1.to_payload()
     m_rt = V34HybridModel.from_payload(lib, tree, pay)
     ea = m1.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     eb = m_rt.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     assert np.array_equal(ea["lo"], eb["lo"]) and np.array_equal(ea["pr"], eb["pr"])
-    print("  [6/8] int8 payload save/load round-trip: max_abs_diff = 0 [PASS]")
+    print("  [6/9] int8 payload save/load round-trip: max_abs_diff = 0 [PASS]")
 
-    # [7/8] Frozen-backbone online_learn: 0 backbone drift, SemFreq tree updates & BPB drops
+    # [7/9] Frozen-backbone online_learn: 0 backbone drift, SemFreq tree updates & BPB drops
     bb_snap = {k: getattr(m_rt, k).copy() for k in ("E_8", "Wz_8", "Wh_8", "bz_8", "bh_8", "gm_8")}
     wc_before = m_rt.Wc_8.copy()
     snip = np.ascontiguousarray(ids[2500:2628], dtype=np.uint16)
@@ -861,29 +1045,57 @@ def run_verify() -> None:
         assert np.array_equal(getattr(m_rt, k), ref), f"online_learn mutated frozen backbone tensor {k}!"
     assert not np.array_equal(m_rt.Wc_8, wc_before), "online_learn failed to update SemFreq head!"
     assert ol_b1 < ol_b0, f"online_learn did not reduce BPB: {ol_b0:.4f} -> {ol_b1:.4f}"
-    print(f"  [7/8] Frozen-backbone online_learn (128 tok x6 in {ol_ms:.1f} ms): backbone_diff=0, BPB {ol_b0:.4f}->{ol_b1:.4f} [PASS]")
+    print(f"  [7/9] Frozen-backbone online_learn (128 tok x6 in {ol_ms:.1f} ms): backbone_diff=0, BPB {ol_b0:.4f}->{ol_b1:.4f} [PASS]")
 
-    # [8/8] V=8192 footprint & single-core standalone greedy decode latency probe
+    # [8/9] v34+ upgrades: packed int4 (w4/h4), L=5, shift=1, spatial_bp=1, T=1/4 determinism, SIMD=scalar, round-trip, gen_head_mask=8
+    m4a = V34HybridModel(lib, tree, V=V, H=80, n_layers=5, fine_layers=1, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, seed=31)
+    m4b = V34HybridModel(lib, tree, V=V, H=80, n_layers=5, fine_layers=1, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, seed=31)
+    m4s = V34HybridModel(lib_sc, tree, V=V, H=80, n_layers=5, fine_layers=1, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, seed=31)
+    assert m4a.E_8 is None and m4a.Wc_8 is None, "int4 model should hold 0 B unpacked eval mirrors!"
+    b4_0 = m4a.eval_stream(ids[:1024], rst[:1024], 4096, aux, bench_standalone=False)["bpb_nat64"]
+    for ep in range(3):
+        m4a.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=1, step_cell=96, step_emb=128, step_tree=128, seed=400 + ep)
+        m4b.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=4, step_cell=96, step_emb=128, step_tree=128, seed=400 + ep)
+        m4s.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=96, step_emb=128, step_tree=128, seed=400 + ep)
+    e4a = m4a.eval_stream(ids[:1024], rst[:1024], 4096, aux, bench_standalone=True)
+    e4b = m4b.eval_stream(ids[:1024], rst[:1024], 4096, aux, bench_standalone=False)
+    e4s = m4s.eval_stream(ids[:1024], rst[:1024], 4096, aux, bench_standalone=False)
+    assert np.array_equal(e4a["lo"], e4b["lo"]) and np.array_equal(e4a["pr"], e4b["pr"]), "v34 int4 T=1 vs T=4 mismatch!"
+    assert np.array_equal(e4a["lo"], e4s["lo"]) and np.array_equal(e4a["pr"], e4s["pr"]), "v34 int4 SIMD vs scalar mismatch!"
+    assert e4a["bpb_nat64"] < b4_0 - 0.1, f"v34 int4 failed to learn: {b4_0:.4f} -> {e4a['bpb_nat64']:.4f}"
+    m4_rt = V34HybridModel.from_payload(lib, tree, m4a.to_payload())
+    e4_rt = m4_rt.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=True)
+    e4_ref = m4a.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
+    assert np.array_equal(e4_rt["lo"], e4_ref["lo"]) and np.array_equal(e4_rt["pr"], e4_ref["pr"]), "v34 int4 round-trip mismatch!"
+    g4_h3, _ = m4_rt.generate_batch([ids[:64]], aux, sig, lsig, elut, gen_len=16, top_k=1, gen_head_mask=8)
+    assert g4_h3.shape == (1, 16)
+    e4_snap = m4_rt.E_4.copy()
+    m4_rt.online_learn(snip, aux, sig, passes=3, step_tree=256, step_head=32)
+    assert np.array_equal(m4_rt.E_4, e4_snap), "v34 int4 online_learn mutated frozen E_4!"
+    print(f"  [8/9] v34+ (w4/h4, L=5, H=80, shift=1, sbp=1): BPB {b4_0:.4f}->{e4a['bpb_nat64']:.4f}, T=1/4=scalar=RT=0 diff [PASS]")
+
+    # [9/9] V=8192 footprint & single-core standalone greedy decode latency probe
     d = prepare_wt2(train_toks=200_000)
     tr_w = build_binary_tree(d["emb"], d["counts"], "sem_freq", max_depth=22)
     aux_w = {"tok_c64": d["tok_c64"]}
     s_ids = np.ascontiguousarray(d["va_ids"][:2048], dtype=np.uint16)
     s_rst = np.ascontiguousarray(d["va_rst"][:2048], dtype=np.uint8)
-    print("  [8/8] V=8192 Static Footprint & 1-Core Standalone Greedy Decode (2,048 toks):")
-    for L, H, F, hm in (
-        (2, 256, 1, 15),
-        (4, 256, 1, 15),
-        (4, 256, 2, 15),
-        (4, 384, 2, 15),
-        (4, 512, 2, 0),
-        (4, 512, 2, 15),
+    print("  [9/9] V=8192 Static Footprint & 1-Core Standalone Greedy Decode (2,048 toks):")
+    for L, H, F, hm, wb, hb in (
+        (2, 256, 1, 15, 8, 8),
+        (4, 256, 1, 15, 8, 8),
+        (4, 256, 2, 15, 8, 8),
+        (4, 384, 2, 15, 8, 8),
+        (4, 512, 2, 0, 8, 8),
+        (4, 512, 2, 15, 8, 8),
+        (5, 160, 1, 15, 4, 4),
     ):
-        mw = V34HybridModel(lib, tr_w, V=d["V"], H=H, n_layers=L, fine_layers=F, head_mask=hm, eval_only=True)
+        mw = V34HybridModel(lib, tr_w, V=d["V"], H=H, n_layers=L, fine_layers=F, head_mask=hm, eval_only=True, w_bits=wb, head_bits=hb)
         # Warm 1 pass then time
         mw.eval_stream(s_ids[:256], s_rst[:256], 1024, aux_w, bench_standalone=True)
         ev = mw.eval_stream(s_ids, s_rst, 8192, aux_w, bench_standalone=True)
         print(
-            f"    L={L} H={H:3d} F={F} {head_mask_label(hm):4s} | {mw.footprint_mb():5.2f} MiB | "
+            f"    L={L} H={H:3d} F={F} w{wb}h{hb} {head_mask_label(hm):4s} | {mw.footprint_mb():5.2f} MiB | "
             f"1c greedy={ev['us_sa']:6.1f} us/tok (rnn={ev['us_rnn']:5.1f} + attn={ev['us_attn']:4.1f} + tree={ev['us_tree']:4.1f})",
             flush=True,
         )
@@ -939,7 +1151,9 @@ def run_bench_wt2(args) -> None:
     print("\n" + "=" * 100)
     print(
         f"[v34 Hybrid] MODE: bench_wt2 | train={args.train_toks:,} toks | ep={args.epochs} | "
-        f"L={args.layers} H={args.hidden} F={args.fine_layers} fl0={args.fine_l0} hm={args.head_mask} rtrl={args.use_rtrl} svd={int(args.svd_emb)} | "
+        f"L={args.layers} H={args.hidden} F={args.fine_layers} fl0={args.fine_l0} "
+        f"w{args.w_bits}h{args.head_bits} sh={int(args.use_shift)} sbp={int(args.spatial_bp)} "
+        f"hm={args.head_mask} rtrl={args.use_rtrl} svd={int(args.svd_emb)} | "
         f"chunk={args.chunk_len} ov={args.overlap} bc={args.batch_chunks} | T={args.threads}"
     )
     print("=" * 100)
@@ -957,27 +1171,33 @@ def run_bench_wt2(args) -> None:
         rsh_f=args.rsh_f if args.rsh_f > 0 else df,
         init_emb=(d["emb"] if args.svd_emb else None),
         seed=args.seed,
+        w_bits=args.w_bits,
+        head_bits=args.head_bits,
+        use_shift=int(args.use_shift),
+        spatial_bp=int(args.spatial_bp),
     )
     print(
-        f"  Model: {m.footprint_mb():.2f} MiB ({m.footprint_bytes():,} B) | "
+        f"  Model: {m.footprint_mb():.2f} MiB ({m.footprint_bytes():,} B, {m.param_count()/1e3:.1f}k params) | "
         f"shifts=({m.in_rsh},{m.rsh_c},{m.rsh_f}) | n_coarse={m.n_coarse} (D={m.D_c}) | n_fine={m.n_fine} (D={m.D_f}, l0={m.fine_l0})",
         flush=True,
     )
     if args.init_ckpt and Path(args.init_ckpt).exists():
         z = np.load(args.init_ckpt)
-        m.E_q6[:] = z["E_8"].astype(np.int16) * 64
-        m.Wz_q6[:] = z["Wz_8"].astype(np.int16) * 64
-        m.Wh_q6[:] = z["Wh_8"].astype(np.int16) * 64
-        m.bz_q6[:] = z["bz_8"].astype(np.int32) * 64
-        m.bh_q6[:] = z["bh_8"].astype(np.int32) * 64
-        m.gm_q6[:] = z["gm_8"].astype(np.int16) * 64
-        m.Wc_q6[:] = z["Wc_8"].astype(np.int16) * 64
-        m.bc_q6[:] = z["bc_8"].astype(np.int32) * 64
-        m.Wf_q6[:] = z["Wf_8"].astype(np.int16) * 64
-        m.bf_q6[:] = z["bf_8"].astype(np.int32) * 64
-        m.wh_q6[:] = z["wh_8"].astype(np.int32) * 64
+        m_load = V34HybridModel.from_payload(lib, tree, {k: z[k] for k in z.files})
+        m_load.enable_online_learn()
+        m.E_q6[:] = m_load.E_q6
+        m.Wz_q6[:] = m_load.Wz_q6
+        m.Wh_q6[:] = m_load.Wh_q6
+        m.bz_q6[:] = m_load.bz_q6
+        m.bh_q6[:] = m_load.bh_q6
+        m.gm_q6[:] = m_load.gm_q6
+        m.Wc_q6[:] = m_load.Wc_q6
+        m.bc_q6[:] = m_load.bc_q6
+        m.Wf_q6[:] = m_load.Wf_q6
+        m.bf_q6[:] = m_load.bf_q6
+        m.wh_q6[:] = m_load.wh_q6
         m.sync_eval()
-        print(f"  [Resumed int8 weights from {args.init_ckpt}]", flush=True)
+        print(f"  [Resumed weights from {args.init_ckpt}]", flush=True)
 
     tr_s = d["tr_ids"]
     tr_r = d["tr_rst"]
@@ -1014,7 +1234,7 @@ def run_bench_wt2(args) -> None:
         )
     if args.save_ckpt:
         m.save_int8(Path(args.save_ckpt))
-        print(f"  [Saved int8 ckpt] {args.save_ckpt} ({Path(args.save_ckpt).stat().st_size/1024/1024:.2f} MiB)", flush=True)
+        print(f"  [Saved ckpt] {args.save_ckpt} ({Path(args.save_ckpt).stat().st_size/1024/1024:.2f} MiB)", flush=True)
     # Also evaluate strict W=256 and pure-noH ablation on final checkpoint if head_mask=15
     if args.head_mask != 0 and args.ablate_eval:
         ev256 = m.eval_stream(d["va_ids"], d["va_rst"], d["va_bytes"], aux, attn_win=256, h2_win=256, h3_win=0, bench_standalone=True)
@@ -1050,7 +1270,7 @@ def run_gate_fw(args) -> None:
     sig = build_sigmoid_lut_q16()
     lib = load_v34_kernel()
     scales = [s.strip() for s in args.scales.split(",") if s.strip()]
-    tag = args.tag or f"tsetlin_v34_hyb_L{args.layers}H{args.hidden}F{args.fine_layers}_hm{args.head_mask}"
+    tag = args.tag or f"tsetlin_v34_hyb_L{args.layers}H{args.hidden}F{args.fine_layers}_w{args.w_bits}h{args.head_bits}_hm{args.head_mask}"
 
     print("=" * 100)
     print(f"[v34 Hybrid] MODE: gate_fw | tag={tag} | scales={scales} | T={args.threads}")
@@ -1074,6 +1294,10 @@ def run_gate_fw(args) -> None:
             rsh_f=args.rsh_f if args.rsh_f > 0 else df,
             init_emb=(env.get("emb") if args.svd_emb else None),
             seed=args.seed,
+            w_bits=args.w_bits,
+            head_bits=args.head_bits,
+            use_shift=int(args.use_shift),
+            spatial_bp=int(args.spatial_bp),
         )
         assert m.footprint_mb() <= 16.0, f"Exceeded 16.0 MiB: {m.footprint_mb():.2f}"
         print(f"\n  >>> [{tag} | {sc} | {m.footprint_mb():.2f}/16.00 MiB | N={len(tr_ids):,} toks | ep={n_ep}]", flush=True)
@@ -1120,7 +1344,7 @@ def run_gate_fw(args) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="v34 Pure-Integer minGRU-q8s8 -> SemFreq Binary Tree Hybrid")
+    ap = argparse.ArgumentParser(description="v34 Pure-Integer minGRU -> SemFreq Binary Tree Hybrid")
     ap.add_argument("--mode", choices=["verify", "tune", "bench_wt2", "gate_fw"], default="verify")
     ap.add_argument("--train-toks", type=int, default=400_000)
     ap.add_argument("--epochs", type=int, default=2)
@@ -1129,6 +1353,10 @@ def main() -> None:
     ap.add_argument("--hidden", type=int, default=256)
     ap.add_argument("--fine-layers", type=int, default=1)
     ap.add_argument("--fine-l0", type=int, default=0, help="Start layer for fine d8+ tree (0=bottom, -1=top L-F)")
+    ap.add_argument("--w-bits", type=int, choices=[4, 8], default=8, help="Backbone & TokEmb precision (4=row-scaled int4, 8=int8)")
+    ap.add_argument("--head-bits", type=int, choices=[4, 8], default=8, help="SemFreq tree head precision (4=row-scaled int4, 8=int8)")
+    ap.add_argument("--use-shift", action="store_true", help="Enable zero-byte 75/25 1-token channel shift on every layer")
+    ap.add_argument("--spatial-bp", action="store_true", help="Enable same-timestep instantaneous cross-layer gradient (0 BPTT)")
     ap.add_argument("--slice-start", type=int, default=0)
     ap.add_argument("--slice-end", type=int, default=0)
     ap.add_argument("--head-mask", type=int, default=15)

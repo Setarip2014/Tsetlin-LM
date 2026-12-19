@@ -898,11 +898,27 @@ def format_v334_accounting(m: Any, V: int, tree: dict[str, Any], aux: dict[str, 
     }
 
 
-def _v34_est_bytes(V: int, nc: int, nf: int, MD: int, L: int, H: int, F: int, head_mask: int) -> int:
+def _v34_est_bytes(
+    V: int, nc: int, nf: int, MD: int, L: int, H: int, F: int, head_mask: int,
+    w_bits: int = 8, head_bits: int = 8,
+) -> int:
     nn = V - 1
     Dc = L * H
     Df = F * H
-    b = V * H + 2 * L * H * H + 5 * L * H + nc * (Dc + 2) + nf * (Df + 2) + nn * 4 + (513 * 2 + 513)
+    if w_bits == 4:
+        rb_h = (H + 1) // 2
+        b_emb = V * (rb_h + 1)
+        b_cell = 2 * L * H * (rb_h + 1) + 5 * L * H
+    else:
+        b_emb = V * H
+        b_cell = 2 * L * H * H + 5 * L * H
+    if head_bits == 4:
+        b_c = nc * (((Dc + 1) // 2) + 1 + 2)
+        b_f = nf * (((Df + 1) // 2) + 1 + 2)
+    else:
+        b_c = nc * (Dc + 2)
+        b_f = nf * (Df + 2)
+    b = b_emb + b_cell + b_c + b_f + nn * 4 + (513 * 2 + 513)
     if head_mask != 0:
         b += V * 8 + 5 * MD * 2
         if head_mask & 8:
@@ -922,6 +938,8 @@ def pick_v34_config(
     hidden_ov: int,
     fine_ov: int,
     fine_l0: int,
+    w_bits: int = 8,
+    head_bits: int = 8,
 ) -> tuple[int, int, int, int]:
     """Pick `(L, H, F, fine_l0)` (H multiple of 16) fitting strictly inside `max_bytes`."""
     bs = split_tree_tiers(tree, (coarse_cut,))
@@ -935,21 +953,27 @@ def pick_v34_config(
         H = hidden_ov
         F = fine_ov if fine_ov > 0 else 1
         fl0 = (L - F) if fine_l0 < 0 else fine_l0
-        est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask)
-        assert est <= model_cap, f"v34 L={L} H={H} F={F} cc={coarse_cut} needs {est} B > {model_cap} B"
+        est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask, w_bits=w_bits, head_bits=head_bits)
+        assert est <= model_cap, (
+            f"v34 L={L} H={H} F={F} w{w_bits}h{head_bits} cc={coarse_cut} needs {est} B > {model_cap} B"
+        )
         return L, H, F, fl0
 
-    # Dynamic search across (L, H, F): favor full budget use, strong recurrent core (2*L*H^2), and H%32==0 SIMD alignment
+    # Dynamic search across (L, H, F): favor full budget use, strong recurrent core, and H%32==0 SIMD alignment
+    l_opts = (layers_ov,) if layers_ov > 0 else (2, 3, 4, 5, 6)
+    h_opts = (hidden_ov,) if hidden_ov > 0 else tuple(range(48, 257, 16))
     best: tuple[float, int, int, int, int] | None = None
-    for L in (2, 3, 4):
-        for H in range(48, 257, 16):
-            f_opts = (1,) if nf == 0 else tuple(range(1, min(L, 2) + 1))
+    for L in l_opts:
+        for H in h_opts:
+            f_opts = (fine_ov,) if fine_ov > 0 else ((1,) if nf == 0 else tuple(range(1, min(L, 2) + 1)))
             for F in f_opts:
-                est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask)
+                if F > L:
+                    continue
+                est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask, w_bits=w_bits, head_bits=head_bits)
                 if est > model_cap:
                     continue
                 fl0 = (L - F) if fine_l0 < 0 else min(fine_l0, L - F)
-                cell_b = float(2 * L * H * H)
+                cell_b = float(2 * L * H * (((H + 1) // 2 + 1) if w_bits == 4 else H))
                 sc = (
                     float(est)
                     + 0.35 * cell_b
@@ -960,7 +984,9 @@ def pick_v34_config(
                 if best is None or sc > best[0]:
                     best = (sc, L, H, F, fl0)
     if best is None:
-        raise ValueError(f"No v34 config fits model_cap={model_cap} B for V={V}, cc={coarse_cut}")
+        raise ValueError(
+            f"No v34 config fits model_cap={model_cap} B for V={V}, cc={coarse_cut}, w{w_bits}h{head_bits}"
+        )
     return best[1], best[2], best[3], best[4]
 
 
@@ -991,7 +1017,7 @@ def format_v34_accounting(m: Any, V: int, tree: dict[str, Any], bpe_b: int, attn
     core = m.footprint_bytes()
     strict_total = core + bpe_b
     derived_ram = nn + nn * 4 + V + V * MD * 4 + V * MD
-    rnn_state = int(m.L * m.H)
+    rnn_state = int(m.L * m.H * (2 if getattr(m, "use_shift", 0) else 1))
     ring_state = (4096 * (2 + 8 + 2) + nn * 4) if m.head_mask != 0 else 0
     del attn_win, h3_win
     return {
@@ -1176,11 +1202,11 @@ def run_rollouts(
         ("greedy_nr4", 1, bw_def, 4, gen_head_mask),
         ("top4_nr4", 4, bw_def, 4, gen_head_mask),
     ]
-    if backend in ("v334", "v341") and gen_head_mask < 0 and (m.head_mask & 7) != 0 and (m.head_mask & 8) != 0:
+    if backend in ("v334", "v34", "v341") and gen_head_mask < 0 and (m.head_mask & 7) != 0 and (m.head_mask & 8) != 0:
         modes.append(("greedy_h3", 1, bw_def, 0, 8))
 
     def _gen(ps: list[np.ndarray], tk: int, bw: int, nr: int, ghm: int, sd: int) -> tuple[np.ndarray, float]:
-        if backend in ("v334", "v341"):
+        if backend in ("v334", "v34", "v341"):
             return m.generate_batch(
                 ps, aux, sig, lsig, elut,
                 gen_len=gen_len, top_k=tk, beam_w=bw, no_repeat_ngram=nr,
@@ -1206,7 +1232,7 @@ def run_rollouts(
 
     for mname, tk, bw, nr, ghm in modes:
         out, us_tok = _gen(p_arrays, tk, bw, nr, ghm, 3400 + tk * 17 + nr)
-        ghm_sfx = f", gen_hm={ghm}" if (backend in ("v334", "v341") and ghm >= 0) else ""
+        ghm_sfx = f", gen_hm={ghm}" if (backend in ("v334", "v34", "v341") and ghm >= 0) else ""
         tee.write(f"--- {mname.upper()} ({us_tok:.1f} us/tok, pure-int 0-FP{ghm_sfx}) ---")
         for pt, row in zip(raw_prompts, out):
             txt = "".join(vocab[int(t)] for t in row.tolist())
@@ -1375,6 +1401,13 @@ def _eval_and_report_final(
                 v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
                 attn_win=256, h2_win=128, h3_win=0, h3_scale=64, bench_standalone=True,
             )
+            ev_h3 = None
+            if backend == "v34" and (saved_hm & 7) != 0 and (saved_hm & 8) != 0:
+                m2.head_mask = 8
+                ev_h3 = m2.eval_stream(
+                    v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                    attn_win=0, h2_win=0, h3_win=h3_win, h3_scale=64, bench_standalone=True,
+                )
             m2.head_mask = 0
             ev_noh = m2.eval_stream(
                 v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
@@ -1389,20 +1422,31 @@ def _eval_and_report_final(
                 "no_heads_t1": round(ev_noh["t1"], 2),
                 "no_heads_us": round(ev_noh["us_sa"], 2),
             }
+            h3_part = ""
+            if ev_h3 is not None:
+                abl["h3_only_nat64"] = round(ev_h3["bpb_nat64"], 4)
+                abl["h3_only_t1"] = round(ev_h3["t1"], 2)
+                abl["h3_only_us"] = round(ev_h3["us_sa"], 2)
+                h3_part = (
+                    f"H3-only (hm=8): nat64={ev_h3['bpb_nat64']:.4f} "
+                    f"(T1={ev_h3['t1']:.2f}%, {ev_h3['us_sa']:.2f} us/tok) | "
+                )
             tee.write(
                 f"  [Ablation Val-100K] W=256 noH3: nat64={ev_w256['bpb_nat64']:.4f} "
                 f"(T1={ev_w256['t1']:.2f}%, {ev_w256['us_sa']:.2f} us/tok) | "
+                f"{h3_part}"
                 f"Backbone-only (hm=0): nat64={ev_noh['bpb_nat64']:.4f} "
                 f"(T1={ev_noh['t1']:.2f}%, {ev_noh['us_sa']:.2f} us/tok)"
             )
 
     held_stats = {}
     if not args.skip_rollouts:
-        ghm_val = (
-            int(getattr(args, "v334_gen_head_mask", -1))
-            if backend == "v334"
-            else int(getattr(args, "v341_gen_head_mask", -1))
-        )
+        if backend == "v334":
+            ghm_val = int(getattr(args, "v334_gen_head_mask", -1))
+        elif backend == "v34":
+            ghm_val = int(getattr(args, "v34_gen_head_mask", -1))
+        else:
+            ghm_val = int(getattr(args, "v341_gen_head_mask", -1))
         held_stats = run_rollouts(
             m2, backend, label, bpe2, aux2, va_ids, sig, lsig, elut,
             attn_win=attn_win, h2_win=h2_win, h3_win=h3_win,
@@ -1763,9 +1807,15 @@ def train_v34(
     bc = args.v34_batch_chunks if args.v34_batch_chunks > 0 else ((max(8, T) + T - 1) // T) * T
     cc = int(args.v34_coarse_cut)
 
+    wb = int(args.v34_w_bits)
+    hb = int(args.v34_head_bits)
+    use_shift = 1 if args.v34_shift else 0
+    spatial_bp = 1 if args.v34_spatial_bp else 0
+
     L, H, F, fl0 = pick_v34_config(
         V, tree, bpe_b, args.max_bytes, args.budget_mode, args.head_mask,
         cc, args.v34_layers, args.v34_hidden, args.v34_fine_layers, args.v34_fine_l0,
+        w_bits=wb, head_bits=hb,
     )
     m = V34HybridModel(
         lib, tree, V=V, H=H, n_layers=L, fine_layers=F, fine_l0=fl0,
@@ -1775,15 +1825,26 @@ def train_v34(
         rsh_f=(args.v34_rsh_f if args.v34_rsh_f > 0 else None),
         init_emb=(None if args.no_svd_emb else data["emb"]),
         seed=args.seed,
+        w_bits=wb,
+        head_bits=hb,
+        use_shift=use_shift,
+        spatial_bp=spatial_bp,
     )
     acct = format_v34_accounting(m, V, tree, bpe_b, args.attn_win, args.h3_win)
     checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
     assert checked <= args.max_bytes, f"v34 exceeded budget: {checked} > {args.max_bytes}"
     pname = f"mingru{L}_H{H}_f{F}_fl{fl0}_cc{cc}"
+    if wb != 8 or hb != 8:
+        pname += f"_w{wb}h{hb}"
+    if use_shift:
+        pname += "_sh"
+    if spatial_bp:
+        pname += "_sbp"
 
     tee.write("\n" + "=" * 100)
     tee.write(
-        f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | simd={simd_name} | "
+        f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | params={m.param_count()/1e3:.1f}k | "
+        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} | simd={simd_name} | "
         f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
         f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
@@ -1792,7 +1853,7 @@ def train_v34(
         f"  Footprint: core={acct['core_model_bytes']:,} B + BPE={acct['bpe_bytes']:,} B = "
         f"{acct['strict_total_bytes']:,} B ({acct['strict_total_bytes']/1024:.2f} KiB <= "
         f"{args.max_bytes/1024:.2f} KiB, mode={args.budget_mode}) | "
-        f"derived_RAM={acct['derived_ram_bytes']/1024:.1f} KiB | "
+        f"derived_RAM={acct['derived_ram_bytes']/1024:.1f} KiB (0 B unpack) | "
         f"state_RAM={acct['state_ram_bytes']/1024:.1f} KiB (rnn={acct['rnn_state_bytes']} B)"
     )
     tee.write("=" * 100)
@@ -2055,7 +2116,12 @@ def cmd_generate(args: argparse.Namespace) -> None:
     tee = _Tee(Path(args.out_log) if args.out_log else None, append=args.append_log)
     prompts = [p.strip() for p in args.prompts.split("||") if p.strip()] if args.prompts else None
     label = f"{backend} {meta['preset']} (V={meta['vocab_size']}, {meta['total_bytes']/1024:.1f} KiB)"
-    ghm_val = args.v334_gen_head_mask if backend == "v334" else args.v341_gen_head_mask
+    if backend == "v334":
+        ghm_val = args.v334_gen_head_mask
+    elif backend == "v34":
+        ghm_val = args.v34_gen_head_mask
+    else:
+        ghm_val = args.v341_gen_head_mask
     run_rollouts(
         m, backend, label, bpe, aux, np.zeros(0, dtype=np.uint16), sig, lsig, elut,
         attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win,
@@ -2214,10 +2280,20 @@ def main() -> None:
 
     # v34 integer-minGRU bridge knobs
     ap.add_argument("--v34-epochs", type=int, default=0, help="Override epoch count for v34 (0 = use --epochs)")
-    ap.add_argument("--v34-layers", type=int, default=0, help="Override v34 L (1..4; 0 = auto)")
+    ap.add_argument("--v34-layers", type=int, default=0, help="Override v34 L (1..8; 0 = auto)")
     ap.add_argument("--v34-hidden", type=int, default=0, help="Override v34 H (mult of 16; 0 = auto)")
     ap.add_argument("--v34-fine-layers", type=int, default=0, help="Override v34 fine_layers (0 = auto)")
     ap.add_argument("--v34-fine-l0", type=int, default=0, help="Start layer for fine readout (0=bottom, -1=top)")
+    ap.add_argument("--v34-w-bits", type=int, choices=[4, 8], default=8,
+                    help="v34 TokEmb and minGRU weight precision (4=row-scaled packed int4, 8=int8; default: 8)")
+    ap.add_argument("--v34-head-bits", type=int, choices=[4, 8], default=8,
+                    help="v34 SemFreq tree head precision (4=row-scaled packed int4, 8=int8; default: 8)")
+    ap.add_argument("--v34-shift", action="store_true",
+                    help="Enable zero-byte 75/25 1-token channel shift on every v34 layer")
+    ap.add_argument("--v34-spatial-bp", action="store_true",
+                    help="Enable same-timestep instantaneous cross-layer gradient in v34 (strictly 0 BPTT)")
+    ap.add_argument("--v34-gen-head-mask", type=int, default=-1,
+                    help="Override head mask during v34 generation (-1=model default, 8=H3-only, 0=backbone-only)")
     ap.add_argument("--v34-coarse-cut", type=int, choices=[4, 5, 6, 7, 8, 9, 10], default=8,
                     help="Depth cutoff between coarse (all L layers) and fine (F layers) tree bands (default: 8)")
     ap.add_argument("--v34-chunk-len", type=int, default=256, help="v34/v341 RTRL chunk length (default: 256)")

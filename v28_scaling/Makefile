@@ -146,7 +146,7 @@ audit-fp-v34-hybrid: libv34_hybrid.so
 v34-hybrid: libv34_hybrid.so audit-fp-v34-hybrid
 
 test-v34-hybrid: v34-hybrid
-	$(PYTHON) -m py_compile ../tsetlin_lm_v34_hybrid.py ../cp1_chat_demo.py ../cp1_gpt_baseline.py
+	$(PYTHON) -m py_compile ../tsetlin_lm_v34_hybrid.py ../tinystories_300k_bench.py ../cp1_chat_demo.py ../cp1_gpt_baseline.py
 	$(PYTHON) ../tsetlin_lm_v34_hybrid.py --help > /dev/null
 	$(PYTHON) ../cp1_chat_demo.py --help > /dev/null
 	$(PYTHON) ../tsetlin_lm_v34_hybrid.py --mode verify
