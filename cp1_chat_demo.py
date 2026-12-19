@@ -539,6 +539,12 @@ def load_cp1_bundle(path: Path) -> tuple[str, FastWordBoundaryBPE, dict, dict, A
         m_dict = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
         m = V34HybridModel.from_payload(lib, tree, m_dict)
         return backend, bpe, tree, aux, m, meta
+    elif backend == "v341":
+        from tsetlin_lm_v34_1 import V341Model, load_v341_kernel
+        lib = load_v341_kernel()
+        m_dict = {k[2:]: z[k] for k in z.files if k.startswith("m_")}
+        m = V341Model.from_payload(lib, m_dict)
+        return backend, bpe, tree, aux, m, meta
     elif backend == "gpt":
         from cp1_gpt_baseline import CP1GPTModel
         m_dict = {k[2:]: z[k] for k in z.files if k.startswith("m_")}

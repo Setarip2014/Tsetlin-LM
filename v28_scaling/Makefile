@@ -36,7 +36,7 @@ CFLAGS    := -O3 $(ARCH_FLAGS) $(OMP_CFLAGS) $(WARN_FLAGS) -shared -fPIC -I.
 LDFLAGS   := $(OMP_LDFLAGS)
 NVCCFLAGS := -O3 -arch=$(CUDA_ARCH) -Xcompiler -fPIC -shared -I.
 
-.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 v34 v34-cpu test-v34 test-v34-cpu v34-hybrid audit-fp-v34-hybrid test-v34-hybrid clean
+.PHONY: all cpu cuda cuda-v30 audit-fp test-cpu test-gpu test-v30 test-v31 test-v32 v33_3 audit-fp-v33_3 test-v33_3 v34 v34-cpu test-v34 test-v34-cpu v34-hybrid audit-fp-v34-hybrid test-v34-hybrid v34-1 audit-fp-v34-1 test-v34-1 clean
 
 all: cpu
 
@@ -151,5 +151,22 @@ test-v34-hybrid: v34-hybrid
 	$(PYTHON) ../cp1_chat_demo.py --help > /dev/null
 	$(PYTHON) ../tsetlin_lm_v34_hybrid.py --mode verify
 
+libv34_1.so: ../tsetlin_v34_1_kernel.c v28_integer_math.h
+	$(CC) $(CFLAGS) -I.. -o $@ ../tsetlin_v34_1_kernel.c $(LDFLAGS)
+
+audit-fp-v34-1: libv34_1.so
+	@echo "[v34.1] Auditing libv34_1.so for floating-point instructions ($(UNAME_S)/$(UNAME_M))..."
+	@FP_CNT=$$(objdump -d libv34_1.so | awk '/^[[:space:]]*[0-9a-f]+:/ { m=$$0; sub(/^[^:]+:[[:space:]]*([0-9a-f]+[[:space:]]+)+/, "", m); split(m, a, /[[:space:]]+/); op=a[1]; if (op == "fmov" && m ~ /(^|[^a-zA-Z0-9_])([wx][0-9]+|[wx]zr)([^a-zA-Z0-9_]|$$)/) next; if (op ~ /^(v?(add|sub|mul|div|fmadd|fmsub|fnmadd|fnmsub|sqrt|rsqrt|rcp|min|max|u?comi|cvt|round|hadd|hsub|dp|blend)[ps][sd]|f(add|sub|mul|div|madd|msub|nmadd|nmsub|sqrt|cmp|cmpe|cvt|mov|abs|neg|min|max|csel|rint|ld|st|com|chs|init|cw)|[su]cvtf)/) c++ } END { print c+0 }'); \
+	KW_CNT=$$(grep -nE '\b(float|double)\b' ../tsetlin_v34_1_kernel.c | wc -l); \
+	echo "  FP instruction count = $$FP_CNT | FP keyword count = $$KW_CNT"; \
+	test "$$FP_CNT" -eq 0 && test "$$KW_CNT" -eq 0
+
+v34-1: libv34_1.so audit-fp-v34-1
+
+test-v34-1: v34-1
+	$(PYTHON) -m py_compile ../tsetlin_lm_v34_1.py ../tinystories_300k_bench.py ../cp1_chat_demo.py
+	$(PYTHON) ../tsetlin_lm_v34_1.py --help > /dev/null
+	$(PYTHON) ../tsetlin_lm_v34_1.py --mode verify
+
 clean:
-	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so libv33_3_omp.so libv34_scan_cpu.so libv34_scan_cuda.so libv34_hybrid.so
+	rm -f libv28_prefilter.so libv28_cuda.so libv30_cuda.so libv33_3_omp.so libv34_scan_cpu.so libv34_scan_cuda.so libv34_hybrid.so libv34_1.so
