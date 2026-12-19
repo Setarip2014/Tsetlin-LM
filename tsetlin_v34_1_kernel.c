@@ -387,16 +387,21 @@ static inline void v341_quant_row(
         *scale_out = (uint8_t)sq1;
     } else if (w_mode == 4) {
         int32_t amax = 0;
+        int64_t sum_abs = 0;
         for (int j = 0; j < cols; j++) {
             int32_t w = (int32_t)w_q6[j];
             int32_t a = (w >= 0) ? w : -w;
             if (a > amax) amax = a;
+            sum_abs += a;
         }
-        int32_t sq1 = (amax + 16) >> 5;
+        int32_t mean_abs = (int32_t)(sum_abs / (int64_t)cols);
+        int32_t clip = mean_abs * 3;
+        if (clip < 32 || clip > amax) clip = amax;
+        int32_t sq1 = (clip + 16) >> 5;
         if (sq1 < 1) sq1 = 1;
         else if (sq1 > 255) sq1 = 255;
         *scale_out = (uint8_t)sq1;
-        int32_t denom = sq1 * 32; /* amax in Q6 ~ sq1 * 32 */
+        int32_t denom = sq1 * 32; /* clip in Q6 ~ sq1 * 32 */
         int32_t half = denom >> 1;
         for (int j = 0; j < cols; j++) {
             int32_t num = (int32_t)w_q6[j] * 7;
@@ -1021,7 +1026,7 @@ static inline void v341_backbone_step_eval(
     const int rb_D = v341_row_bytes(D, m->w_mode);
     const int rb_H = v341_row_bytes(H, m->w_mode);
     const int rb_E = v341_row_bytes(D, m->e_mode);
-    const int half_D = D >> 1;
+    const int half_D = D - (D >> 2); /* 75 pct current x_t, 25 pct lagged x_{t-1} */
 
     int8_t  x0[V341_MAX_D];
     int32_t res[V341_MAX_D];
@@ -1329,7 +1334,7 @@ static void v341_run_chunk(
     int32_t start, int32_t end, int32_t overlap, int use_rtrl, int update_backbone
 ) {
     const int L = m->L, D = m->D, H = m->H, C = m->C, M = m->M;
-    const int half_D = D >> 1;
+    const int half_D = D - (D >> 2); /* 75 pct current x_t, 25 pct lagged x_{t-1} */
     const int use_h3 = (m->head_mask & 8) != 0 && m->h3_win > 0;
     const int div_w = (m->w_mode == 4) ? 14 : ((m->w_mode == 2) ? 2 : 1);
     const size_t LD  = (size_t)L * D;
@@ -1655,6 +1660,7 @@ static void v341_run_chunk(
 
         int32_t err_t[V341_MAX_M];
         const int div_e = (m->e_mode == 4) ? 14 : 1;
+        const int dsh_tok = m->rsh_tok - m->rsh_cls;
         for (int j = 0; j < M; j++) {
             int32_t et = ((j == m_tgt) ? 256 : 0) - p_t[j];
             err_t[j] = et;
@@ -1665,6 +1671,8 @@ static void v341_run_chunk(
             v341_outer_add_shr(wk->A_E + (size_t)tok * D, u_vec, D, et, 4);
             if (update_backbone) {
                 int32_t g_m = (div_e == 1) ? et : ((et * (int32_t)tw->S_E[tok]) / div_e);
+                if (dsh_tok > 0) g_m = v28_shr_trunc(g_m, dsh_tok);
+                else if (dsh_tok < 0) g_m <<= (-dsh_tok);
                 v341_outer_add_shr(d_u, tw->E_q + (size_t)tok * D, D, g_m, 6);
             }
         }
