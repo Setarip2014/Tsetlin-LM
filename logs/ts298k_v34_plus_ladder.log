@@ -171,3 +171,26 @@ Note: r3b_nibble_gptq_coarse (33.2s CPU, C_err=0, reload_parity=OK) added 583 CV
       15 coarse nodes (held-in 16-window CV predicted -0.00118 BPB; untouched official Val-Full improved -0.0013 BPB vs r3a to
       0.9963, total -0.0055 Val-Full / -0.0057 Val-100K / -0.0067 backbone-only noH, PPL=6.51, 4.74 us/tok, 0 extra bytes).
 
+# =========================================================================================================================
+# v34++ Stage 3 Scale-Ceiling Unlock (--v34-i4-cap-q6 14280 @ 25d2f05) + WSP r3b Integer GPTQ Polish (294.48 KiB strict)
+# Resumed from Stage 2 Q6+L1-Adam state (450M -> 600M, bc=24, 55.1k tok/s, lr 24->2, wd 14->18, 0 FP, 0 BPTT, reload_parity=OK)
+# =========================================================================================================================
+Run (all 294.48 KiB strict, V=512, 0 FP)      | Edited / Toks | Val-Full (d07 / d8p)     | Val-100K | noH 100K |  PPL |    T1 | 1c us/tok | 50x80 Loop / ZeroLoop / TopicRet
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Stage 3 cap=8128  (control, +150M = 600M)     | +150M SGD     | 1.0017 (0.9319 / 0.0698) |   0.9692 |   0.9921 | 6.58 | 50.72%|      4.93 | -
+Stage 3 cap=14280 (unlocked, +150M = 600M)    | +150M SGD     | 0.9971 (0.9280 / 0.0691) |   0.9635 |   0.9857 | 6.52 | 50.74%|      4.93 | 28.9% / 10.0% / 46.0% (QB 58%)
+Stage 3 cap=14280 + WSP r3b (955 Wc4 flips)   | 1,497 (0.26%) | 0.9948 (0.9256 / 0.0692) |   0.9613 |   0.9833 | 6.49 | 50.87%|      5.30 | 20.1% / 22.0% / 56.0% (QB 58%)
+===========================================================================================================================================================================
+--- Stage 3 cap=14280 Key Shards (resumed from 450M Stage 2 init=1.0017, 2728.8s total) ---
+  sh  1/15 (460M, lr=1.00 [24/32/36/12] wd=14) | Val nat64=1.0381 | PPL=7.04 | T1=49.44%
+  sh  6/15 (510M, lr=0.74 [18/24/27/ 9] wd=14) | Val nat64=1.0245 | PPL=6.86 | T1=49.41%
+  sh 10/15 (550M, lr=0.34 [ 8/11/12/ 4] wd=16) | Val nat64=1.0129 | PPL=6.72 | T1=49.87%
+  sh 12/15 (570M, lr=0.18 [ 4/ 6/ 6/ 2] wd=16) | Val nat64=0.9986 (d07=0.9292+d8p=0.0693) | PPL=6.54 | T1=50.78% *
+  sh 15/15 (600M, lr=0.08 [ 2/ 3/ 3/ 1] wd=18) | Val nat64=0.9971 (d07=0.9280+d8p=0.0691) | PPL=6.52 | T1=50.74% *
+  Val-Full: 0.9971 (tau=64) | Val-100K: 0.9635 (T1=51.26%) | Val-12K: 0.9974 (T1=49.70%) | W=256 noH3=0.9684 | H3=0.9778 | noH=0.9857
+  Note: After cap=14280 training, Wcs_med(L0..3) naturally ramped from 145/145/145/145 -> 197/220/253/255 (L3 tapped 255 ->
+        rsh_c=9 is an immediate next-session clue for even more headroom).
+  Note: WSP r3b on top of cap=14280 (33.9s CPU, 64x4096 strat train toks, C_err=0, reload_parity=OK) flipped 955 Wc_4 nibbles
+        across 35 coarse nodes (cv_chk=-0.00199 BPB; actual untouched Val-Full -0.0023 BPB -> 0.9948, PPL=6.49, T1=50.87%,
+        Val-100K=0.9613, noH=0.9833) while cutting 50x80 greedy 4g-Loop 28.9%->20.1% (-8.9%), 2.2x ZeroLoop (10%->22%),
+        and +10% TopicRet (46%->56%).
