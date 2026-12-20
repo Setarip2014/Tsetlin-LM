@@ -947,6 +947,148 @@ def _solve_node_convex_newton(
     return b_new, s_new, gain_bits
 
 
+def _polish_node_nibbles_gptq(
+    y_flat: np.ndarray,
+    pos: np.ndarray,
+    l0: int,
+    M_ly: int,
+    W_minus_1: int,
+    q0: np.ndarray,
+    D_init: np.ndarray,
+    b_init: int,
+    s_init: np.ndarray,
+    hoff: np.ndarray,
+    y_f64: np.ndarray,
+    rsh: int,
+    fit_scales: bool,
+    prior_b: float,
+    prior_s: float,
+    max_db: int,
+    max_ds: int,
+    max_scale: int,
+    n_passes: int,
+    max_dq: int,
+    lam_q: float,
+    min_coord_nats: float,
+    cv_min_bits: float,
+    min_gain_bits: float,
+) -> tuple[np.ndarray, int, np.ndarray, float, float, int]:
+    """Held-in CV-guarded exact discrete int4 nibble Gauss-Seidel / GPTQ coordinate descent on one SemFreq node."""
+    H = q0.shape[1]
+    D_dim = M_ly * H
+    shift = rsh + 3
+    win_id = pos // W_minus_1
+    chk_mask = (win_id & 3) == 3
+    fit_mask = ~chk_mask
+    n_fit = int(np.sum(fit_mask))
+    n_chk = int(np.sum(chk_mask))
+    if n_fit < 400 or n_chk < 100:
+        return q0, b_init, s_init, 0.0, 0.0, 0
+
+    fit_idx = np.nonzero(fit_mask)[0]
+    q_ref = q0.reshape(-1).astype(np.int32)
+    q_cur = q0.copy()
+    b_cur = int(b_init)
+    s_cur = s_init.astype(np.int32).copy()
+    D_cur = D_init
+
+    base_cur = b_cur + _shr_round_np((D_cur * s_cur[None, :]).sum(axis=1), shift)
+    tot_cur = np.clip(base_cur + hoff, -512, 512)
+    nll_fit_cur = _nll_bits_i32(tot_cur[fit_mask], y_f64[fit_mask])
+    nll_chk_cur = _nll_bits_i32(tot_cur[chk_mask], y_f64[chk_mask])
+    tot_fit_gain = 0.0
+    tot_chk_gain = 0.0
+
+    for _p in range(max(1, int(n_passes))):
+        c_flat = np.repeat(s_cur.astype(np.float64) / (64.0 * float(1 << shift)), H)
+        g_raw = np.zeros(D_dim, dtype=np.float64)
+        A_raw = np.zeros((D_dim, D_dim), dtype=np.float64)
+        for cs in range(0, n_fit, 16384):
+            sl = fit_idx[cs : cs + 16384]
+            Y_f32 = y_flat[pos[sl], l0 : l0 + M_ly, :].reshape(len(sl), D_dim).astype(np.float32)
+            z = tot_cur[sl].astype(np.float64) / 64.0
+            prob = 1.0 / (1.0 + np.exp(-z))
+            res = (prob - y_f64[sl]).astype(np.float32)
+            sw = np.sqrt(np.maximum(prob * (1.0 - prob), 1e-6)).astype(np.float32)
+            with np.errstate(all="ignore"):
+                g_raw += (Y_f32.T @ res).astype(np.float64)
+                Yw = Y_f32 * sw[:, None]
+                A_raw += (Yw.T @ Yw).astype(np.float64)
+
+        g = g_raw * c_flat
+        A = A_raw * (c_flat[:, None] * c_flat[None, :])
+        diag_A = np.diag(A).copy()
+
+        q_flat = q_cur.reshape(-1).astype(np.int32).copy()
+        dq_ref = (q_flat - q_ref).astype(np.float64)
+        grad_cur = g.copy()
+
+        for _sw in range(4):
+            eff_g = grad_cur + lam_q * dq_ref
+            prio = np.abs(eff_g) / np.sqrt(diag_A + lam_q + 1e-12)
+            order = np.argsort(-prio)
+            sw_flips = 0
+            for j in order.tolist():
+                gj = float(grad_cur[j]) + lam_q * float(dq_ref[j])
+                aj = float(diag_A[j]) + lam_q
+                step = -gj / aj
+                q_lo = max(-7, int(q_ref[j]) - max_dq)
+                q_hi = min(7, int(q_ref[j]) + max_dq)
+                q_new = int(np.clip(int(round(float(q_flat[j]) + step)), q_lo, q_hi))
+                d = q_new - int(q_flat[j])
+                if d == 0:
+                    continue
+                dec_nats = -(gj * float(d) + 0.5 * aj * float(d * d))
+                if dec_nats > min_coord_nats:
+                    q_flat[j] = q_new
+                    dq_ref[j] += float(d)
+                    grad_cur += A[:, j] * float(d)
+                    sw_flips += 1
+            if sw_flips == 0:
+                break
+
+        if np.array_equal(q_flat, q_cur.reshape(-1)):
+            break
+
+        q_cand = q_flat.reshape(M_ly, H).astype(np.int8)
+        cnt = len(pos)
+        D_cand = np.empty((cnt, M_ly), dtype=np.int32)
+        for cs in range(0, cnt, 32768):
+            ce = min(cnt, cs + 32768)
+            p_sl = pos[cs:ce]
+            with np.errstate(all="ignore"):
+                for k in range(M_ly):
+                    D_cand[cs:ce, k] = y_flat[p_sl, l0 + k, :].astype(np.int32) @ q_cand[k].astype(np.int32)
+
+        b_cand, s_cand, _ = _solve_node_convex_newton(
+            D_cand[fit_mask], b_cur, s_cur, hoff[fit_mask], y_f64[fit_mask], rsh,
+            fit_scales=fit_scales, prior_b=prior_b, prior_s=prior_s,
+            max_db=max_db, max_ds=max_ds, max_scale=max_scale,
+            min_gain_bits=0.0,
+        )
+        base_cand = b_cand + _shr_round_np((D_cand * s_cand[None, :]).sum(axis=1), shift)
+        tot_cand = np.clip(base_cand + hoff, -512, 512)
+        nll_fit_1 = _nll_bits_i32(tot_cand[fit_mask], y_f64[fit_mask])
+        nll_chk_1 = _nll_bits_i32(tot_cand[chk_mask], y_f64[chk_mask])
+        dg_fit = nll_fit_cur - nll_fit_1
+        dg_chk = nll_chk_cur - nll_chk_1
+        if dg_fit >= min_gain_bits and dg_chk >= cv_min_bits:
+            q_cur = q_cand
+            b_cur = b_cand
+            s_cur = s_cand
+            D_cur = D_cand
+            tot_cur = tot_cand
+            nll_fit_cur = nll_fit_1
+            nll_chk_cur = nll_chk_1
+            tot_fit_gain += dg_fit
+            tot_chk_gain += dg_chk
+        else:
+            break
+
+    n_flipped = int(np.sum(q_cur != q0))
+    return q_cur, b_cur, s_cur, tot_fit_gain, tot_chk_gain, n_flipped
+
+
 def apply_wsp_patch(
     m: V34HybridModel,
     ops: list[dict[str, Any]],
@@ -1126,6 +1268,15 @@ def apply_wsp_patch(
             max_ds = int(op.get("max_ds", 80))
             max_scale = int(op.get("max_scale", 255))
             min_gain_bits = float(op.get("min_gain_bits", 1.0))
+            # Optional Stage 2: held-in CV-guarded discrete int4 nibble GPTQ coordinate descent
+            polish_nibbles = bool(op.get("polish_nibbles", False))
+            polish_fine = bool(op.get("polish_fine", False))
+            nibble_passes = int(op.get("nibble_passes", 2))
+            nibble_max_dq = int(op.get("nibble_max_dq", 2))
+            nibble_lam_q = float(op.get("nibble_lam_q", 2.0))
+            nibble_min_vis = int(op.get("nibble_min_visits", 1500))
+            nibble_min_coord_nats = float(op.get("nibble_min_coord_nats", 0.35))
+            nibble_cv_min_bits = float(op.get("nibble_cv_min_bits", 0.50))
 
             t0 = time.perf_counter()
             ids_2d, rst_2d = sample_stratified_train_windows(tr_mm, nl_id, n_win, win_len)
@@ -1190,8 +1341,11 @@ def apply_wsp_patch(
             ends = np.searchsorted(all_nd, np.arange(nn), side="right")
 
             tot_gain_bits = 0.0
+            tot_nib_fit_bits = 0.0
+            tot_nib_chk_bits = 0.0
             n_bc_ch = n_bf_ch = n_wcs_ch = n_wfs_ch = 0
             n_wcs_gt145 = n_wfs_gt145 = 0
+            n_nib_nodes = n_nib_flips = 0
             top_gains: list[tuple[float, str]] = []
             max_c_err = 0
 
@@ -1210,23 +1364,27 @@ def apply_wsp_patch(
                 lb = all_lb[s_i:e_i]
 
                 if isf:
+                    l0_nd = m.fine_l0
                     M_ly = m.fine_layers
                     rsh = m.rsh_f
                     b0 = int(m.bf_8[bi])
                     s0 = wfs[bi].astype(np.int32).copy()
-                    D = np.empty((cnt, M_ly), dtype=np.int32)
-                    with np.errstate(all="ignore"):
-                        for kl in range(M_ly):
-                            D[:, kl] = y_flat[pos, m.fine_l0 + kl, :].astype(np.int32) @ wf_r[bi, kl, :].astype(np.int32)
+                    q0_nd = wf_r[bi]
                 else:
+                    l0_nd = 0
                     M_ly = m.L
                     rsh = m.rsh_c
                     b0 = int(m.bc_8[bi])
                     s0 = wcs[bi].astype(np.int32).copy()
-                    D = np.empty((cnt, M_ly), dtype=np.int32)
+                    q0_nd = wc_r[bi]
+
+                D = np.empty((cnt, M_ly), dtype=np.int32)
+                for cs in range(0, cnt, 32768):
+                    ce = min(cnt, cs + 32768)
+                    p_sl = pos[cs:ce]
                     with np.errstate(all="ignore"):
-                        for l in range(M_ly):
-                            D[:, l] = y_flat[pos, l, :].astype(np.int32) @ wc_r[bi, l, :].astype(np.int32)
+                        for k_ly in range(M_ly):
+                            D[cs:ce, k_ly] = y_flat[p_sl, l0_nd + k_ly, :].astype(np.int32) @ q0_nd[k_ly].astype(np.int32)
 
                 # Verify exact 0-LSB parity against C hm=0 logits on every visit
                 base_0 = b0 + _shr_round_np((D * s0[None, :]).sum(axis=1), rsh + 3)
@@ -1242,7 +1400,31 @@ def apply_wsp_patch(
                     max_db=max_db, max_ds=max_ds, max_scale=max_scale,
                     min_gain_bits=min_gain_bits,
                 )
-                if gain_bits <= 0.0:
+
+                q_new = q0_nd
+                n_fl = 0
+                nib_chk = 0.0
+                if polish_nibbles and cnt >= nibble_min_vis and ((not isf) or polish_fine):
+                    q_cand, b_cand, s_cand, dg_fit, dg_chk, n_fl = _polish_node_nibbles_gptq(
+                        y_flat, pos, l0_nd, M_ly, W - 1, q0_nd, D, b_new, s_new, hoff, y_f64, rsh,
+                        fit_scales=fit_scales, prior_b=prior_b, prior_s=prior_s,
+                        max_db=max_db, max_ds=max_ds, max_scale=max_scale,
+                        n_passes=nibble_passes, max_dq=nibble_max_dq, lam_q=nibble_lam_q,
+                        min_coord_nats=nibble_min_coord_nats, cv_min_bits=nibble_cv_min_bits,
+                        min_gain_bits=min_gain_bits,
+                    )
+                    if n_fl > 0:
+                        q_new = q_cand
+                        b_new = b_cand
+                        s_new = s_cand
+                        gain_bits += dg_fit + dg_chk
+                        tot_nib_fit_bits += dg_fit
+                        tot_nib_chk_bits += dg_chk
+                        nib_chk = dg_chk
+                        n_nib_nodes += 1
+                        n_nib_flips += n_fl
+
+                if gain_bits <= 0.0 and n_fl == 0:
                     continue
                 tot_gain_bits += gain_bits
                 tag = f"{'F' if isf else 'C'}{bi:3d}(nd={nd:3d},cnt={cnt:5d})"
@@ -1258,6 +1440,11 @@ def apply_wsp_patch(
                             edited += 1
                             if int(s_new[kl]) > 145:
                                 n_wfs_gt145 += 1
+                        if n_fl > 0 and not np.array_equal(q_new[kl], q0_nd[kl]):
+                            pk = pack_row_i4_raw_np(q_new[kl])
+                            assert np.array_equal(unpack_row_i4_raw_np(pk, H), q_new[kl]), "Wf int4 repack parity failed!"
+                            m.Wf_4[bi, kl * rb_h : (kl + 1) * rb_h] = pk
+                            edited += int(np.sum(q_new[kl] != q0_nd[kl]))
                 else:
                     if b_new != b0:
                         m.bc_8[bi] = b_new
@@ -1270,18 +1457,29 @@ def apply_wsp_patch(
                             edited += 1
                             if int(s_new[l]) > 145:
                                 n_wcs_gt145 += 1
+                        if n_fl > 0 and not np.array_equal(q_new[l], q0_nd[l]):
+                            pk = pack_row_i4_raw_np(q_new[l])
+                            assert np.array_equal(unpack_row_i4_raw_np(pk, H), q_new[l]), "Wc int4 repack parity failed!"
+                            m.Wc_4[bi, l * rb_h : (l + 1) * rb_h] = pk
+                            edited += int(np.sum(q_new[l] != q0_nd[l]))
                 sc_s = "/".join(str(int(v)) for v in s0) + "->" + "/".join(str(int(v)) for v in s_new)
-                top_gains.append((gain_bits, f"      {tag}: b {b0:+4d}->{b_new:+4d} | sc {sc_s} | save={gain_bits/tot_bytes:.5f} BPB"))
+                fl_s = f" | q_flips={n_fl:3d}(cv={nib_chk:+.1f}b)" if n_fl > 0 else ""
+                top_gains.append((gain_bits, f"      {tag}: b {b0:+4d}->{b_new:+4d} | sc {sc_s}{fl_s} | save={gain_bits/tot_bytes:.5f} BPB"))
 
             dt_opt = time.perf_counter() - t1
             top_gains.sort(key=lambda r: r[0], reverse=True)
             wcs_meds = "/".join(f"{float(np.median(m.Wcs[:, l])):.0f}" for l in range(m.L))
+            nib_s = (
+                f" | GPTQ nibbles: {n_nib_flips} flips across {n_nib_nodes} nodes "
+                f"(fit=-{tot_nib_fit_bits/(tot_bytes*0.75):.5f}, cv_chk=-{tot_nib_chk_bits/(tot_bytes*0.25):.5f} BPB)"
+                if polish_nibbles else ""
+            )
             logs.append(
                 f"  [{idx}] calibrate_head_scales_and_biases ({K}x{W}={K*W:,} stratified train toks, trace={dt_tr:.1f}s opt={dt_opt:.1f}s, C_err={max_c_err}):\n"
                 f"      train est gain=-{tot_gain_bits/tot_bytes:.5f} BPB | changed: bc={n_bc_ch} bf={n_bf_ch} "
-                f"Wcs={n_wcs_ch} (>145:{n_wcs_gt145}) Wfs={n_wfs_ch} (>145:{n_wfs_gt145}) | Wcs_med(L0..3)={wcs_meds}"
+                f"Wcs={n_wcs_ch} (>145:{n_wcs_gt145}) Wfs={n_wfs_ch} (>145:{n_wfs_gt145}) | Wcs_med(L0..3)={wcs_meds}{nib_s}"
             )
-            for _, ln in top_gains[:10]:
+            for _, ln in top_gains[:12]:
                 logs.append(ln)
         else:
             raise ValueError(f"Unknown WSP op: {kind}")
