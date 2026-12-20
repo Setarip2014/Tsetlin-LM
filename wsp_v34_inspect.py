@@ -44,9 +44,13 @@ from tinystories_300k_bench import (
     format_v34_accounting,
     run_rollouts,
 )
-from tsetlin_lm_v33_2 import extract_heldout_prompts, score_rollout_metrics
 from tsetlin_lm_v33_binary import build_sigmoid_lut_q16
-from tsetlin_lm_v33_3 import build_exp_lut_q16, build_log_sig_lut_q9
+from tsetlin_lm_v33_3 import (
+    build_exp_lut_q16,
+    build_log_sig_lut_q9,
+    extract_heldout_prompts,
+    score_rollout_metrics,
+)
 from tsetlin_lm_v34_hybrid import V34HybridModel, v34_row_bytes_i4, v34_row_bytes_mode
 
 
