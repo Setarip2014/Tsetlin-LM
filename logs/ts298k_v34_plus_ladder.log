@@ -158,9 +158,16 @@ R1 p4_freeze_breaker (6 L3 bz/gam edits)      |     6 (0.0011%)    | 1.0018 (0.9
 R2 r2a_strat_bias (32x4096 strat, bias only)  |   131 (0.0231%)    | 1.0003 (0.9306 / 0.0698)   |   0.9667 |   0.9897 | 6.56 | 50.76%|      21.6% | 60.0% (36/50)
 R2 r2b_scale145 (32x4096 strat, sc<=145)      |   256 (0.0452%)    | 1.0011 (0.9313 / 0.0698)   |   0.9675 |   0.9904 | 6.57 | 50.79%|      17.4% | 64.0% (40/50)
 R2 r2c_scale255_unlock (48x4096, sc<=255)     |   767 (0.1355%)    | 0.9977 (0.9283 / 0.0694)   |   0.9639 |   0.9864 | 6.53 | 50.80%|      20.6% | 66.0% (37/50)
+R3 r3a_scale255_unshackled (64x4096, ps=20)   |   917 (0.1620%)    | 0.9976 (0.9280 / 0.0695)   |   0.9641 |   0.9865 | 6.53 | 50.82%|      23.0% | 48.0% (42/50)
+R3 r3b_nibble_gptq_coarse (+583 Wc4 nibbles)  | 1,502 (0.2653%)    | 0.9963 (0.9268 / 0.0695)   |   0.9631 |   0.9853 | 6.51 | 50.81%|      24.5% | 50.0% (43/50)
+R3 r3c_nibble_gptq_all (+844 Wc4/Wf4 nibbles) | 1,763 (0.3114%)    | 0.9965 (0.9272 / 0.0694)   |   0.9634 |   0.9856 | 6.51 | 50.81%|      20.4% | 50.0% (36/50)
 =============================================================================================================================================================
-Note: *R1 p1/p3/p4 rollout metrics were measured on 15x80 (BASE 15x80: 4g-Loop=24.3%, QuoteBal=46.7%); BASE, p2, and all R2
-      runs were verified on 50x80 held-out val prompts (hm=8, 4.4-4.6 us/tok).
+Note: *R1 p1/p3/p4 rollout metrics were measured on 15x80 (BASE 15x80: 4g-Loop=24.3%, QuoteBal=46.7%); BASE, p2, and all R2/R3
+      runs were verified on 50x80 held-out val prompts (hm=8, 4.4-4.7 us/tok).
 Note: r2c_scale255_unlock (22.7s CPU, C_err=0, reload_parity=OK) broke < 1.0000 Val-Full BPB (-0.0041 Val-Full, -0.0050 Val-100K,
       -0.0056 backbone-only noH, +12.0% QuoteBal at natural dialogue rate hasQ=37/50) by unlocking 291 Wcs + 100 Wfs scales
       above the 145 Q6 cap (Wcs_med L0..3 shifted 145/145/145/145 -> 144/146/148/151). Stage 3 (+150M more SGD) got 0.0000 BPB.
+Note: r3b_nibble_gptq_coarse (33.2s CPU, C_err=0, reload_parity=OK) added 583 CV-guarded discrete int4 Wc_4 nibble flips across
+      15 coarse nodes (held-in 16-window CV predicted -0.00118 BPB; untouched official Val-Full improved -0.0013 BPB vs r3a to
+      0.9963, total -0.0055 Val-Full / -0.0057 Val-100K / -0.0067 backbone-only noH, PPL=6.51, 4.74 us/tok, 0 extra bytes).
+
