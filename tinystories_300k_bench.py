@@ -1897,12 +1897,41 @@ def train_v34(
 
     tag_sfx = f"_{args.tag}" if args.tag else ""
     ckpt_path = Path(args.ckpt_dir) / f"ts300k_v34_{pname}_hm{args.head_mask}_v{V}_{args.case}{tag_sfx}.npz"
+    train_ckpt_out = Path(args.v34_save_train_ckpt) if args.v34_save_train_ckpt else None
     best_nat = float("inf")
     final_nat = float("inf")
     best_toks = 0
     done_toks = 0
     tr_sec = 0.0
     g_sh = 0
+    saved_train_ckpt = False
+
+    if args.v34_resume_train:
+        rpath = Path(args.v34_resume_train)
+        rmeta = m.load_train_state_file(rpath, reset_opt=bool(args.v34_resume_reset_opt))
+        ev0 = m.eval_stream(
+            va_ids, va_rst, va_bytes, aux,
+            attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win, h3_scale=64,
+            bench_standalone=False,
+        )
+        best_nat = float(ev0["bpb_nat64"])
+        final_nat = best_nat
+        meta0 = {
+            "backend": "v34", "preset": pname, "family": "ts300k",
+            "source": data["source"], "vocab_size": V, "case": args.case,
+            "train_toks": int(len(tr_ids)), "epochs": int(epochs),
+            "model_bytes": acct["core_model_bytes"],
+            "extra_aux_bytes": 0,
+            "bpe_bytes": acct["bpe_bytes"],
+            "total_bytes": acct["strict_total_bytes"],
+            "val_bpb": round(best_nat, 4), "val_t1": round(ev0["t1"], 2),
+        }
+        save_cp1_bundle(ckpt_path, "v34", bpe, tree, aux, m.to_payload(), meta0)
+        tee.write(
+            f"  [Resume] Loaded full Q6+L1-Adam state from {rpath} (reset_opt={int(bool(args.v34_resume_reset_opt))}) | "
+            f"init Val nat64={best_nat:.4f} (PPL={_bpb_to_ppl(best_nat, bpt_va):.2f}, T1={ev0['t1']:.2f}%)"
+            + (f" | prev={rmeta}" if rmeta else "")
+        )
 
     for ep in range(epochs):
         ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
@@ -1914,10 +1943,10 @@ def train_v34(
             seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
             rst = _make_reset_mask(seg, nl_id, doc_reset)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=args.v34_min_lr_ratio)
-            sc = max(8, int(round(args.v34_step_cell * fac)))
-            se = max(8, int(round(args.v34_step_emb * fac)))
-            st_w = max(8, int(round(args.v34_step_tree * fac)))
-            shd = max(4, int(round(args.v34_step_head * fac)))
+            sc = max(2, int(round(args.v34_step_cell * fac))) if args.v34_step_cell > 0 else 0
+            se = max(2, int(round(args.v34_step_emb * fac))) if args.v34_step_emb > 0 else 0
+            st_w = max(2, int(round(args.v34_step_tree * fac))) if args.v34_step_tree > 0 else 0
+            shd = max(1, int(round(args.v34_step_head * fac))) if args.v34_step_head > 0 else 0
             if args.v34_wd_sh > 0 and not args.v34_no_wd_scale:
                 wd_eff = args.v34_wd_sh + max(0, int(round(-math.log2(max(fac, 1e-3)))))
             else:
@@ -1954,8 +1983,12 @@ def train_v34(
                     "bpe_bytes": acct["bpe_bytes"],
                     "total_bytes": acct["strict_total_bytes"],
                     "val_bpb": round(nat, 4), "val_t1": round(ev["t1"], 2),
+                    "best_toks": int(best_toks),
                 }
                 save_cp1_bundle(ckpt_path, "v34", bpe, tree, aux, m.to_payload(), meta)
+                if train_ckpt_out is not None:
+                    m.save_train_state(train_ckpt_out, meta_json=json.dumps(meta))
+                    saved_train_ckpt = True
                 mark = " *"
             tee.write(
                 f"  ep {ep+1}/{epochs} sh {si+1}/{n_sh} ({done_toks/1e6:5.2f}M, {dt:5.1f}s, "
@@ -1964,6 +1997,12 @@ def train_v34(
                 f"PPL={_bpb_to_ppl(nat, bpt_va):6.2f} | T1={ev['t1']:5.2f}%{mark}"
             )
             g_sh += 1
+
+    if train_ckpt_out is not None:
+        if not saved_train_ckpt and not train_ckpt_out.exists():
+            m.save_train_state(train_ckpt_out, meta_json=json.dumps({"preset": pname, "val_bpb": round(final_nat, 4)}))
+        if train_ckpt_out.exists():
+            tee.write(f"  [Train State] Best Q6+L1-Adam checkpoint: {train_ckpt_out} ({train_ckpt_out.stat().st_size / (1024*1024):.2f} MiB)")
 
     return _eval_and_report_final(
         "v34", ckpt_path, acct, data, doc_reset,
@@ -2345,6 +2384,12 @@ def main() -> None:
     ap.add_argument("--v34-in-rsh", type=int, default=0, help="Override v34 in_rsh (0 = auto)")
     ap.add_argument("--v34-rsh-c", type=int, default=0, help="Override v34 rsh_c (0 = auto)")
     ap.add_argument("--v34-rsh-f", type=int, default=0, help="Override v34 rsh_f (0 = auto)")
+    ap.add_argument("--v34-save-train-ckpt", type=str, default="",
+                    help="Optional path to save best full Q6+L1-Adam v34 training state for multi-stage resume")
+    ap.add_argument("--v34-resume-train", type=str, default="",
+                    help="Optional path to resume v34 from a saved full Q6+L1-Adam training checkpoint")
+    ap.add_argument("--v34-resume-reset-opt", action="store_true",
+                    help="Zero L1-Adam m/v buffers when resuming via --v34-resume-train")
     ap.add_argument("--no-svd-emb", action="store_true", help="Disable train-only PPMI-SVD TokEmb init for v34/v341")
 
     # v34.1 packed gated-minGRU + tied 2-level cluster knobs

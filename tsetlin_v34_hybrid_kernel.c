@@ -61,6 +61,14 @@
 #define V34_LUT_HALF     256
 #define V34_MAX_BEAM     32
 
+#if defined(__GNUC__) || defined(__clang__)
+#define V34_INLINE   static inline __attribute__((always_inline))
+#define V34_NOINLINE static __attribute__((noinline))
+#else
+#define V34_INLINE   static inline
+#define V34_NOINLINE static
+#endif
+
 /* -------------------------------------------------------------------------
  * 1. Exact Pure-Integer Primitives (ZERO FP)
  * ------------------------------------------------------------------------- */
@@ -273,7 +281,7 @@ static inline void v34_pack_row_t5(const int16_t * __restrict__ w_q6, int n, uin
 }
 
 /* Unpack raw signed trits ({-1, 0, +1}) in exact block-80/40/5 order (0 divisions: (q*171)>>9 == q/3). */
-static inline void v34_unpack_row_t5_raw(const uint8_t * __restrict__ p, int n, int8_t * __restrict__ dst_t) {
+V34_NOINLINE void v34_unpack_row_t5_raw(const uint8_t * __restrict__ p, int n, int8_t * __restrict__ dst_t) {
     int i = 0, bo = 0;
     for (; i + 80 <= n; i += 80, bo += 16) {
         const uint8_t *pb = p + bo;
@@ -344,7 +352,7 @@ static inline int32_t v34_ln_q4(uint32_t x) {
     return (q8 + 8) >> 4;
 }
 
-static inline int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * __restrict__ b, int n) {
+V34_INLINE int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * __restrict__ b, int n) {
     int i = 0;
     int32_t s = 0;
 #if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
@@ -406,7 +414,7 @@ static inline int32_t v34_dot_i8(const int8_t * __restrict__ a, const int8_t * _
 }
 
 /* Bit-exact block-32/16 signed int4 x int8 dot product (0 shuffles on NEON/AVX2, 0 B unpack). */
-static inline int32_t v34_dot_i4_i8(const uint8_t * __restrict__ p, const int8_t * __restrict__ x, int n) {
+V34_INLINE int32_t v34_dot_i4_i8(const uint8_t * __restrict__ p, const int8_t * __restrict__ x, int n) {
     int i = 0;
     int32_t s = 0;
 #if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
@@ -514,7 +522,7 @@ static inline int32_t v34_dot_i4_i8(const uint8_t * __restrict__ p, const int8_t
 }
 
 /* Bit-exact block-80/40/5 ternary (5 trits/byte) x int8 dot product (0 LUTs, 0 shuffles, 0 B unpack). */
-static inline int32_t v34_dot_t5_i8(const uint8_t * __restrict__ p, const int8_t * __restrict__ x, int n) {
+V34_NOINLINE int32_t v34_dot_t5_i8(const uint8_t * __restrict__ p, const int8_t * __restrict__ x, int n) {
     int i = 0, bo = 0;
     int32_t s = 0;
 #if defined(__AVX2__) && !defined(V34_FORCE_SCALAR)
@@ -1094,6 +1102,71 @@ typedef struct {
     int32_t wc_per_layer; /* 0 or 1 (per-layer packing & scales for Wc/Wf when head_bits <= 4) */
 } V34EvalView;
 
+V34_NOINLINE uint64_t v34_cell_fwd_eval_i4(
+    int H, int rb_w, int sh4,
+    const uint8_t * __restrict__ wz4, const uint8_t * __restrict__ wzs,
+    const uint8_t * __restrict__ wh4, const uint8_t * __restrict__ whs,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7, int8_t * __restrict__ hl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_w, x, H) * (int32_t)wzs[i], sh4);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_w, x, H) * (int32_t)whs[i], sh4);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t vi = (int32_t)tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
+V34_NOINLINE uint64_t v34_cell_fwd_eval_i8(
+    int H, int in_rsh,
+    const int8_t * __restrict__ wz, const int8_t * __restrict__ wh,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7, int8_t * __restrict__ hl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x, H), in_rsh);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x, H), in_rsh);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t vi = (int32_t)tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
+V34_NOINLINE uint64_t v34_cell_fwd_eval_t5(
+    int H, int rb_w, int sh2,
+    const uint8_t * __restrict__ wz2, const uint8_t * __restrict__ wzs,
+    const uint8_t * __restrict__ wh2, const uint8_t * __restrict__ whs,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7, int8_t * __restrict__ hl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_t5_i8(wz2 + (size_t)i * rb_w, x, H) * (int32_t)wzs[i], sh2);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_t5_i8(wh2 + (size_t)i * rb_w, x, H) * (int32_t)whs[i], sh2);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t vi = (int32_t)tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
 /* Run 1 token through L-layer minGRU + Int-RMSNorm (+ optional zero-byte residual). Writes y_cat[L*H]. */
 static inline void v34_mingru_step_eval(
     const V34EvalView *m, uint16_t tok, int8_t *h_st, int8_t *x_prev, int8_t *y_cat
@@ -1130,52 +1203,27 @@ static inline void v34_mingru_step_eval(
         const int8_t  *gm = m->gam_8 + (size_t)l * H;
         int8_t *hl = h_st + (size_t)l * H;
         int8_t *yl = y_cat + (size_t)l * H;
-        uint64_t ss = 0ULL;
-        if (w2) {
-            const uint8_t *wz2 = m->Wz_4 + (size_t)l * H * rb_w;
-            const uint8_t *wzs = m->Wzs  + (size_t)l * H;
-            const uint8_t *wh2 = m->Wh_4 + (size_t)l * H * rb_w;
-            const uint8_t *whs = m->Whs  + (size_t)l * H;
-            const int sh2 = in_rsh + 1;
-            for (int i = 0; i < H; i++) {
-                int32_t ki = bz[i] + v34_shr_round(v34_dot_t5_i8(wz2 + (size_t)i * rb_w, x, H) * (int32_t)wzs[i], sh2);
-                int32_t ui = bh[i] + v34_shr_round(v34_dot_t5_i8(wh2 + (size_t)i * rb_w, x, H) * (int32_t)whs[i], sh2);
-                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
-                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                hl[i] = hn;
-                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-            }
-        } else if (w4) {
-            const uint8_t *wz4 = m->Wz_4 + (size_t)l * H * rb_w;
-            const uint8_t *wzs = m->Wzs  + (size_t)l * H;
-            const uint8_t *wh4 = m->Wh_4 + (size_t)l * H * rb_w;
-            const uint8_t *whs = m->Whs  + (size_t)l * H;
-            const int sh4 = in_rsh + 3;
-            for (int i = 0; i < H; i++) {
-                int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_w, x, H) * (int32_t)wzs[i], sh4);
-                int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_w, x, H) * (int32_t)whs[i], sh4);
-                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
-                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                hl[i] = hn;
-                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-            }
+        uint64_t ss;
+        if (w4) {
+            ss = v34_cell_fwd_eval_i4(
+                H, rb_w, in_rsh + 3,
+                m->Wz_4 + (size_t)l * H * rb_w, m->Wzs + (size_t)l * H,
+                m->Wh_4 + (size_t)l * H * rb_w, m->Whs + (size_t)l * H,
+                bz, bh, x, m->sig_q8, m->tanh_q7, hl
+            );
+        } else if (w2) {
+            ss = v34_cell_fwd_eval_t5(
+                H, rb_w, in_rsh + 1,
+                m->Wz_4 + (size_t)l * H * rb_w, m->Wzs + (size_t)l * H,
+                m->Wh_4 + (size_t)l * H * rb_w, m->Whs + (size_t)l * H,
+                bz, bh, x, m->sig_q8, m->tanh_q7, hl
+            );
         } else {
-            const int8_t *wz = m->Wz_8 + (size_t)l * H * H;
-            const int8_t *wh = m->Wh_8 + (size_t)l * H * H;
-            for (int i = 0; i < H; i++) {
-                int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x, H), in_rsh);
-                int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x, H), in_rsh);
-                int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t vi = (int32_t)m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                int32_t raw = (256 - zi) * (int32_t)hl[i] + zi * vi;
-                int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                hl[i] = hn;
-                ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-            }
+            ss = v34_cell_fwd_eval_i8(
+                H, in_rsh,
+                m->Wz_8 + (size_t)l * H * H, m->Wh_8 + (size_t)l * H * H,
+                bz, bh, x, m->sig_q8, m->tanh_q7, hl
+            );
         }
         uint32_t rms = v34_isqrt_u32((uint32_t)(ss / (uint32_t)H) + 4u);
         if (rms < 2u) rms = 2u;
@@ -1396,6 +1444,86 @@ static inline void v34_head_bwd_row(
     }
 }
 
+V34_NOINLINE uint64_t v34_cell_fwd_train_i4(
+    int H, int rb_w, int sh4_in,
+    const uint8_t * __restrict__ wz4, const uint8_t * __restrict__ wzs,
+    const uint8_t * __restrict__ wh4, const uint8_t * __restrict__ whs,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x_in, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7,
+    int8_t * __restrict__ hl, int8_t * __restrict__ hp,
+    int32_t * __restrict__ zl, int8_t * __restrict__ vl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        hp[i] = hl[i];
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_w, x_in, H) * (int32_t)wzs[i], sh4_in);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_w, x_in, H) * (int32_t)whs[i], sh4_in);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int8_t  vi = tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        zl[i] = zi;
+        vl[i] = vi;
+        int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
+V34_NOINLINE uint64_t v34_cell_fwd_train_i8(
+    int H, int in_rsh,
+    const int8_t * __restrict__ wz, const int8_t * __restrict__ wh,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x_in, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7,
+    int8_t * __restrict__ hl, int8_t * __restrict__ hp,
+    int32_t * __restrict__ zl, int8_t * __restrict__ vl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        hp[i] = hl[i];
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x_in, H), in_rsh);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x_in, H), in_rsh);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int8_t  vi = tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        zl[i] = zi;
+        vl[i] = vi;
+        int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
+V34_NOINLINE uint64_t v34_cell_fwd_train_t5(
+    int H, int rb_w, int sh2_in,
+    const uint8_t * __restrict__ wz2, const uint8_t * __restrict__ wzs,
+    const uint8_t * __restrict__ wh2, const uint8_t * __restrict__ whs,
+    const int32_t * __restrict__ bz, const int32_t * __restrict__ bh,
+    const int8_t * __restrict__ x_in, const uint16_t * __restrict__ sig_q8,
+    const int8_t * __restrict__ tanh_q7,
+    int8_t * __restrict__ hl, int8_t * __restrict__ hp,
+    int32_t * __restrict__ zl, int8_t * __restrict__ vl
+) {
+    uint64_t ss = 0ULL;
+    for (int i = 0; i < H; i++) {
+        hp[i] = hl[i];
+        int32_t ki = bz[i] + v34_shr_round(v34_dot_t5_i8(wz2 + (size_t)i * rb_w, x_in, H) * (int32_t)wzs[i], sh2_in);
+        int32_t ui = bh[i] + v34_shr_round(v34_dot_t5_i8(wh2 + (size_t)i * rb_w, x_in, H) * (int32_t)whs[i], sh2_in);
+        int32_t zi = (int32_t)sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        int8_t  vi = tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
+        zl[i] = zi;
+        vl[i] = vi;
+        int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
+        int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
+        hl[i] = hn;
+        ss += (uint64_t)((int32_t)hn * (int32_t)hn);
+    }
+    return ss;
+}
+
 static void v34_run_chunk(
     const V34EvalView *m, V34Worker *wk,
     const uint16_t *ids, const uint8_t *rst, int32_t N,
@@ -1511,59 +1639,27 @@ static void v34_run_chunk(
             int8_t  *yl = y_cat + (size_t)l * H;
             int32_t *zl = z_buf + (size_t)l * H;
             int8_t  *vl = v_buf + (size_t)l * H;
-            uint64_t ss = 0ULL;
-            if (w2) {
-                const uint8_t *wz2 = m->Wz_4 + (size_t)l * H * rb_w;
-                const uint8_t *wzs = m->Wzs  + (size_t)l * H;
-                const uint8_t *wh2 = m->Wh_4 + (size_t)l * H * rb_w;
-                const uint8_t *whs = m->Whs  + (size_t)l * H;
-                for (int i = 0; i < H; i++) {
-                    hp[i] = hl[i];
-                    int32_t ki = bz[i] + v34_shr_round(v34_dot_t5_i8(wz2 + (size_t)i * rb_w, x_in, H) * (int32_t)wzs[i], sh2_in);
-                    int32_t ui = bh[i] + v34_shr_round(v34_dot_t5_i8(wh2 + (size_t)i * rb_w, x_in, H) * (int32_t)whs[i], sh2_in);
-                    int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    zl[i] = zi;
-                    vl[i] = vi;
-                    int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
-                    int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                    hl[i] = hn;
-                    ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-                }
-            } else if (w4) {
-                const uint8_t *wz4 = m->Wz_4 + (size_t)l * H * rb_w;
-                const uint8_t *wzs = m->Wzs  + (size_t)l * H;
-                const uint8_t *wh4 = m->Wh_4 + (size_t)l * H * rb_w;
-                const uint8_t *whs = m->Whs  + (size_t)l * H;
-                for (int i = 0; i < H; i++) {
-                    hp[i] = hl[i];
-                    int32_t ki = bz[i] + v34_shr_round(v34_dot_i4_i8(wz4 + (size_t)i * rb_w, x_in, H) * (int32_t)wzs[i], sh4_in);
-                    int32_t ui = bh[i] + v34_shr_round(v34_dot_i4_i8(wh4 + (size_t)i * rb_w, x_in, H) * (int32_t)whs[i], sh4_in);
-                    int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    zl[i] = zi;
-                    vl[i] = vi;
-                    int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
-                    int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                    hl[i] = hn;
-                    ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-                }
+            uint64_t ss;
+            if (w4) {
+                ss = v34_cell_fwd_train_i4(
+                    H, rb_w, sh4_in,
+                    m->Wz_4 + (size_t)l * H * rb_w, m->Wzs + (size_t)l * H,
+                    m->Wh_4 + (size_t)l * H * rb_w, m->Whs + (size_t)l * H,
+                    bz, bh, x_in, m->sig_q8, m->tanh_q7, hl, hp, zl, vl
+                );
+            } else if (w2) {
+                ss = v34_cell_fwd_train_t5(
+                    H, rb_w, sh2_in,
+                    m->Wz_4 + (size_t)l * H * rb_w, m->Wzs + (size_t)l * H,
+                    m->Wh_4 + (size_t)l * H * rb_w, m->Whs + (size_t)l * H,
+                    bz, bh, x_in, m->sig_q8, m->tanh_q7, hl, hp, zl, vl
+                );
             } else {
-                const int8_t *wz = m->Wz_8 + (size_t)l * H * H;
-                const int8_t *wh = m->Wh_8 + (size_t)l * H * H;
-                for (int i = 0; i < H; i++) {
-                    hp[i] = hl[i];
-                    int32_t ki = bz[i] + v34_shr_round(v34_dot_i8(wz + (size_t)i * H, x_in, H), m->in_rsh);
-                    int32_t ui = bh[i] + v34_shr_round(v34_dot_i8(wh + (size_t)i * H, x_in, H), m->in_rsh);
-                    int32_t zi = (int32_t)m->sig_q8[v28_clamp_i32(ki, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    int8_t  vi = m->tanh_q7[v28_clamp_i32(ui, -V34_LUT_HALF, V34_LUT_HALF) + V34_LUT_HALF];
-                    zl[i] = zi;
-                    vl[i] = vi;
-                    int32_t raw = (256 - zi) * (int32_t)hp[i] + zi * (int32_t)vi;
-                    int8_t hn = v34_clamp_i8(v34_shr8_round(raw));
-                    hl[i] = hn;
-                    ss += (uint64_t)((int32_t)hn * (int32_t)hn);
-                }
+                ss = v34_cell_fwd_train_i8(
+                    H, m->in_rsh,
+                    m->Wz_8 + (size_t)l * H * H, m->Wh_8 + (size_t)l * H * H,
+                    bz, bh, x_in, m->sig_q8, m->tanh_q7, hl, hp, zl, vl
+                );
             }
             uint32_t rms = v34_isqrt_u32((uint32_t)(ss / (uint32_t)H) + 4u);
             if (rms < 2u) rms = 2u;

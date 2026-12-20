@@ -885,6 +885,75 @@ class V34HybridModel:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **self.to_payload())
 
+    def to_train_state(self, meta_json: str = "") -> dict[str, np.ndarray]:
+        """Serialize full Q6 master weights + L1-Adam m/v state for exact multi-stage resume."""
+        assert self.E_q6 is not None, "Cannot save training state from eval_only model!"
+        cfg = np.array(
+            [self.V, self.L, self.H, self.fine_layers, self.coarse_cut,
+             self.head_mask, self.in_rsh, self.rsh_c, self.rsh_f, self.fine_l0,
+             self.w_bits, self.head_bits, self.use_shift, self.spatial_bp,
+             self.use_resid, self.wc_per_layer],
+            dtype=np.int32,
+        )
+        out: dict[str, np.ndarray] = {
+            "cfg": cfg,
+            "node_p1_q8": self.node_p1_q8.copy(),
+            "E_q6": self.E_q6.copy(),
+            "Wz_q6": self.Wz_q6.copy(),
+            "Wh_q6": self.Wh_q6.copy(),
+            "bz_q6": self.bz_q6.copy(),
+            "bh_q6": self.bh_q6.copy(),
+            "gm_q6": self.gm_q6.copy(),
+            "Wc_q6": self.Wc_q6.copy(),
+            "bc_q6": self.bc_q6.copy(),
+            "Wf_q6": self.Wf_q6.copy(),
+            "bf_q6": self.bf_q6.copy(),
+            "wh_q6": self.wh_q6.copy(),
+            "meta_utf8": np.frombuffer(meta_json.encode("utf-8"), dtype=np.uint8).copy(),
+        }
+        for k, arr in self._opt.items():
+            out[f"opt_{k}"] = arr.copy()
+        return out
+
+    def load_train_state(self, d: dict[str, np.ndarray], reset_opt: bool = False) -> str:
+        """Restore full Q6 master weights + L1-Adam m/v state into a matching trainable model."""
+        assert self.E_q6 is not None, "Cannot load training state into eval_only model!"
+        expected = [
+            self.V, self.L, self.H, self.fine_layers, self.coarse_cut,
+            self.head_mask, self.in_rsh, self.rsh_c, self.rsh_f, self.fine_l0,
+            self.w_bits, self.head_bits, self.use_shift, self.spatial_bp,
+            self.use_resid, self.wc_per_layer,
+        ]
+        got = [int(x) for x in d["cfg"].tolist()]
+        assert got == expected, f"Train checkpoint cfg mismatch: got {got}, expected {expected}"
+        self.node_p1_q8[:] = d["node_p1_q8"]
+        for name in ("E_q6", "Wz_q6", "Wh_q6", "bz_q6", "bh_q6", "gm_q6", "Wc_q6", "bc_q6", "Wf_q6", "bf_q6", "wh_q6"):
+            dst = getattr(self, name)
+            src = d[name]
+            assert dst.shape == src.shape, f"Shape mismatch for {name}: {src.shape} vs {dst.shape}"
+            dst[:] = src
+        for k, dst in self._opt.items():
+            if reset_opt:
+                dst.fill(0)
+            else:
+                src = d[f"opt_{k}"]
+                assert dst.shape == src.shape, f"Shape mismatch for opt_{k}: {src.shape} vs {dst.shape}"
+                dst[:] = src
+        self._backbone_frozen = False
+        self.sync_eval(sync_backbone=True, sync_head=True)
+        if "meta_utf8" in d and len(d["meta_utf8"]) > 0:
+            return bytes(d["meta_utf8"].tolist()).decode("utf-8", errors="replace")
+        return ""
+
+    def save_train_state(self, path: Path, meta_json: str = "") -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, **self.to_train_state(meta_json=meta_json))
+
+    def load_train_state_file(self, path: Path, reset_opt: bool = False) -> str:
+        with np.load(path, allow_pickle=False) as z:
+            d = {k: z[k] for k in z.files}
+        return self.load_train_state(d, reset_opt=reset_opt)
+
     def _unpack_to_q6(
         self, pk: np.ndarray, sc: np.ndarray, shape: tuple[int, ...],
         bits: int = 4, per_layer: int = 0, n_ly: int = 1,
@@ -1184,7 +1253,18 @@ def run_verify() -> None:
         wz_snap = m2_rt.Wz_4.copy()
         m2_rt.online_learn(snip, aux, sig, passes=3, step_tree=256, step_head=32)
         assert np.array_equal(m2_rt.Wz_4, wz_snap), f"v34++ w{wb}h{hb} online_learn mutated frozen Wz_4!"
-    print(f"  [9/10] v34++ (w2h2 & w2h4, L=4, shift+sbp+resid+wcpl): BPB {b2_0:.4f}->{e2a['bpb_nat64']:.4f}, T=1/4=scalar=RT=0 diff [PASS]")
+    # Also verify bit-exact full-state save/resume training parity on w4h4 fl3 + res + pl
+    mr1 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, seed=51)
+    mr1.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=96, step_emb=128, step_tree=128, seed=601)
+    ts_state = mr1.to_train_state(meta_json='{"step":1}')
+    mr2 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, seed=999)
+    assert mr2.load_train_state(ts_state, reset_opt=False) == '{"step":1}'
+    mr1.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=48, step_emb=64, step_tree=64, seed=602)
+    mr2.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=48, step_emb=64, step_tree=64, seed=602)
+    er1 = mr1.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
+    er2 = mr2.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
+    assert np.array_equal(er1["lo"], er2["lo"]) and np.array_equal(er1["pr"], er2["pr"]), "v34++ train-state resume mismatch!"
+    print(f"  [9/10] v34++ (w2h2, w2h4, w4h4 fl3+res+pl & train-state resume): BPB {b2_0:.4f}->{e2a['bpb_nat64']:.4f}, T=1/4=scalar=RT=resume=0 diff [PASS]")
 
     # [10/10] V=8192 footprint & single-core standalone greedy decode latency probe
     d = prepare_wt2(train_toks=200_000)

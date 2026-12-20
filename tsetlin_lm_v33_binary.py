@@ -227,13 +227,15 @@ def build_ppmi_svd_embeddings(
     r = min(d_eff + 16, cols)
     rng = np.random.default_rng(seed)
     omega = rng.standard_normal((cols, r)).astype(np.float32)
-    Y = mat @ omega
-    # 1 power iteration for sharper singular spectrum
-    Y = mat @ (mat.T @ Y)
-    Q, _ = np.linalg.qr(Y, mode="reduced")
-    B = Q.T @ mat
-    Ub, S, _ = np.linalg.svd(B, full_matrices=False)
-    U = (Q @ Ub[:, :d_eff]) * np.sqrt(np.maximum(S[:d_eff], 1e-8))[None, :]
+    with np.errstate(all="ignore"):
+        Y = mat @ omega
+        # 1 power iteration for sharper singular spectrum
+        Y = mat @ (mat.T @ Y)
+        Q, _ = np.linalg.qr(Y, mode="reduced")
+        B = Q.T @ mat
+        Ub, S, _ = np.linalg.svd(B, full_matrices=False)
+        U = (Q @ Ub[:, :d_eff]) * np.sqrt(np.maximum(S[:d_eff], 1e-8))[None, :]
+    assert np.isfinite(U).all(), "Non-finite value in PPMI-SVD embeddings!"
 
     # Character-n-gram fallback for unseen tokens (tokenizer-only, zero val leakage)
     unseen = np.nonzero(counts == 0)[0]
@@ -330,14 +332,17 @@ def _pc1_proj(E: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     mu = E.mean(axis=0, keepdims=True)
     Xc = E - mu
     v = rng.standard_normal(Xc.shape[1]).astype(np.float32)
-    for _ in range(4):
-        u = Xc @ v
-        v = Xc.T @ u
-        nv = float(np.linalg.norm(v))
-        if nv < 1e-8:
-            return np.arange(len(E), dtype=np.float32)
-        v /= nv
-    return Xc @ v
+    with np.errstate(all="ignore"):
+        for _ in range(4):
+            u = Xc @ v
+            v = Xc.T @ u
+            nv = float(np.linalg.norm(v))
+            if nv < 1e-8:
+                return np.arange(len(E), dtype=np.float32)
+            v /= nv
+        proj = Xc @ v
+    assert np.isfinite(proj).all(), "Non-finite value in _pc1_proj!"
+    return proj
 
 
 # -------------------------------------------------------------------------
@@ -370,7 +375,9 @@ def build_ecoc_codes(
             Q1, _ = np.linalg.qr(A[:, :d_use], mode="reduced")
             Q2, _ = np.linalg.qr(A[:, d_use:], mode="reduced")
             Q = np.concatenate([Q1, Q2], axis=1)
-        P = emb[:, :d_use] @ Q
+        with np.errstate(all="ignore"):
+            P = emb[:, :d_use] @ Q
+        assert np.isfinite(P).all(), "Non-finite value in SimHash projection!"
         bits = np.zeros((V, M), dtype=np.uint8)
         margins = np.zeros((V, M), dtype=np.float32)
         for b in range(M):
