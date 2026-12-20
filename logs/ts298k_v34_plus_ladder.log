@@ -1,0 +1,74 @@
+# Strict <= 298.0 KiB (305,152 B incl. BPE) TinyStories Pure-Integer Benchmark Summary (v34+ @ dd7ad5b)
+# Dataset: hf:roneneldan/TinyStories (mixed ASCII), V=512 lossless WordBoundaryBPE (3,744 B), SemFreq MD=15
+# Official Val-Full: 200,666 B (73,970 targets, 2.713 B/tok, 229 stories, doc_reset=True)
+# Official Val-100K: 100,002 B | Official Val-12K: 12,002 B
+# Constraints: 0 FP instructions, 0 FP keywords, 0 temporal BPTT, 0 B unpack RAM, reload_parity=OK
+# Platform: Apple Silicon (6-core OpenMP T=6/6, ARM NEON dotprod)
+
+=========================================================================================================================
+Model (all V=512, hm=15, W=1024/128, H3=1024) | KiB   | Params | TokSteps | Val-Full | Val-100K | noH 100K |  PPL |    T1 | 1c us/tok | Train s
+-------------------------------------------------------------------------------------------------------------------------
+v33.3 3t_3072s_832_192 rsh=1,0,0              | 293.1 |    -   |   10.00M |   1.5781 |   1.5246 |   1.5960 | 19.44| 31.75%|      2.76 |    13.5
+v33.4 and_3072_832_192_x1 (shuf=1)            | 293.1 |    -   |   10.00M |   1.5809 |   1.5252 |   1.5934 | 19.55| 31.92%|      2.88 |    14.1
+v34.1 i4e4_L4_D128_H192_C16 (pre-fix)         | 247.9 | 460.8k |   10.00M |   1.4677 |   1.4160 |   1.4738 | 15.80| 37.46%|     13.38 |   302.4
+v34   L3 H128 F1 w8h8 (sh=0 sbp=0)            | 294.3 | 288.1k |   10.00M |   1.2955 |      -   |      -   | 11.46| 40.00%|      3.20 |    88.6
+v34   L3 H128 F1 w8h8 (sh=0 sbp=0)            | 294.3 | 288.1k |   30.00M |   1.2639 |      -   |      -   | 10.77| 41.02%|      3.13 |     -
+v34+  L3 H128 F1 w8h8 sh=1 sbp=1 (shuf=1)     | 294.3 | 288.1k |   10.00M |   1.1941 |   1.1515 |   1.1821 |  9.44| 43.61%|      3.15 |    92.9
+v34+  L3 H160 F1 w4h8 sh=1 sbp=1 (shuf=1)     | 281.1 | 390.7k |   10.00M |   1.1800 |   1.1392 |   1.1685 |  9.20| 43.90%|      4.42 |   182.3
+v34+  L5 H160 F1 w4h4 sh=1 sbp=1 (shuf=1)     | 293.9 | 565.4k |   10.00M |   1.1671 |   1.1272 |   1.1573 |  8.98| 44.80%|      7.47 |   302.3
+v34+  L4 H176 F1 w4h4 sh=1 sbp=1 (shuf=1)     | 285.0 | 548.3k |   10.00M |   1.1532 |   1.1131 |   1.1427 |  8.74| 44.97%|      5.06 |   273.0
+v34+  L4 H176 F1 w4h4 sh=1 sbp=1 (shuf=1)     | 285.0 | 548.3k |   30.00M |   1.0932 |   1.0585 |   1.0859 |  7.81| 47.59%|      5.07 |   565.5
+v34+  L4 H180 F1 w4h4 sh=1 sbp=1 (shuf=1)     | 294.0 | 566.5k |  300.00M |   1.0177 |   0.9874 |   1.0111 |  6.78| 50.27%|      9.36 |  9837.5
+=========================================================================================================================
+Note: All v34+ runs achieved exact tau=64 calibration (BPB_cal == BPB_nat64).
+Note: H=180 (not divisible by 16) fell into the unaligned scalar tail (9.36 us/tok, 30.5k tok/s) vs H=176 (5.07 us/tok, 53.1k tok/s).
+
+--- Detailed Shard Curve: v34+ L4 H176 F1 w4h4 sh=1 sbp=1 (285.02 KiB, 30M, min_lr=0.10) ---
+  sh  1/10 ( 3.00M, 56.5s, 53.1k tok/s, lr=1.00 wd=11) | Val nat64=1.3188 | PPL=11.94 | T1=39.48% *
+  sh  2/10 ( 6.00M, 57.7s, 52.0k tok/s, lr=0.97 wd=11) | Val nat64=1.2888 | PPL=11.28 | T1=40.29% *
+  sh  3/10 ( 9.00M, 57.4s, 52.3k tok/s, lr=0.89 wd=11) | Val nat64=1.2502 | PPL=10.49 | T1=41.46% *
+  sh  4/10 (12.00M, 56.8s, 52.9k tok/s, lr=0.78 wd=11) | Val nat64=1.2296 | PPL=10.10 | T1=42.00% *
+  sh  5/10 (15.00M, 56.4s, 53.2k tok/s, lr=0.63 wd=12) | Val nat64=1.1997 | PPL= 9.54 | T1=43.01% *
+  sh  6/10 (18.00M, 56.4s, 53.2k tok/s, lr=0.47 wd=12) | Val nat64=1.1730 | PPL= 9.08 | T1=44.15% *
+  sh  7/10 (21.00M, 56.3s, 53.3k tok/s, lr=0.33 wd=13) | Val nat64=1.1425 | PPL= 8.57 | T1=45.62% *
+  sh  8/10 (24.00M, 56.2s, 53.4k tok/s, lr=0.21 wd=13) | Val nat64=1.1191 | PPL= 8.20 | T1=46.62% *
+  sh  9/10 (27.00M, 55.9s, 53.7k tok/s, lr=0.13 wd=14) | Val nat64=1.1018 | PPL= 7.94 | T1=47.16% *
+  sh 10/10 (30.00M, 55.8s, 53.7k tok/s, lr=0.10 wd=14) | Val nat64=1.0932 | PPL= 7.81 | T1=47.59% *
+  Val-Full: nat64=1.0932 (d07=1.0077+d8p=0.0855) | Val-100K: 1.0585 (T1=48.41%) | Val-12K: 1.0843 (T1=46.83%)
+  Ablations (Val-100K): W=256 noH3=1.0651 (48.29%, 5.01 us) | H3-only=1.0757 (47.65%, 4.95 us) | noH=1.0859 (47.45%, 4.91 us)
+  Rollouts (15x80): greedy 4g-Loop=70.5% SentEnd=80.0% (5.0 us) | greedy_nr4 QuoteBal=86.7% TopicRet=73.3% 4g-Loop=0.0% SentEnd=100.0% (10.9 us) | top4_nr4 QuoteBal=86.7% TopicRet=66.7% 4g-Loop=0.0% SentEnd=100.0% (11.3 us) | greedy_h3 4g-Loop=25.5% SentEnd=100.0% (4.9 us)
+
+--- Detailed Shard Curve: v34+ L4 H180 F1 w4h4 sh=1 sbp=1 (293.99 KiB, 150M x 2e = 300M, min_lr=0.05) ---
+  ep 1/2 sh  1/15 ( 10.00M, 310.2s, 32.2k tok/s, lr=1.00 wd=11) | Val nat64=1.2682 | PPL=10.86 | T1=41.33% *
+  ep 1/2 sh  2/15 ( 20.00M, 319.8s, 31.3k tok/s, lr=1.00 wd=11) | Val nat64=1.2371 | PPL=10.24 | T1=42.45% *
+  ep 1/2 sh  3/15 ( 30.00M, 319.0s, 31.3k tok/s, lr=0.99 wd=11) | Val nat64=1.2246 | PPL=10.00 | T1=42.54% *
+  ep 1/2 sh  4/15 ( 40.00M, 328.0s, 30.5k tok/s, lr=0.98 wd=11) | Val nat64=1.2247 | PPL=10.00 | T1=42.38%
+  ep 1/2 sh  5/15 ( 50.00M, 334.2s, 29.9k tok/s, lr=0.96 wd=11) | Val nat64=1.2147 | PPL= 9.82 | T1=43.01% *
+  ep 1/2 sh  6/15 ( 60.00M, 327.8s, 30.5k tok/s, lr=0.93 wd=11) | Val nat64=1.2103 | PPL= 9.74 | T1=43.11% *
+  ep 1/2 sh  7/15 ( 70.00M, 329.0s, 30.4k tok/s, lr=0.90 wd=11) | Val nat64=1.2004 | PPL= 9.56 | T1=43.48% *
+  ep 1/2 sh  8/15 ( 80.00M, 336.4s, 29.7k tok/s, lr=0.87 wd=11) | Val nat64=1.1949 | PPL= 9.46 | T1=43.53% *
+  ep 1/2 sh  9/15 ( 90.00M, 336.2s, 29.7k tok/s, lr=0.83 wd=11) | Val nat64=1.2005 | PPL= 9.56 | T1=43.30%
+  ep 1/2 sh 10/15 (100.00M, 336.4s, 29.7k tok/s, lr=0.79 wd=11) | Val nat64=1.1830 | PPL= 9.25 | T1=44.42% *
+  ep 1/2 sh 11/15 (110.00M, 337.3s, 29.6k tok/s, lr=0.75 wd=11) | Val nat64=1.1787 | PPL= 9.17 | T1=44.05% *
+  ep 1/2 sh 12/15 (120.00M, 335.3s, 29.8k tok/s, lr=0.70 wd=12) | Val nat64=1.1567 | PPL= 8.80 | T1=45.08% *
+  ep 1/2 sh 13/15 (130.00M, 339.2s, 29.5k tok/s, lr=0.65 wd=12) | Val nat64=1.1500 | PPL= 8.69 | T1=45.68% *
+  ep 1/2 sh 14/15 (140.00M, 333.6s, 30.0k tok/s, lr=0.60 wd=12) | Val nat64=1.1425 | PPL= 8.57 | T1=45.52% *
+  ep 1/2 sh 15/15 (150.00M, 333.9s, 29.9k tok/s, lr=0.55 wd=12) | Val nat64=1.1375 | PPL= 8.49 | T1=45.73% *
+  ep 2/2 sh  1/15 (160.00M, 333.5s, 30.0k tok/s, lr=0.50 wd=12) | Val nat64=1.1281 | PPL= 8.34 | T1=45.97% *
+  ep 2/2 sh  2/15 (170.00M, 334.5s, 29.9k tok/s, lr=0.45 wd=12) | Val nat64=1.1150 | PPL= 8.14 | T1=46.79% *
+  ep 2/2 sh  3/15 (180.00M, 332.0s, 30.1k tok/s, lr=0.40 wd=12) | Val nat64=1.1065 | PPL= 8.01 | T1=46.87% *
+  ep 2/2 sh  4/15 (190.00M, 325.3s, 30.7k tok/s, lr=0.35 wd=13) | Val nat64=1.0842 | PPL= 7.68 | T1=47.65% *
+  ep 2/2 sh  5/15 (200.00M, 323.6s, 30.9k tok/s, lr=0.30 wd=13) | Val nat64=1.0773 | PPL= 7.58 | T1=47.82% *
+  ep 2/2 sh  6/15 (210.00M, 323.3s, 30.9k tok/s, lr=0.26 wd=13) | Val nat64=1.0660 | PPL= 7.42 | T1=48.21% *
+  ep 2/2 sh  7/15 (220.00M, 328.7s, 30.4k tok/s, lr=0.22 wd=13) | Val nat64=1.0586 | PPL= 7.32 | T1=48.30% *
+  ep 2/2 sh  8/15 (230.00M, 323.1s, 30.9k tok/s, lr=0.18 wd=13) | Val nat64=1.0506 | PPL= 7.21 | T1=48.64% *
+  ep 2/2 sh  9/15 (240.00M, 322.4s, 31.0k tok/s, lr=0.15 wd=14) | Val nat64=1.0414 | PPL= 7.09 | T1=49.27% *
+  ep 2/2 sh 10/15 (250.00M, 322.5s, 31.0k tok/s, lr=0.12 wd=14) | Val nat64=1.0371 | PPL= 7.03 | T1=49.30% *
+  ep 2/2 sh 11/15 (260.00M, 322.3s, 31.0k tok/s, lr=0.09 wd=14) | Val nat64=1.0288 | PPL= 6.92 | T1=49.84% *
+  ep 2/2 sh 12/15 (270.00M, 322.8s, 31.0k tok/s, lr=0.07 wd=15) | Val nat64=1.0241 | PPL= 6.86 | T1=49.91% *
+  ep 2/2 sh 13/15 (280.00M, 322.3s, 31.0k tok/s, lr=0.06 wd=15) | Val nat64=1.0243 | PPL= 6.86 | T1=49.79%
+  ep 2/2 sh 14/15 (290.00M, 322.2s, 31.0k tok/s, lr=0.05 wd=15) | Val nat64=1.0177 | PPL= 6.78 | T1=50.27% *
+  ep 2/2 sh 15/15 (300.00M, 322.5s, 31.0k tok/s, lr=0.05 wd=15) | Val nat64=1.0203 | PPL= 6.81 | T1=50.07%
+  Val-Full: nat64=1.0177 (d07=0.9375+d8p=0.0802) | Val-100K: 0.9874 (T1=50.66%) | Val-12K: 1.0170 (T1=48.82%)
+  Ablations (Val-100K): W=256 noH3=0.9933 (50.52%, 9.40 us) | H3-only=1.0021 (49.98%, 9.33 us) | noH=1.0111 (49.76%, 9.29 us)
+  Rollouts (15x80): greedy QuoteBal=86.7% 4g-Loop=69.4% SentEnd=93.3% (9.5 us) | greedy_nr4 QuoteBal=60.0% TopicRet=66.7% 4g-Loop=0.0% SentEnd=100.0% (18.5 us) | top4_nr4 QuoteBal=80.0% TopicRet=86.7% 4g-Loop=0.0% SentEnd=100.0% (19.2 us) | greedy_h3 QuoteBal=13.3% TopicRet=60.0% 4g-Loop=35.1% SentEnd=100.0% (9.2 us)
