@@ -243,6 +243,108 @@ def trace_v34_backbone(
     return {"h": h_tr, "z": z_tr, "y": y_tr}
 
 
+def trace_v34_backbone_batch(
+    m: V34HybridModel,
+    ids_2d: np.ndarray,
+    rst_2d: np.ndarray | None = None,
+) -> np.ndarray:
+    """Bit-exact batched integer NumPy trace of `v34_mingru_step_eval` returning `y_tr [K, W, L, H]` int8."""
+    assert m.w_bits in (4, 8), f"trace_v34_backbone_batch supports w_bits in (4, 8), got {m.w_bits}"
+    K, W = ids_2d.shape
+    L, H = m.L, m.H
+    s_cut = (H - (H >> 2)) if m.use_shift else H
+    in_rsh = m.in_rsh
+
+    if m.w_bits == 4:
+        E_raw = unpack_rows_i4_raw_2d(m.E_4, H).astype(np.int32)
+        E_i8 = np.clip(_shr_round_np(E_raw * m.Es.astype(np.int32)[:, None], 3), -127, 127).astype(np.int8)
+        Wz_T = np.ascontiguousarray(unpack_rows_i4_raw_2d(m.Wz_4, H).astype(np.int32).transpose(0, 2, 1))  # [L, H, H]
+        Wh_T = np.ascontiguousarray(unpack_rows_i4_raw_2d(m.Wh_4, H).astype(np.int32).transpose(0, 2, 1))
+        Wzs = m.Wzs.astype(np.int32)
+        Whs = m.Whs.astype(np.int32)
+        sh_in = in_rsh + 3
+    else:
+        E_i8 = m.E_8
+        Wz_T = np.ascontiguousarray(m.Wz_8.astype(np.int32).transpose(0, 2, 1))
+        Wh_T = np.ascontiguousarray(m.Wh_8.astype(np.int32).transpose(0, 2, 1))
+        Wzs = None
+        Whs = None
+        sh_in = in_rsh
+
+    bz = m.bz_8.astype(np.int32)
+    bh = m.bh_8.astype(np.int32)
+    gm = m.gm_8.astype(np.int32)
+    sig_q8 = m.sig_q8.astype(np.int32)
+    tanh_q7 = m.tanh_q7.astype(np.int32)
+
+    y_tr = np.empty((K, W, L, H), dtype=np.int8)
+    h_st = np.zeros((K, L, H), dtype=np.int32)
+    x_prev = np.zeros((K, L, H), dtype=np.int32)
+    y_cat = np.zeros((K, L, H), dtype=np.int32)
+    x_buf = np.empty((K, H), dtype=np.int32)
+    rms_arr = np.empty((K, 1), dtype=np.int32)
+
+    for t in range(W):
+        if rst_2d is not None and t > 0:
+            rm = rst_2d[:, t] != 0
+            if np.any(rm):
+                h_st[rm] = 0
+                x_prev[rm] = 0
+        x_cur = E_i8[ids_2d[:, t]].astype(np.int32)
+        for l in range(L):
+            if m.use_shift:
+                x_buf[:, :s_cut] = x_cur[:, :s_cut]
+                x_buf[:, s_cut:] = x_prev[:, l, s_cut:]
+                x_prev[:, l, s_cut:] = x_cur[:, s_cut:]
+                x = x_buf
+            else:
+                x = x_cur
+            with np.errstate(all="ignore"):
+                dk = x @ Wz_T[l]
+                du = x @ Wh_T[l]
+            if Wzs is not None:
+                ki = bz[l][None, :] + _shr_round_np(dk * Wzs[l][None, :], sh_in)
+                ui = bh[l][None, :] + _shr_round_np(du * Whs[l][None, :], sh_in)
+            else:
+                ki = bz[l][None, :] + _shr_round_np(dk, sh_in)
+                ui = bh[l][None, :] + _shr_round_np(du, sh_in)
+            zi = sig_q8[np.clip(ki, -256, 256) + 256]
+            vi = tanh_q7[np.clip(ui, -256, 256) + 256]
+            raw = (256 - zi) * h_st[:, l, :] + zi * vi
+            hn = np.clip(_shr_round_np(raw, 8), -127, 127)
+            h_st[:, l, :] = hn
+            ss = np.sum(hn.astype(np.int64) * hn.astype(np.int64), axis=1)
+            for k in range(K):
+                rms_arr[k, 0] = max(2, math.isqrt((int(ss[k]) // H) + 4))
+            nrm = _c_div_trunc_np(hn * gm[l][None, :], rms_arr)
+            if m.use_resid and l > 0:
+                yl = np.clip(nrm + _shr_trunc_np(y_cat[:, l - 1, :], 1), -127, 127)
+            else:
+                yl = np.clip(nrm, -127, 127)
+            y_cat[:, l, :] = yl
+            y_tr[:, t, l, :] = yl.astype(np.int8)
+            x_cur = yl
+    return y_tr
+
+
+def sample_stratified_train_windows(
+    tr_mm: np.ndarray, nl_id: int, n_windows: int, win_len: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample `n_windows` evenly spaced windows across the entire cached train stream (0 val leakage)."""
+    N = len(tr_mm)
+    max_start = max(1, N - win_len - 1)
+    K = max(1, int(n_windows))
+    ids_2d = np.empty((K, win_len), dtype=np.uint16)
+    rst_2d = np.empty((K, win_len), dtype=np.uint8)
+    for k in range(K):
+        off = int(((k + 0.5) * max_start) / K)
+        off = max(0, min(max_start, off))
+        w = np.ascontiguousarray(tr_mm[off : off + win_len], dtype=np.uint16)
+        ids_2d[k] = w
+        rst_2d[k] = _make_reset_mask(w, nl_id, True)
+    return ids_2d, rst_2d
+
+
 def _eval_hm(
     m: V34HybridModel,
     ids: np.ndarray,
@@ -750,6 +852,101 @@ def cmd_read(args: argparse.Namespace) -> None:
 # 4. Mode: EDIT (Declarative Surgical Weight-Space Patcher + Held-Out Eval)
 # -------------------------------------------------------------------------
 
+def _nll_bits_i32(lo_i32: np.ndarray, y_f64: np.ndarray) -> float:
+    x = lo_i32.astype(np.float64) / 64.0
+    return float(np.sum(np.logaddexp(0.0, np.where(y_f64 > 0.5, -x, x))) / math.log(2.0))
+
+
+def _solve_node_convex_newton(
+    D_i32: np.ndarray,
+    b0: int,
+    s0_i32: np.ndarray,
+    hoff_i32: np.ndarray,
+    y_f64: np.ndarray,
+    rsh: int,
+    fit_scales: bool,
+    prior_b: float,
+    prior_s: float,
+    max_db: int,
+    max_ds: int,
+    max_scale: int,
+    min_gain_bits: float,
+) -> tuple[int, np.ndarray, float]:
+    """Strictly convex L2-shrunk Newton solver for exact integer `(b, s_0..s_{M-1})` on one SemFreq node."""
+    shift = rsh + 3
+    alpha = 1.0 / (64.0 * float(1 << shift))
+    M = len(s0_i32)
+    base_0 = b0 + _shr_round_np((D_i32 * s0_i32[None, :]).sum(axis=1), shift)
+    tot_0 = np.clip(base_0 + hoff_i32, -512, 512)
+    nll_0 = _nll_bits_i32(tot_0, y_f64)
+
+    N = len(y_f64)
+    if fit_scales:
+        X = np.empty((N, 1 + M), dtype=np.float64)
+        X[:, 0] = 1.0
+        X[:, 1:] = D_i32.astype(np.float64) * (s0_i32.astype(np.float64)[None, :] * alpha)
+        lam = np.array([prior_b] + [prior_s] * M, dtype=np.float64)
+    else:
+        X = np.ones((N, 1), dtype=np.float64)
+        lam = np.array([prior_b], dtype=np.float64)
+
+    l0 = (base_0 + hoff_i32).astype(np.float64) / 64.0
+    theta = np.zeros(X.shape[1], dtype=np.float64)
+
+    def _obj(th: np.ndarray) -> float:
+        with np.errstate(all="ignore"):
+            z = np.clip(l0 + (X @ th), -20.0, 20.0)
+        ce = float(np.sum(np.logaddexp(0.0, np.where(y_f64 > 0.5, -z, z))))
+        return ce + 0.5 * float(np.sum(lam * th * th))
+
+    cur_obj = _obj(theta)
+    for _ in range(8):
+        with np.errstate(all="ignore"):
+            z = np.clip(l0 + (X @ theta), -20.0, 20.0)
+            p = 1.0 / (1.0 + np.exp(-z))
+            w = np.maximum(p * (1.0 - p), 1e-6)
+            grad = (X.T @ (p - y_f64)) + lam * theta
+            hess = ((X.T * w[None, :]) @ X) + np.diag(lam)
+        try:
+            step = np.linalg.solve(hess, grad)
+        except np.linalg.LinAlgError:
+            break
+        if (not np.all(np.isfinite(step))) or float(np.max(np.abs(step))) < 1e-5:
+            break
+        alpha_ls = 1.0
+        accepted = False
+        for _ls in range(6):
+            cand = theta - alpha_ls * step
+            co = _obj(cand)
+            if math.isfinite(co) and co <= cur_obj + 1e-9:
+                theta = cand
+                cur_obj = co
+                accepted = True
+                break
+            alpha_ls *= 0.5
+        if not accepted:
+            break
+
+    b_new = int(np.clip(b0 + int(round(64.0 * float(theta[0]))), max(-512, b0 - max_db), min(512, b0 + max_db)))
+    s_new = s0_i32.copy()
+    if fit_scales:
+        for l in range(M):
+            s_lo = max(1, int(s0_i32[l]) - max_ds)
+            s_hi = min(max_scale, int(s0_i32[l]) + max_ds)
+            s_new[l] = int(np.clip(int(round(float(s0_i32[l]) * (1.0 + float(theta[1 + l])))), s_lo, s_hi))
+
+    if b_new == b0 and np.array_equal(s_new, s0_i32):
+        return b0, s0_i32, 0.0
+
+    base_1 = b_new + _shr_round_np((D_i32 * s_new[None, :]).sum(axis=1), shift)
+    tot_1 = np.clip(base_1 + hoff_i32, -512, 512)
+    nll_1 = _nll_bits_i32(tot_1, y_f64)
+    gain_bits = nll_0 - nll_1
+    if gain_bits < min_gain_bits:
+        return b0, s0_i32, 0.0
+    return b_new, s_new, gain_bits
+
+
 def apply_wsp_patch(
     m: V34HybridModel,
     ops: list[dict[str, Any]],
@@ -760,6 +957,8 @@ def apply_wsp_patch(
     attn_win: int = 1024,
     h2_win: int = 128,
     h3_win: int = 1024,
+    tr_mm: np.ndarray | None = None,
+    nl_id: int = 0,
 ) -> tuple[int, list[str]]:
     """Apply explicit integer WSP operations in place. Returns `(n_params_edited, log_lines)`."""
     edited = 0
@@ -910,6 +1109,180 @@ def apply_wsp_patch(
                 n_ch += 1
                 edited += 1
             logs.append(f"  [{idx}] auto_calibrate_biases (train-only {len(tr_cal):,} toks): updated {n_ch}/{nn} node biases")
+        elif kind == "calibrate_head_scales_and_biases":
+            # Strictly fit ONLY on stratified held-in train windows across the full train stream!
+            assert m.head_bits == 4 and m.wc_per_layer == 1, "calibrate_head_scales_and_biases requires head_bits=4, wc_per_layer=1"
+            assert tr_mm is not None and aux is not None and vocab is not None
+            n_win = int(op.get("n_windows", 32))
+            win_len = int(op.get("win_len", 4096))
+            fit_scales = bool(op.get("fit_scales", True))
+            fit_coarse = bool(op.get("fit_coarse", True))
+            fit_fine = bool(op.get("fit_fine", True))
+            min_vis_c = int(op.get("min_visits_coarse", 120))
+            min_vis_f = int(op.get("min_visits_fine", 300))
+            prior_b = float(op.get("prior_b", 20.0))
+            prior_s = float(op.get("prior_s", 120.0))
+            max_db = int(op.get("max_db", 32))
+            max_ds = int(op.get("max_ds", 80))
+            max_scale = int(op.get("max_scale", 255))
+            min_gain_bits = float(op.get("min_gain_bits", 1.0))
+
+            t0 = time.perf_counter()
+            ids_2d, rst_2d = sample_stratified_train_windows(tr_mm, nl_id, n_win, win_len)
+            K, W = ids_2d.shape
+            # Quick bit-exact parity check between batched tracer and single-stream C kernel
+            pdiff0 = verify_tracer_parity(m, ids_2d[0, :64], rst_2d[0, :64], aux)
+            assert pdiff0 == 0, f"Single-stream C parity failed: {pdiff0}"
+            y_chk_s = trace_v34_backbone(m, ids_2d[0, :63], rst_2d[0, :63])["y"]
+            y_tr_all = trace_v34_backbone_batch(m, ids_2d[:, :-1], rst_2d[:, :-1])  # [K, W-1, L, H] int8
+            assert np.array_equal(y_tr_all[0, :63], y_chk_s), "Batched tracer parity mismatch!"
+            dt_tr = time.perf_counter() - t0
+
+            # Collect exact C logits (hm=full and hm=0) across all K windows
+            t1 = time.perf_counter()
+            tok_lens = np.array([len(s.encode("utf-8")) for s in vocab], dtype=np.int32)
+            tot_bytes = int(np.sum(tok_lens[ids_2d]))
+            pos_chunks: list[np.ndarray] = []
+            nd_chunks: list[np.ndarray] = []
+            bit_chunks: list[np.ndarray] = []
+            lf_chunks: list[np.ndarray] = []
+            lb_chunks: list[np.ndarray] = []
+            for k in range(K):
+                w_ids = ids_2d[k]
+                w_rst = rst_2d[k]
+                w_bytes = int(np.sum(tok_lens[w_ids]))
+                ev_f = _eval_hm(m, w_ids, w_rst, w_bytes, aux, attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, bench_standalone=False)
+                ev_0 = _eval_hm(m, w_ids, w_rst, w_bytes, aux, attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, bench_standalone=False, hm_override=0)
+                vi = ev_f["valid_idx"]  # indices in 1..W-1
+                tgts = w_ids[vi].astype(np.int32)
+                pl_a = m._path_len[tgts]
+                pn_a = m._path_nodes[tgts]
+                pb_a = m._path_bits[tgts]
+                lf_v = ev_f["lo"][vi]
+                lb_v = ev_0["lo"][vi]
+                base_pos = k * (W - 1) + (vi - 1)
+                for d in range(m.MD):
+                    mk = d < pl_a
+                    if not np.any(mk):
+                        continue
+                    pos_chunks.append(base_pos[mk].astype(np.int32))
+                    nd_chunks.append(pn_a[mk, d].astype(np.int32))
+                    bit_chunks.append(pb_a[mk, d].astype(np.uint8))
+                    lf_chunks.append(lf_v[mk, d].astype(np.int32))
+                    lb_chunks.append(lb_v[mk, d].astype(np.int32))
+
+            all_pos = np.concatenate(pos_chunks)
+            all_nd = np.concatenate(nd_chunks)
+            all_bit = np.concatenate(bit_chunks)
+            all_lf = np.concatenate(lf_chunks)
+            all_lb = np.concatenate(lb_chunks)
+            order = np.argsort(all_nd, kind="mergesort")
+            all_pos = all_pos[order]
+            all_nd = all_nd[order]
+            all_bit = all_bit[order]
+            all_lf = all_lf[order]
+            all_lb = all_lb[order]
+
+            y_flat = y_tr_all.reshape(K * (W - 1), m.L, H)
+            wc_r, wcs, wf_r, wfs = unpack_head_raw(m)
+            nn = m.n_nodes
+            starts = np.searchsorted(all_nd, np.arange(nn), side="left")
+            ends = np.searchsorted(all_nd, np.arange(nn), side="right")
+
+            tot_gain_bits = 0.0
+            n_bc_ch = n_bf_ch = n_wcs_ch = n_wfs_ch = 0
+            n_wcs_gt145 = n_wfs_gt145 = 0
+            top_gains: list[tuple[float, str]] = []
+            max_c_err = 0
+
+            for nd in range(nn):
+                s_i, e_i = int(starts[nd]), int(ends[nd])
+                cnt = e_i - s_i
+                isf = int(m.node_is_fine[nd])
+                if isf and (not fit_fine or cnt < min_vis_f):
+                    continue
+                if (not isf) and (not fit_coarse or cnt < min_vis_c):
+                    continue
+                bi = int(m.node_bidx[nd])
+                pos = all_pos[s_i:e_i]
+                y_f64 = all_bit[s_i:e_i].astype(np.float64)
+                lf = all_lf[s_i:e_i]
+                lb = all_lb[s_i:e_i]
+
+                if isf:
+                    M_ly = m.fine_layers
+                    rsh = m.rsh_f
+                    b0 = int(m.bf_8[bi])
+                    s0 = wfs[bi].astype(np.int32).copy()
+                    D = np.empty((cnt, M_ly), dtype=np.int32)
+                    with np.errstate(all="ignore"):
+                        for kl in range(M_ly):
+                            D[:, kl] = y_flat[pos, m.fine_l0 + kl, :].astype(np.int32) @ wf_r[bi, kl, :].astype(np.int32)
+                else:
+                    M_ly = m.L
+                    rsh = m.rsh_c
+                    b0 = int(m.bc_8[bi])
+                    s0 = wcs[bi].astype(np.int32).copy()
+                    D = np.empty((cnt, M_ly), dtype=np.int32)
+                    with np.errstate(all="ignore"):
+                        for l in range(M_ly):
+                            D[:, l] = y_flat[pos, l, :].astype(np.int32) @ wc_r[bi, l, :].astype(np.int32)
+
+                # Verify exact 0-LSB parity against C hm=0 logits on every visit
+                base_0 = b0 + _shr_round_np((D * s0[None, :]).sum(axis=1), rsh + 3)
+                c_err = int(np.max(np.abs(np.clip(base_0, -512, 512) - lb)))
+                if c_err > max_c_err:
+                    max_c_err = c_err
+                assert c_err == 0, f"Exact C base-logit parity failed at node {nd}: max_diff={c_err}"
+
+                hoff = np.where(np.abs(lf) < 512, lf - base_0, lf - lb)
+                b_new, s_new, gain_bits = _solve_node_convex_newton(
+                    D, b0, s0, hoff, y_f64, rsh,
+                    fit_scales=fit_scales, prior_b=prior_b, prior_s=prior_s,
+                    max_db=max_db, max_ds=max_ds, max_scale=max_scale,
+                    min_gain_bits=min_gain_bits,
+                )
+                if gain_bits <= 0.0:
+                    continue
+                tot_gain_bits += gain_bits
+                tag = f"{'F' if isf else 'C'}{bi:3d}(nd={nd:3d},cnt={cnt:5d})"
+                if isf:
+                    if b_new != b0:
+                        m.bf_8[bi] = b_new
+                        n_bf_ch += 1
+                        edited += 1
+                    for kl in range(M_ly):
+                        if int(s_new[kl]) != int(s0[kl]):
+                            m.Wfs[bi, kl] = np.uint8(s_new[kl])
+                            n_wfs_ch += 1
+                            edited += 1
+                            if int(s_new[kl]) > 145:
+                                n_wfs_gt145 += 1
+                else:
+                    if b_new != b0:
+                        m.bc_8[bi] = b_new
+                        n_bc_ch += 1
+                        edited += 1
+                    for l in range(M_ly):
+                        if int(s_new[l]) != int(s0[l]):
+                            m.Wcs[bi, l] = np.uint8(s_new[l])
+                            n_wcs_ch += 1
+                            edited += 1
+                            if int(s_new[l]) > 145:
+                                n_wcs_gt145 += 1
+                sc_s = "/".join(str(int(v)) for v in s0) + "->" + "/".join(str(int(v)) for v in s_new)
+                top_gains.append((gain_bits, f"      {tag}: b {b0:+4d}->{b_new:+4d} | sc {sc_s} | save={gain_bits/tot_bytes:.5f} BPB"))
+
+            dt_opt = time.perf_counter() - t1
+            top_gains.sort(key=lambda r: r[0], reverse=True)
+            wcs_meds = "/".join(f"{float(np.median(m.Wcs[:, l])):.0f}" for l in range(m.L))
+            logs.append(
+                f"  [{idx}] calibrate_head_scales_and_biases ({K}x{W}={K*W:,} stratified train toks, trace={dt_tr:.1f}s opt={dt_opt:.1f}s, C_err={max_c_err}):\n"
+                f"      train est gain=-{tot_gain_bits/tot_bytes:.5f} BPB | changed: bc={n_bc_ch} bf={n_bf_ch} "
+                f"Wcs={n_wcs_ch} (>145:{n_wcs_gt145}) Wfs={n_wfs_ch} (>145:{n_wfs_gt145}) | Wcs_med(L0..3)={wcs_meds}"
+            )
+            for _, ln in top_gains[:10]:
+                logs.append(ln)
         else:
             raise ValueError(f"Unknown WSP op: {kind}")
     return edited, logs
@@ -956,10 +1329,11 @@ def eval_snapshot(
     bpt = float(va_bytes) / float(max(1, len(va_ids) - 1))
     ppl = _bpb_to_ppl(float(ev_f["bpb_nat64"]), bpt)
 
-    # Held-out 15x80 rollouts (exact match to tinystories_300k_bench.py)
+    # Held-out Nx80 rollouts (n_heldout=15 matches tinystories_300k_bench.py; 50 gives tight variance)
     vocab = bpe.vocab
     is_glue = (aux["is_content"] == 0).astype(np.uint8)
-    hp = extract_heldout_prompts(va_ids, vocab, n_prompts=15, prompt_len=32, start_lo=0)
+    n_ho = max(1, int(args.n_heldout))
+    hp = extract_heldout_prompts(va_ids, vocab, n_prompts=n_ho, prompt_len=32, start_lo=0)
     out_g, us_g = m.generate_batch(
         hp, aux, sig, lsig, elut,
         gen_len=80, top_k=1, beam_w=16, no_repeat_ngram=0,
@@ -982,6 +1356,8 @@ def eval_snapshot(
         "g_loop": 100.0 * sum(x["loop_4g_rate"] for x in ms_g) / len(ms_g),
         "g_zloop": 100.0 * sum(x["zero_4g_loop"] for x in ms_g) / len(ms_g),
         "g_qbal": 100.0 * sum(x["quote_bal"] for x in ms_g) / len(ms_g),
+        "g_hasq": int(sum(x["has_quote"] for x in ms_g)),
+        "g_n": len(ms_g),
         "g_topic": 100.0 * sum(x["topic_ret_tok"] for x in ms_g) / len(ms_g),
         "g_sent": 100.0 * sum(x["sent_end"] for x in ms_g) / len(ms_g),
         "g_us": float(us_g),
@@ -991,8 +1367,8 @@ def eval_snapshot(
         f"100K={res['val_100k']:.4f} (H3={res['h3_100k']:.4f}, noH={res['noh_100k']:.4f}) | {res['us_sa']:.2f} us/tok"
     )
     print(
-        f"               15x80 Greedy (hm={args.gen_head_mask}): 4g-Loop={res['g_loop']:5.1f}% (ZeroLoop={res['g_zloop']:5.1f}%) | "
-        f"QuoteBal={res['g_qbal']:5.1f}% | TopicRet={res['g_topic']:5.1f}% | SentEnd={res['g_sent']:5.1f}% | {res['g_us']:.1f} us/tok"
+        f"               {len(hp):2d}x80 Greedy (hm={args.gen_head_mask}): 4g-Loop={res['g_loop']:5.1f}% (ZeroLoop={res['g_zloop']:5.1f}%) | "
+        f"QuoteBal={res['g_qbal']:5.1f}% (hasQ={res['g_hasq']}/{res['g_n']}) | TopicRet={res['g_topic']:5.1f}% | SentEnd={res['g_sent']:5.1f}% | {res['g_us']:.1f} us/tok"
     )
     if show_prompts:
         run_rollouts(
@@ -1002,6 +1378,28 @@ def eval_snapshot(
             tee=_PrintTee(), gen_head_mask=args.gen_head_mask,
         )
     return res
+
+
+def cmd_eval(args: argparse.Namespace) -> None:
+    ckpt_p = Path(args.ckpt)
+    backend, bpe, tree, aux, m, meta = load_cp1_bundle(ckpt_p)
+    assert backend == "v34", f"Expected v34 checkpoint, got {backend}"
+    assert isinstance(m, V34HybridModel)
+    V = len(bpe.vocab)
+    case_tag = str(meta.get("case", "mixed"))
+    nl_id = int(aux["nl_id"])
+    _, va_ids, va_bytes, cname = load_cached_streams(Path(args.cache_dir), bpe.vocab, V, case_tag, args.val_bytes)
+    assert va_ids is not None, f"Could not find matching cached val slice in {args.cache_dir}"
+    va_rst = _make_reset_mask(va_ids, nl_id, True)
+    va100_ids, va100_bytes = _prefix_for_bytes(va_ids, bpe, 100_000)
+    va100_rst = _make_reset_mask(va100_ids, nl_id, True)
+    sig, lsig, elut = build_sigmoid_lut_q16(), build_log_sig_lut_q9(), build_exp_lut_q16()
+    bpe_b = bpe_serialized_bytes(bpe)
+    acct = format_v34_accounting(m, V, tree, bpe_b, args.attn_win, args.h3_win)
+    print("=" * 96)
+    print(f"[WSP EVAL] {ckpt_p.name} ({acct['strict_total_bytes']/1024:.2f} KiB strict) | Val={cname} ({va_bytes:,} B)")
+    print("=" * 96)
+    eval_snapshot("EVAL", m, bpe, aux, va_ids, va_rst, va_bytes, va100_ids, va100_rst, va100_bytes, args, sig, lsig, elut, show_prompts=args.show_prompts)
 
 
 def cmd_edit(args: argparse.Namespace) -> None:
@@ -1037,6 +1435,7 @@ def cmd_edit(args: argparse.Namespace) -> None:
     n_ed, logs = apply_wsp_patch(
         m, ops, tr_cal=tr_cal, tr_cal_rst=tr_cal_rst, aux=aux, vocab=bpe.vocab,
         attn_win=args.attn_win, h2_win=args.h2_win, h3_win=args.h3_win,
+        tr_mm=tr_mm, nl_id=nl_id,
     )
     pct = 100.0 * n_ed / float(max(1, m.param_count()))
     print(f"\nApplied {len(ops)} WSP op(s) | Modified {n_ed:,} / {m.param_count():,} params ({pct:.4f}%):")
@@ -1069,7 +1468,7 @@ def cmd_edit(args: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Weight-Space Programming (WSP) X-Ray & Patcher for v34++ models.")
-    ap.add_argument("--mode", choices=["read", "edit"], required=True)
+    ap.add_argument("--mode", choices=["read", "edit", "eval"], required=True)
     ap.add_argument("--ckpt", type=str, required=True, help="Path to saved v34 inference .npz bundle")
     ap.add_argument("--patch-json", type=str, default="", help="Path to JSON patch file (for --mode edit)")
     ap.add_argument("--out-ckpt", type=str, default="", help="Optional output path to save edited .npz bundle")
@@ -1081,11 +1480,14 @@ def main() -> None:
     ap.add_argument("--attn-win", type=int, default=1024)
     ap.add_argument("--h2-win", type=int, default=128)
     ap.add_argument("--h3-win", type=int, default=1024)
+    ap.add_argument("--n-heldout", type=int, default=15, help="Held-out val prompts for greedy rollout audit (default: 15)")
     ap.add_argument("--gen-head-mask", type=int, default=8, help="Head mask for greedy rollout evaluation (default: 8 = H3-only)")
-    ap.add_argument("--show-prompts", action="store_true", help="Print the 6 standard story prompt completions after edit")
+    ap.add_argument("--show-prompts", action="store_true", help="Print the 6 standard story prompt completions after edit/eval")
     args = ap.parse_args()
     if args.mode == "read":
         cmd_read(args)
+    elif args.mode == "eval":
+        cmd_eval(args)
     else:
         if not args.patch_json:
             raise ValueError("--patch-json is required for --mode edit")
