@@ -99,3 +99,40 @@ Note: Cumulative 10M gain over v34+ L4 H176 (1.1532 -> 1.1341) = -0.0191 BPB (-0
   Val-Full: nat64=1.1341 (tau=64) | Val-100K: 1.0952 (T1=46.75%) | Val-12K: 1.1153 (T1=45.17%) | reload_parity=OK
   Ablations (Val-100K): W=256 noH3=1.1012 (46.61%, 7.60 us) | H3-only=1.1134 (45.89%, 7.54 us) | noH=1.1231 (45.67%, 7.48 us)
 
+# =========================================================================================================================
+# v34++ L4 H192 F1 fl3 cc7 w4h4 Multi-Stage Scaling (@ 866f30b, 294.48 KiB <= 298.0 KiB, 566.2k params, 0 FP, 0 BPTT)
+# Note: test-v34-hybrid [1/10]-[10/10] ALL PASS (0 warnings, max_abs_diff=0, train-state resume=0 diff).
+# =========================================================================================================================
+Stage (all V=512, hm=15, 294.48 KiB strict)   | CumToks |   bc | Val-Full | Val-100K | noH 100K |  PPL |    T1 | 1c us/tok | Stage s
+-------------------------------------------------------------------------------------------------------------------------
+Stage 1 (150M x 2e, lr 128->5, wd 11->16)     |  300.0M |   12 |   1.0087 |   0.9782 |   1.0012 |  6.66| 50.35%|      7.42 |  9165.9
+Stage 2 (+150M x 1e, lr 24->2, wd 14->18)     |  450.0M |   24 |   1.0017 |   0.9689 |   0.9920 |  6.58| 50.74%|      4.92 |  2802.9
+Stage 3 (+150M x 1e, lr  4->2, wd 17->18)     |  600.0M |   48 |   1.0017 |   0.9692 |   0.9921 |  6.58| 50.72%|      4.93 |  2721.7
+=========================================================================================================================
+Note: Stage 2 achieved 4.92 us/tok single-core greedy decode (203k tok/s, 4.7 us/tok in greedy rollout), 54.5k tok/s
+      multi-core CPU training, exact tau=64 calibration (BPB_cal == BPB_nat64), reload_parity=OK, and sub-1.00 BPB
+      even on Backbone-Only (hm=0: Val-100K = 0.9920, T1 = 50.59%, 4.77 us/tok).
+Note: Stage 3 (150M additional tokens at bc=48, no reheat) matched 1.0017 exactly, confirming training equilibrium.
+
+--- Stage 1 Key Checkpoints: v34++ L4 H192 F1 fl3 cc7 w4h4 (150M x 2e = 300M, bc=12, 32.7k tok/s) ---
+  ep 1/2 sh  1/15 ( 10M, lr=1.00) | Val nat64=1.2534 | PPL=10.56 | T1=41.36% *
+  ep 1/2 sh  5/15 ( 50M, lr=0.96) | Val nat64=1.2102 | PPL= 9.73 | T1=43.26% *
+  ep 1/2 sh 10/15 (100M, lr=0.79) | Val nat64=1.1738 | PPL= 9.09 | T1=44.32% *
+  ep 1/2 sh 15/15 (150M, lr=0.55) | Val nat64=1.1276 | PPL= 8.33 | T1=45.85%
+  ep 2/2 sh  5/15 (200M, lr=0.30) | Val nat64=1.0689 | PPL= 7.46 | T1=48.29% *
+  ep 2/2 sh 10/15 (250M, lr=0.11) | Val nat64=1.0245 | PPL= 6.86 | T1=49.60% *
+  ep 2/2 sh 14/15 (290M, lr=0.04) | Val nat64=1.0087 (d07=0.9382+d8p=0.0705) | PPL= 6.66 | T1=50.35% *
+  ep 2/2 sh 15/15 (300M, lr=0.04) | Val nat64=1.0100 | PPL= 6.68 | T1=50.55%
+  Rollouts (15x80, gen_hm=8): greedy QuoteBal=60.0% TopicRet=53.3% 4g-Loop=20.4% SentEnd=100.0% (7.2 us) | greedy_nr4 QuoteBal=66.7% 4g-Loop=0.0% (16.3 us) | top4_nr4 QuoteBal=86.7% TopicRet=46.7% 4g-Loop=0.0% (16.8 us)
+
+--- Stage 2 Polish: resumed from Stage 1 best (+150M = 450M, bc=24, 54.5k tok/s, lr 24->2) ---
+  sh  1/15 (310M, lr=1.00 [24/36/36/12]) | Val nat64=1.0341 | PPL=6.99 | T1=49.73%
+  sh 10/15 (400M, lr=0.34 [ 8/12/12/ 4]) | Val nat64=1.0120 | PPL=6.71 | T1=50.23%
+  sh 11/15 (410M, lr=0.25 [ 6/ 9/ 9/ 3]) | Val nat64=1.0068 | PPL=6.64 | T1=50.56% *
+  sh 12/15 (420M, lr=0.18 [ 4/ 6/ 6/ 2]) | Val nat64=1.0027 | PPL=6.59 | T1=50.74% *
+  sh 14/15 (440M, lr=0.09 [ 2/ 3/ 3/ 1]) | Val nat64=1.0017 (d07=0.9319+d8p=0.0698) | PPL=6.58 | T1=50.74% *
+  Val-Full: nat64=1.0017 | Val-100K: 0.9689 (T1=51.32%) | Val-12K: 1.0011 (T1=49.82%) | 1c greedy=4.92 us/tok
+  Ablations (Val-100K): W=256 noH3=0.9741 (51.18%, 4.86 us) | H3-only=0.9837 (50.79%, 4.82 us) | noH=0.9920 (50.59%, 4.77 us)
+  Rollouts (15x80, gen_hm=8): greedy QuoteBal=46.7% TopicRet=53.3% 4g-Loop=24.3% SentEnd=100.0% (4.7 us) | greedy_nr4 QuoteBal=46.7% 4g-Loop=0.0% (10.7 us) | top4_nr4 QuoteBal=73.3% TopicRet=53.3% 4g-Loop=0.0% (11.0 us)
+
+
