@@ -308,6 +308,7 @@ def verify_tracer_parity(m: V34HybridModel, ids: np.ndarray, rst: np.ndarray, au
                 else:
                     acc = int(np.sum(wc_r[bi].astype(np.int32) * yc))
                 lv = int(m.bc_8[bi]) + int(_shr_round_np(np.int32(acc), m.rsh_c + sc_sh))
+            lv = max(-512, min(512, lv))
             diff = abs(lv - int(ev["lo"][t + 1, d]))
             if diff > max_diff:
                 max_diff = diff
@@ -321,11 +322,26 @@ def verify_tracer_parity(m: V34HybridModel, ids: np.ndarray, rst: np.ndarray, au
 def load_cached_streams(
     cache_dir: Path, bpe_vocab: list[str], V: int, case_tag: str, val_bytes: int
 ) -> tuple[np.ndarray | None, np.ndarray | None, int, str]:
-    """Load matching cached train `.u16` (memmap) and val slice from `cache_dir`."""
+    """Load matching cached train `.train.u16` (memmap) and val slice from `cache_dir`."""
     pat = f"ts300k_*_v{V}_{case_tag}_*_vb{val_bytes}.meta.npz"
     hits = sorted(cache_dir.glob(pat)) if cache_dir.exists() else []
-    # Prefer largest train stream (e.g. 150M > 30M > 10M)
-    hits.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+    def _find_tr(hp: Path) -> Path | None:
+        for ext in (".train.u16", ".tr.u16"):
+            cand = hp.with_name(hp.name.replace(".meta.npz", ext))
+            if cand.exists():
+                return cand
+        return None
+
+    # Prefer matching caches that have a train stream, largest train stream first (150M > 30M > 10M)
+    hits.sort(
+        key=lambda p: (
+            1 if _find_tr(p) is not None else 0,
+            _find_tr(p).stat().st_size if _find_tr(p) is not None else 0,
+            p.stat().st_mtime,
+        ),
+        reverse=True,
+    )
     for hp in hits:
         with np.load(hp, allow_pickle=False) as z:
             bpe_c = _deserialize_bpe(z)
@@ -333,8 +349,8 @@ def load_cached_streams(
                 continue
             va_ids = np.ascontiguousarray(z["va_ids"], dtype=np.uint16)
             va_bytes = int(z["va_bytes"])
-            tr_path = hp.with_name(hp.name.replace(".meta.npz", ".tr.u16"))
-            tr_ids = np.memmap(tr_path, dtype=np.uint16, mode="r") if tr_path.exists() else None
+            tr_path = _find_tr(hp)
+            tr_ids = np.memmap(tr_path, dtype=np.uint16, mode="r") if tr_path is not None else None
             return tr_ids, va_ids, va_bytes, hp.name
     return None, None, 0, ""
 
