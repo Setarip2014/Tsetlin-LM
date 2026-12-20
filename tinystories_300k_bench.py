@@ -898,23 +898,37 @@ def format_v334_accounting(m: Any, V: int, tree: dict[str, Any], aux: dict[str, 
     }
 
 
+def _v34_rb(n: int, bits: int) -> int:
+    if bits == 2:
+        return (n + 4) // 5
+    if bits == 4:
+        return (n + 1) // 2
+    return n
+
+
 def _v34_est_bytes(
     V: int, nc: int, nf: int, MD: int, L: int, H: int, F: int, head_mask: int,
-    w_bits: int = 8, head_bits: int = 8,
+    w_bits: int = 8, head_bits: int = 8, wc_per_layer: int = 0,
 ) -> int:
     nn = V - 1
     Dc = L * H
     Df = F * H
-    if w_bits == 4:
-        rb_h = (H + 1) // 2
-        b_emb = V * (rb_h + 1)
-        b_cell = 2 * L * H * (rb_h + 1) + 5 * L * H
+    if w_bits <= 4:
+        rb_e = (H + 1) // 2
+        rb_w = _v34_rb(H, w_bits)
+        b_emb = V * (rb_e + 1)
+        b_cell = 2 * L * H * (rb_w + 1) + 5 * L * H
     else:
         b_emb = V * H
         b_cell = 2 * L * H * H + 5 * L * H
-    if head_bits == 4:
-        b_c = nc * (((Dc + 1) // 2) + 1 + 2)
-        b_f = nf * (((Df + 1) // 2) + 1 + 2)
+    if head_bits <= 4:
+        if wc_per_layer:
+            rb_hh = _v34_rb(H, head_bits)
+            b_c = nc * (L * (rb_hh + 1) + 2)
+            b_f = nf * (F * (rb_hh + 1) + 2)
+        else:
+            b_c = nc * (_v34_rb(Dc, head_bits) + 1 + 2)
+            b_f = nf * (_v34_rb(Df, head_bits) + 1 + 2)
     else:
         b_c = nc * (Dc + 2)
         b_f = nf * (Df + 2)
@@ -940,6 +954,7 @@ def pick_v34_config(
     fine_l0: int,
     w_bits: int = 8,
     head_bits: int = 8,
+    wc_per_layer: int = 0,
 ) -> tuple[int, int, int, int]:
     """Pick `(L, H, F, fine_l0)` (H multiple of 16) fitting strictly inside `max_bytes`."""
     bs = split_tree_tiers(tree, (coarse_cut,))
@@ -953,15 +968,18 @@ def pick_v34_config(
         H = hidden_ov
         F = fine_ov if fine_ov > 0 else 1
         fl0 = (L - F) if fine_l0 < 0 else fine_l0
-        est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask, w_bits=w_bits, head_bits=head_bits)
+        est = _v34_est_bytes(
+            V, nc, nf, MD, L, H, F, head_mask,
+            w_bits=w_bits, head_bits=head_bits, wc_per_layer=wc_per_layer,
+        )
         assert est <= model_cap, (
-            f"v34 L={L} H={H} F={F} w{w_bits}h{head_bits} cc={coarse_cut} needs {est} B > {model_cap} B"
+            f"v34 L={L} H={H} F={F} w{w_bits}h{head_bits} pl={wc_per_layer} cc={coarse_cut} needs {est} B > {model_cap} B"
         )
         return L, H, F, fl0
 
     # Dynamic search across (L, H, F): favor full budget use, strong recurrent core, and H%32==0 SIMD alignment
     l_opts = (layers_ov,) if layers_ov > 0 else (2, 3, 4, 5, 6)
-    h_opts = (hidden_ov,) if hidden_ov > 0 else tuple(range(48, 257, 16))
+    h_opts = (hidden_ov,) if hidden_ov > 0 else tuple(range(48, 353, 16))
     best: tuple[float, int, int, int, int] | None = None
     for L in l_opts:
         for H in h_opts:
@@ -969,11 +987,14 @@ def pick_v34_config(
             for F in f_opts:
                 if F > L:
                     continue
-                est = _v34_est_bytes(V, nc, nf, MD, L, H, F, head_mask, w_bits=w_bits, head_bits=head_bits)
+                est = _v34_est_bytes(
+                    V, nc, nf, MD, L, H, F, head_mask,
+                    w_bits=w_bits, head_bits=head_bits, wc_per_layer=wc_per_layer,
+                )
                 if est > model_cap:
                     continue
                 fl0 = (L - F) if fine_l0 < 0 else min(fine_l0, L - F)
-                cell_b = float(2 * L * H * (((H + 1) // 2 + 1) if w_bits == 4 else H))
+                cell_b = float(2 * L * H * ((_v34_rb(H, w_bits) + 1) if w_bits <= 4 else H))
                 sc = (
                     float(est)
                     + 0.35 * cell_b
@@ -1811,12 +1832,16 @@ def train_v34(
     hb = int(args.v34_head_bits)
     use_shift = 1 if args.v34_shift else 0
     spatial_bp = 1 if args.v34_spatial_bp else 0
+    use_resid = 1 if args.v34_resid else 0
+    wc_per_layer = (1 if args.v34_wc_per_layer else 0) if hb <= 4 else 0
 
     L, H, F, fl0 = pick_v34_config(
         V, tree, bpe_b, args.max_bytes, args.budget_mode, args.head_mask,
         cc, args.v34_layers, args.v34_hidden, args.v34_fine_layers, args.v34_fine_l0,
-        w_bits=wb, head_bits=hb,
+        w_bits=wb, head_bits=hb, wc_per_layer=wc_per_layer,
     )
+    if H % 16 != 0:
+        tee.write(f"[Warn] v34 H={H} is not a multiple of 16; SIMD tail fallback may reduce speed.")
     m = V34HybridModel(
         lib, tree, V=V, H=H, n_layers=L, fine_layers=F, fine_l0=fl0,
         coarse_cut=cc, head_mask=args.head_mask,
@@ -1829,6 +1854,8 @@ def train_v34(
         head_bits=hb,
         use_shift=use_shift,
         spatial_bp=spatial_bp,
+        use_resid=use_resid,
+        wc_per_layer=wc_per_layer,
     )
     acct = format_v34_accounting(m, V, tree, bpe_b, args.attn_win, args.h3_win)
     checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
@@ -1840,11 +1867,15 @@ def train_v34(
         pname += "_sh"
     if spatial_bp:
         pname += "_sbp"
+    if use_resid:
+        pname += "_res"
+    if wc_per_layer:
+        pname += "_pl"
 
     tee.write("\n" + "=" * 100)
     tee.write(
         f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | params={m.param_count()/1e3:.1f}k | "
-        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} | simd={simd_name} | "
+        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} res={use_resid} pl={wc_per_layer} | simd={simd_name} | "
         f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
         f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
@@ -2284,14 +2315,18 @@ def main() -> None:
     ap.add_argument("--v34-hidden", type=int, default=0, help="Override v34 H (mult of 16; 0 = auto)")
     ap.add_argument("--v34-fine-layers", type=int, default=0, help="Override v34 fine_layers (0 = auto)")
     ap.add_argument("--v34-fine-l0", type=int, default=0, help="Start layer for fine readout (0=bottom, -1=top)")
-    ap.add_argument("--v34-w-bits", type=int, choices=[4, 8], default=8,
-                    help="v34 TokEmb and minGRU weight precision (4=row-scaled packed int4, 8=int8; default: 8)")
-    ap.add_argument("--v34-head-bits", type=int, choices=[4, 8], default=8,
-                    help="v34 SemFreq tree head precision (4=row-scaled packed int4, 8=int8; default: 8)")
+    ap.add_argument("--v34-w-bits", type=int, choices=[2, 4, 8], default=8,
+                    help="v34 backbone precision (2=5-trits/B ternary + int4 TokEmb, 4=int4, 8=int8; default: 8)")
+    ap.add_argument("--v34-head-bits", type=int, choices=[2, 4, 8], default=8,
+                    help="v34 SemFreq tree head precision (2=5-trits/B ternary, 4=int4, 8=int8; default: 8)")
     ap.add_argument("--v34-shift", action="store_true",
                     help="Enable zero-byte 75/25 1-token channel shift on every v34 layer")
     ap.add_argument("--v34-spatial-bp", action="store_true",
                     help="Enable same-timestep instantaneous cross-layer gradient in v34 (strictly 0 BPTT)")
+    ap.add_argument("--v34-resid", action="store_true",
+                    help="Enable zero-byte variance-preserving residual skip on v34 layers l >= 1")
+    ap.add_argument("--v34-wc-per-layer", action="store_true",
+                    help="Use independent per-layer scales and packing on packed SemFreq head")
     ap.add_argument("--v34-gen-head-mask", type=int, default=-1,
                     help="Override head mask during v34 generation (-1=model default, 8=H3-only, 0=backbone-only)")
     ap.add_argument("--v34-coarse-cut", type=int, choices=[4, 5, 6, 7, 8, 9, 10], default=8,
