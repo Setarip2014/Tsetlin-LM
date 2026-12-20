@@ -58,6 +58,7 @@ SO_PATH = Path("/tmp/libtsetlin_v34.so")
 N_HEADS = 5  # H0u, H0b, H1, H2, H3
 V34_LUT_HALF = 256
 V34_W_CAP_Q6 = 8128
+V34_W_CAP_I4_Q6 = 14280
 V34_B_CAP_Q6 = 32768
 
 p_i8 = ctypes.POINTER(ctypes.c_int8)
@@ -115,6 +116,7 @@ class V34EvalView(ctypes.Structure):
         ("Wc_4", p_u8), ("Wcs", p_u8),
         ("Wf_4", p_u8), ("Wfs", p_u8),
         ("use_resid", c_i32), ("wc_per_layer", c_i32),
+        ("i4_cap_q6", c_i32),
     ]
 
 
@@ -266,12 +268,16 @@ class V34HybridModel:
         spatial_bp: int = 0,
         use_resid: int = 0,
         wc_per_layer: int = 0,
+        i4_cap_q6: int = V34_W_CAP_Q6,
     ):
         assert 1 <= n_layers <= 8, f"n_layers must be 1..8, got {n_layers}"
         assert 16 <= H <= 512, f"H must be 16..512, got {H}"
         assert 1 <= fine_layers <= n_layers, f"fine_layers must be 1..{n_layers}"
         assert w_bits in (2, 4, 8), f"w_bits must be 2, 4, or 8, got {w_bits}"
         assert head_bits in (2, 4, 8), f"head_bits must be 2, 4, or 8, got {head_bits}"
+        assert V34_W_CAP_Q6 <= int(i4_cap_q6) <= V34_W_CAP_I4_Q6, (
+            f"i4_cap_q6 must be in [{V34_W_CAP_Q6}..{V34_W_CAP_I4_Q6}], got {i4_cap_q6}"
+        )
         if fine_l0 < 0:
             fine_l0 = n_layers - fine_layers
         assert 0 <= fine_l0 <= n_layers - fine_layers, f"fine_l0={fine_l0} out of range for L={n_layers}, F={fine_layers}"
@@ -295,6 +301,7 @@ class V34HybridModel:
         self.spatial_bp = int(bool(spatial_bp))
         self.use_resid = int(bool(use_resid))
         self.wc_per_layer = int(bool(wc_per_layer)) if self.head_bits <= 4 else 0
+        self.i4_cap_q6 = int(i4_cap_q6)
         self._backbone_frozen = False
 
         di, dc, df = default_shifts(self.H, self.D_c, self.D_f)
@@ -607,6 +614,7 @@ class V34HybridModel:
         v.Wfs = _ptr(self.Wfs, ctypes.c_uint8)
         v.use_resid = self.use_resid
         v.wc_per_layer = self.wc_per_layer
+        v.i4_cap_q6 = self.i4_cap_q6
         return v
 
     def train_epoch(
@@ -1253,18 +1261,29 @@ def run_verify() -> None:
         wz_snap = m2_rt.Wz_4.copy()
         m2_rt.online_learn(snip, aux, sig, passes=3, step_tree=256, step_head=32)
         assert np.array_equal(m2_rt.Wz_4, wz_snap), f"v34++ w{wb}h{hb} online_learn mutated frozen Wz_4!"
-    # Also verify bit-exact full-state save/resume training parity on w4h4 fl3 + res + pl
-    mr1 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, seed=51)
+    # Also verify bit-exact full-state save/resume training parity + i4_cap_q6=14280 (sc > 145) on w4h4 fl3 + res + pl
+    mr1 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, i4_cap_q6=V34_W_CAP_I4_Q6, seed=51)
+    # Pre-seed one Wz and one Wc row above 8128 (Q6=11200 -> sc=200) to confirm cap=14280 preserves sc > 145 cleanly
+    mr1.Wz_q6[0, 0] = np.where(mr1.Wz_q6[0, 0] >= 0, 11200, -11200).astype(np.int16)
+    mr1.Wc_q6[0, :80] = np.where(mr1.Wc_q6[0, :80] >= 0, 11200, -11200).astype(np.int16)
+    mr1.sync_eval()
     mr1.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=96, step_emb=128, step_tree=128, seed=601)
+    assert int(mr1.Wzs[0, 0]) > 145 and int(mr1.Wcs[0, 0]) > 145, f"cap=14280 failed to unlock sc>145: Wzs={mr1.Wzs[0,0]}, Wcs={mr1.Wcs[0,0]}"
+    assert int(mr1.Es.max()) <= 145, f"E_4 scale should stay <=145, got {int(mr1.Es.max())}"
     ts_state = mr1.to_train_state(meta_json='{"step":1}')
-    mr2 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, seed=999)
+    mr2 = V34HybridModel(lib, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, i4_cap_q6=V34_W_CAP_I4_Q6, seed=999)
+    mrs = V34HybridModel(lib_sc, tree, V=V, H=80, n_layers=4, fine_layers=1, fine_l0=3, head_mask=15, w_bits=4, head_bits=4, use_shift=1, spatial_bp=1, use_resid=1, wc_per_layer=1, i4_cap_q6=V34_W_CAP_I4_Q6, seed=999)
     assert mr2.load_train_state(ts_state, reset_opt=False) == '{"step":1}'
+    assert mrs.load_train_state(ts_state, reset_opt=False) == '{"step":1}'
     mr1.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=48, step_emb=64, step_tree=64, seed=602)
     mr2.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=2, step_cell=48, step_emb=64, step_tree=64, seed=602)
+    mrs.train_epoch(ids, rst, aux, sig, ep=0, chunk_len=64, overlap=16, batch_chunks=8, n_threads=1, step_cell=48, step_emb=64, step_tree=64, seed=602)
     er1 = mr1.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     er2 = mr2.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
+    ers = mrs.eval_stream(ids[:512], rst[:512], 2048, aux, bench_standalone=False)
     assert np.array_equal(er1["lo"], er2["lo"]) and np.array_equal(er1["pr"], er2["pr"]), "v34++ train-state resume mismatch!"
-    print(f"  [9/10] v34++ (w2h2, w2h4, w4h4 fl3+res+pl & train-state resume): BPB {b2_0:.4f}->{e2a['bpb_nat64']:.4f}, T=1/4=scalar=RT=resume=0 diff [PASS]")
+    assert np.array_equal(er1["lo"], ers["lo"]) and np.array_equal(er1["pr"], ers["pr"]), "v34++ cap=14280 SIMD/scalar mismatch!"
+    print(f"  [9/10] v34++ (w2h2, w2h4, w4h4 fl3+res+pl, cap=14280 sc={int(mr1.Wzs[0,0])}/{int(mr1.Wcs[0,0])} & resume): BPB {b2_0:.4f}->{e2a['bpb_nat64']:.4f}, T=1/4=scalar=RT=resume=0 diff [PASS]")
 
     # [10/10] V=8192 footprint & single-core standalone greedy decode latency probe
     d = prepare_wt2(train_toks=200_000)

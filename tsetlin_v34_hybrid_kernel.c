@@ -56,6 +56,7 @@
 #define V34_TOPK         4
 #define V34_N_HEADS      5     /* 0=H0u, 1=H0b, 2=H1, 3=H2, 4=H3 */
 #define V34_W_CAP_Q6     8128  /* 127 * 64 */
+#define V34_W_CAP_I4_Q6  14280 /* 255 * 56: full uint8 int4 scale [1..255] */
 #define V34_B_CAP_Q6     32768 /* 512 * 64 */
 #define V34_SIG_HALF     512
 #define V34_LUT_HALF     256
@@ -1100,6 +1101,7 @@ typedef struct {
     const uint8_t *Wfs;   /* [n_fine] or [n_fine * F] scale */
     int32_t use_resid;    /* 0 or 1 (zero-byte variance-preserving skip y_l = clamp(norm(h_l) + y_{l-1}/2) for l>=1) */
     int32_t wc_per_layer; /* 0 or 1 (per-layer packing & scales for Wc/Wf when head_bits <= 4) */
+    int32_t i4_cap_q6;    /* Q6 master cap for int4 rows (<=8128 -> sc<=145 default; up to 14280 -> sc<=255) */
 } V34EvalView;
 
 V34_NOINLINE uint64_t v34_cell_fwd_eval_i4(
@@ -1883,7 +1885,7 @@ static void v34_run_chunk(
                                 for (int j = 0; j < lim_j; j++) d_x32[j] += gus * (int32_t)qh_row[j];
                             }
                         } else if (w4) {
-                            /* Exact worst-case |sum| <= 1.842e9 (0.858*INT32_MAX) for all H<=512, sc<=255 */
+                            /* Exact worst-case |sum| <= 2.080e9 (0.969*INT32_MAX) for all H<=512, sc<=255 */
                             int32_t gks = gki * (int32_t)wzs_l[i];
                             int32_t gus = gui * (int32_t)whs_l[i];
                             if (gks) {
@@ -2049,6 +2051,10 @@ void v34_train_epoch_c(
     const int rb_Dc = pl_sc ? (n_ly_c * rb_h_head) : v34_row_bytes_mode(m.D_c, hb);
     const int rb_Df = pl_sc ? (n_ly_f * rb_h_head) : v34_row_bytes_mode(m.D_f, hb);
     const int update_backbone = (step_cell > 0 || step_emb > 0) ? 1 : 0;
+    const int32_t cap_i4 = (m.i4_cap_q6 > V34_W_CAP_Q6)
+        ? v28_clamp_i32(m.i4_cap_q6, V34_W_CAP_Q6, V34_W_CAP_I4_Q6)
+        : V34_W_CAP_Q6;
+    const int32_t cap_head_pl = (hb == 4) ? cap_i4 : V34_W_CAP_Q6;
 
     for (int32_t c0 = 0; c0 < n_chunks; c0 += batch_chunks) {
         int32_t bc = (c0 + batch_chunks <= n_chunks) ? batch_chunks : (n_chunks - c0);
@@ -2113,8 +2119,8 @@ void v34_train_epoch_c(
             } else if (w4) {
                 for (size_t r = 0; r < LH; r++) {
                     size_t off = r * (size_t)H;
-                    v34_l1adam_sync_i16_i4_row(H, Wz_q6 + off, Wz_4 + r * rb_w, Wzs + r, red.A_Wz + off, mWz + off, vWz + off, step_cell, 64, wd_sh, V34_W_CAP_Q6);
-                    v34_l1adam_sync_i16_i4_row(H, Wh_q6 + off, Wh_4 + r * rb_w, Whs + r, red.A_Wh + off, mWh + off, vWh + off, step_cell, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_i4_row(H, Wz_q6 + off, Wz_4 + r * rb_w, Wzs + r, red.A_Wz + off, mWz + off, vWz + off, step_cell, 64, wd_sh, cap_i4);
+                    v34_l1adam_sync_i16_i4_row(H, Wh_q6 + off, Wh_4 + r * rb_w, Whs + r, red.A_Wh + off, mWh + off, vWh + off, step_cell, 64, wd_sh, cap_i4);
                 }
             } else {
                 v34_l1adam_sync_i16(LHH, Wz_q6, Wz_8, red.A_Wz, mWz, vWz, step_cell, 64, wd_sh, V34_W_CAP_Q6);
@@ -2146,11 +2152,11 @@ void v34_train_epoch_c(
                 if (hb == 8) {
                     v34_l1adam_sync_i16((size_t)m.D_c, Wc_q6 + off, Wc_8 + off, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
                 } else if (pl_sc) {
-                    v34_l1adam_sync_i16_per_layer_row(n_ly_c, H, hb, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + (size_t)u * n_ly_c, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_per_layer_row(n_ly_c, H, hb, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + (size_t)u * n_ly_c, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, cap_head_pl);
                 } else if (hb == 2) {
                     v34_l1adam_sync_i16_t5_row(m.D_c, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + u, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
                 } else {
-                    v34_l1adam_sync_i16_i4_row(m.D_c, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + u, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_i4_row(m.D_c, Wc_q6 + off, Wc_4 + (size_t)u * rb_Dc, Wcs + u, red.A_Wc + off, mWc + off, vWc + off, step_tree, 64, wd_sh, cap_i4);
                 }
                 v34_l1adam_sync_i32(1, bc_q6 + u, bc_8 + u, red.A_bc + u, mbc + u, vbc + u, step_tree, 64, V34_B_CAP_Q6);
             }
@@ -2160,11 +2166,11 @@ void v34_train_epoch_c(
                 if (hb == 8) {
                     v34_l1adam_sync_i16((size_t)m.D_f, Wf_q6 + off, Wf_8 + off, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
                 } else if (pl_sc) {
-                    v34_l1adam_sync_i16_per_layer_row(n_ly_f, H, hb, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + (size_t)u * n_ly_f, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_per_layer_row(n_ly_f, H, hb, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + (size_t)u * n_ly_f, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, cap_head_pl);
                 } else if (hb == 2) {
                     v34_l1adam_sync_i16_t5_row(m.D_f, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + u, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
                 } else {
-                    v34_l1adam_sync_i16_i4_row(m.D_f, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + u, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, V34_W_CAP_Q6);
+                    v34_l1adam_sync_i16_i4_row(m.D_f, Wf_q6 + off, Wf_4 + (size_t)u * rb_Df, Wfs + u, red.A_Wf + off, mWf + off, vWf + off, step_tree, 64, wd_sh, cap_i4);
                 }
                 v34_l1adam_sync_i32(1, bf_q6 + u, bf_8 + u, red.A_bf + u, mbf + u, vbf + u, step_tree, 64, V34_B_CAP_Q6);
             }

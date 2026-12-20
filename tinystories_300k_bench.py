@@ -1856,6 +1856,7 @@ def train_v34(
         spatial_bp=spatial_bp,
         use_resid=use_resid,
         wc_per_layer=wc_per_layer,
+        i4_cap_q6=args.v34_i4_cap_q6,
     )
     acct = format_v34_accounting(m, V, tree, bpe_b, args.attn_win, args.h3_win)
     checked = acct["strict_total_bytes"] if args.budget_mode == "strict" else acct["core_model_bytes"]
@@ -1871,11 +1872,12 @@ def train_v34(
         pname += "_res"
     if wc_per_layer:
         pname += "_pl"
+    cap_tag = f" cap={m.i4_cap_q6}" if m.i4_cap_q6 > 8128 else ""
 
     tee.write("\n" + "=" * 100)
     tee.write(
         f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | params={m.param_count()/1e3:.1f}k | "
-        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} res={use_resid} pl={wc_per_layer} | simd={simd_name} | "
+        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} res={use_resid} pl={wc_per_layer}{cap_tag} | simd={simd_name} | "
         f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
         f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
@@ -2390,6 +2392,8 @@ def main() -> None:
                     help="Optional path to resume v34 from a saved full Q6+L1-Adam training checkpoint")
     ap.add_argument("--v34-resume-reset-opt", action="store_true",
                     help="Zero L1-Adam m/v buffers when resuming via --v34-resume-train")
+    ap.add_argument("--v34-i4-cap-q6", type=int, default=8128,
+                    help="v34 int4 Q6 master weight cap (8128=sc<=145 default; 14280=full uint8 sc<=255)")
     ap.add_argument("--no-svd-emb", action="store_true", help="Disable train-only PPMI-SVD TokEmb init for v34/v341")
 
     # v34.1 packed gated-minGRU + tied 2-level cluster knobs
