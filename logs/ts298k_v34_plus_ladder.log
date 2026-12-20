@@ -135,4 +135,32 @@ Note: Stage 3 (150M additional tokens at bc=48, no reheat) matched 1.0017 exactl
   Ablations (Val-100K): W=256 noH3=0.9741 (51.18%, 4.86 us) | H3-only=0.9837 (50.79%, 4.82 us) | noH=0.9920 (50.59%, 4.77 us)
   Rollouts (15x80, gen_hm=8): greedy QuoteBal=46.7% TopicRet=53.3% 4g-Loop=24.3% SentEnd=100.0% (4.7 us) | greedy_nr4 QuoteBal=46.7% 4g-Loop=0.0% (10.7 us) | top4_nr4 QuoteBal=73.3% TopicRet=53.3% 4g-Loop=0.0% (11.0 us)
 
-
+# =========================================================================================================================
+# Weight-Space Programming (WSP) Round 1 & Round 2 on Stage 2 Best (wsp_v34_inspect.py @ 89f174c, 294.48 KiB strict)
+# Strictly held-in train-only X-Ray & calibration (0 val leakage, C-parity max_abs_diff=0, 0 FP, 0 extra bytes, reload_parity=OK)
+# =========================================================================================================================
+# X-Ray Mechanistic Findings (4,096 train toks, C-parity max_abs_diff=0):
+#   1. Emergent single-neuron quote latch: (L0, u9) corr=+0.824 with in_quote (y(inQ)=+126.0 vs y(outQ)=-1.7, mean_z=5.9/256,
+#      bz=-254, gam=127); all 5 top quote units (L0u9, L2u35, L1u35, L2u133, L2u55) pegged at +/-7 int4 rail on C61/C62 ('."').
+#   2. 4 low-gam L3 units (u27, u88, u69, u23: gam=8, bz=-512, head_imp=142..165) act as clean L2>>1 residual lanes into Wf.
+#   3. Scale saturation bottleneck: Wzs, Whs, Wcs, Wfs, Es medians all pegged at 145 (Q6 +/-8128 clamp -> 8128/56=145),
+#      leaving 43% of uint8 [1..255] dynamic range unused despite overflow-free int32 eval/backward headroom.
+#   4. Greedy 4-gram loop amplification: H3 signed boost = +1.473 nats during loops vs +0.248 nats normal (+1.225 nats);
+#      cutting H3 (p3) or perturbing slow L3 units (p4) hurt Val/QuoteBal, proving both were downstream effects, not root causes.
+#
+WSP Patch (all 294.48 KiB strict, 4.6-4.7 us) | Edited (% params)  | Val-Full (d07 / d8p)       | Val-100K | noH 100K |  PPL |    T1 | 50x80 Loop | QuoteBal (hasQ)
+-------------------------------------------------------------------------------------------------------------------------------------------------------------
+BASE (Stage 2 450M best, 0 edits)             |     0 (0.0000%)    | 1.0017 (0.9319 / 0.0698)   |   0.9689 |   0.9920 | 6.58 | 50.74%|      17.7% | 54.0% (40/50)
+R1 p1_bias_top10 (hand 10 biases, 16k off=1M) |    10 (0.0018%)    | 1.0018 (0.9320 / 0.0698)   |   0.9684 |   0.9913 | 6.58 | 50.67%| 28.6%*     | 46.7%* (n=15)
+R1 p2_bias_cal131k (unstrat 131k off=1M)      |   311 (0.0549%)    | 1.0016 (0.9315 / 0.0701)   |   0.9679 |   0.9911 | 6.58 | 50.70%|      12.0% | 82.0% (23/50)
+R1 p3_h3_antiloop (wh_8[H3] trim)             |    15 (0.0026%)    | 1.0036 (0.9332 / 0.0703)   |   0.9713 |   0.9920 | 6.60 | 50.67%| 23.6%*     | 33.3%* (n=15)
+R1 p4_freeze_breaker (6 L3 bz/gam edits)      |     6 (0.0011%)    | 1.0018 (0.9320 / 0.0698)   |   0.9689 |   0.9919 | 6.58 | 50.72%| 27.8%*     | 26.7%* (n=15)
+R2 r2a_strat_bias (32x4096 strat, bias only)  |   131 (0.0231%)    | 1.0003 (0.9306 / 0.0698)   |   0.9667 |   0.9897 | 6.56 | 50.76%|      21.6% | 60.0% (36/50)
+R2 r2b_scale145 (32x4096 strat, sc<=145)      |   256 (0.0452%)    | 1.0011 (0.9313 / 0.0698)   |   0.9675 |   0.9904 | 6.57 | 50.79%|      17.4% | 64.0% (40/50)
+R2 r2c_scale255_unlock (48x4096, sc<=255)     |   767 (0.1355%)    | 0.9977 (0.9283 / 0.0694)   |   0.9639 |   0.9864 | 6.53 | 50.80%|      20.6% | 66.0% (37/50)
+=============================================================================================================================================================
+Note: *R1 p1/p3/p4 rollout metrics were measured on 15x80 (BASE 15x80: 4g-Loop=24.3%, QuoteBal=46.7%); BASE, p2, and all R2
+      runs were verified on 50x80 held-out val prompts (hm=8, 4.4-4.6 us/tok).
+Note: r2c_scale255_unlock (22.7s CPU, C_err=0, reload_parity=OK) broke < 1.0000 Val-Full BPB (-0.0041 Val-Full, -0.0050 Val-100K,
+      -0.0056 backbone-only noH, +12.0% QuoteBal at natural dialogue rate hasQ=37/50) by unlocking 291 Wcs + 100 Wfs scales
+      above the 145 Q6 cap (Wcs_med L0..3 shifted 145/145/145/145 -> 144/146/148/151). Stage 3 (+150M more SGD) got 0.0000 BPB.
