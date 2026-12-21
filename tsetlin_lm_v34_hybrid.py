@@ -537,7 +537,9 @@ class V34HybridModel:
         b_lut = len(self.sig_q8) * 2 + len(self.tanh_q7)
         b_h = 0
         if self.head_mask != 0:
-            b_h += self.V * 8 + N_HEADS * self.MD * 2
+            if self.head_mask & 4:
+                b_h += self.V * 8
+            b_h += N_HEADS * self.MD * 2
             if self.head_mask & 8:
                 b_h += self.n_nodes
         return int(b_emb + b_cell + b_c + b_f + b_tree + b_lut + b_h)

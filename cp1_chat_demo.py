@@ -473,6 +473,7 @@ def save_cp1_bundle(
         "tok_c64": aux["tok_c64"], "tok_bloom": aux["tok_bloom"],
         "is_content": aux["is_content"], "tok_tier": aux["tok_tier"],
         "parity_toks": aux["parity_toks"], "nl_id": np.array(aux["nl_id"], dtype=np.int32),
+        "eot_id": np.array(int(aux.get("eot_id", -1)), dtype=np.int32),
     }
     for k, v in model_payload.items():
         payload[f"m_{k}"] = v
@@ -504,6 +505,7 @@ def load_cp1_bundle(path: Path) -> tuple[str, FastWordBoundaryBPE, dict, dict, A
         "path_bits": np.ascontiguousarray(z["path_bits"], dtype=np.uint8),
         "bias_init_q6": np.ascontiguousarray(z["bias_init_q6"], dtype=np.int32),
     }
+    eot_id = int(z["eot_id"]) if "eot_id" in z.files else (vocab.index("\x04") if "\x04" in vocab else -1)
     aux = {
         "tok_c64": np.ascontiguousarray(z["tok_c64"], dtype=np.uint64),
         "tok_bloom": np.ascontiguousarray(z["tok_bloom"], dtype=np.uint16),
@@ -511,6 +513,7 @@ def load_cp1_bundle(path: Path) -> tuple[str, FastWordBoundaryBPE, dict, dict, A
         "tok_tier": np.ascontiguousarray(z["tok_tier"], dtype=np.uint8),
         "parity_toks": np.ascontiguousarray(z["parity_toks"], dtype=np.uint16),
         "nl_id": int(z["nl_id"]),
+        "eot_id": int(eot_id),
     }
     if backend == "v33":
         lib = load_v333_kernel()

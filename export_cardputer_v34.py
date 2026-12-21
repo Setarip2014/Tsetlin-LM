@@ -48,6 +48,7 @@ V34_SIG_HALF = 512
 SIG_TAU = 64.0
 
 TOKEN_RE = re.compile(r" ?[^\s]+|\n| +")
+EOT_CHAR = "\x04"
 
 
 # -------------------------------------------------------------------------
@@ -602,6 +603,9 @@ def export_v34_to_pipx(
     nl_id = int(_as_list(z["nl_id"])[0]) if "nl_id" in z else -1
     if nl_id < 0 or nl_id >= V:
         nl_id = vocab.index("\n") if "\n" in vocab else 0xFFFFFFFF
+    eot_id = int(_as_list(z["eot_id"])[0]) if "eot_id" in z else -1
+    if eot_id < 0 or eot_id >= V:
+        eot_id = vocab.index(EOT_CHAR) if EOT_CHAR in vocab else -1
     space_id = vocab.index(" ") if " " in vocab else 0
     lowercase = 1 if str(meta.get("case", "mixed")).lower() == "lower" else 0
 
@@ -756,7 +760,7 @@ def export_v34_to_pipx(
         "wc_per_layer": wc_per_layer, "lowercase": lowercase,
         "head_mask": eff_hm, "h3_win": h3_win if eff_hm == 8 else 0,
         "h3_scale": h3_scale, "h3_smooth_q8": h3_smooth_q8,
-        "nl_id": nl_id, "space_id": space_id,
+        "nl_id": nl_id, "eot_id": eot_id, "space_id": space_id,
         "n_base": n_base, "n_merges": n_merges,
         "vocab_bytes": len(vocab_bytes_raw),
     }
@@ -765,6 +769,8 @@ def export_v34_to_pipx(
     golden_info: dict[str, Any] = {}
     if verify_c and golden_prompt:
         p_ids = bpe_encode_py(golden_prompt, vocab, merges, lowercase=bool(lowercase))
+        if eot_id >= 0:
+            p_ids = [eot_id] + p_ids
         if p_ids:
             g_toks = _generate_golden_c(z, cfg_d, tinfo, p_ids, golden_len)
             if g_toks is not None:
@@ -795,13 +801,14 @@ def export_v34_to_pipx(
     pad_hdr = data_start - (8 + len(hdr_bytes))
     file_total = data_start + total_payload_bytes
 
-    # Build 256-byte V34B superblock
+    # Build 256-byte V34B superblock (u32[26] = eot_id + 1, or 0 for legacy \n\n boundary)
     flags = (
         (1 if use_shift else 0)
         | (2 if use_resid else 0)
         | (4 if wc_per_layer else 0)
         | (8 if lowercase else 0)
     )
+    eot_id_plus1 = (eot_id + 1) if eot_id >= 0 else 0
     u32_fields = [
         V34B_MAGIC, V34B_VERSION,
         V, n_nodes, MD, n_coarse, n_fine,
@@ -810,7 +817,7 @@ def export_v34_to_pipx(
         w_bits, head_bits, flags,
         eff_hm, cfg_d["h3_win"], h3_scale, h3_smooth_q8,
         nl_id & 0xFFFFFFFF, space_id, n_base, n_merges,
-        len(vocab_bytes_raw), 0, 0,
+        len(vocab_bytes_raw), eot_id_plus1, 0,
     ]
     assert len(u32_fields) == 28
     for off, sz in sec_dir:
@@ -876,8 +883,18 @@ def export_v34_to_pipx(
 # 6. Synthetic Self-Test (Champion L=4 H=192 w4h4 V=512 Shape)
 # -------------------------------------------------------------------------
 
-def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_bits: int = 4, head_bits: int = 4, wc_per_layer: int = 1) -> None:
-    """Create a deterministic synthetic v34++ checkpoint matching the champion layout."""
+def _make_synthetic_ckpt(
+    path: Path,
+    L: int = 4,
+    H: int = 192,
+    V: int = 512,
+    w_bits: int = 4,
+    head_bits: int = 4,
+    wc_per_layer: int = 1,
+    cc: int = 7,
+    use_eot: bool = False,
+) -> None:
+    """Create a deterministic synthetic v34++ checkpoint matching the champion or V=2048 EOT layout."""
     rng = 0x123456789ABCDEF0
 
     def next_u32() -> int:
@@ -887,8 +904,11 @@ def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_b
         rng ^= (rng >> 27) & 0xFFFFFFFFFFFFFFFF
         return ((rng * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF) >> 32
 
-    # Base ASCII vocab: '\n' + printable 32..126 = 96 chars, then V - 96 synthetic merges
-    base_chars = ["\n"] + [chr(c) for c in range(32, 127)]
+    # Base ASCII vocab: optional '\x04' EOT + '\n' + printable 32..126 = 96 or 97 chars, then merges up to V
+    base_chars = ([EOT_CHAR] if use_eot else []) + ["\n"] + [chr(c) for c in range(32, 127)]
+    eot_id = 0 if use_eot else -1
+    nl_id = 1 if use_eot else 0
+    first_print = 2 if use_eot else 1
     vocab = list(base_chars)
     cid = {c: i for i, c in enumerate(base_chars)}
     # Add useful English story pairs first so "Once upon a time," exercises BPE merges!
@@ -922,21 +942,21 @@ def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_b
                 str_to_id[s] = len(vocab)
                 vocab.append(s)
                 seen_str.add(s)
-    # Fill remaining merges up to V
-    idx_a = 1
-    idx_b = 1
+    # Fill remaining merges up to V (never merging EOT or newline)
+    idx_a = first_print
+    idx_b = first_print
     while len(vocab) < V:
         s = vocab[idx_a] + vocab[idx_b]
-        if s not in seen_str and "\n" not in s and not s.isspace():
+        if s not in seen_str and EOT_CHAR not in s and "\n" not in s and not s.isspace():
             merges.append((idx_a, idx_b))
             vocab.append(s)
             seen_str.add(s)
         idx_b += 1
         if idx_b >= len(base_chars):
-            idx_b = 1
+            idx_b = first_print
             idx_a += 1
 
-    # Balanced binary tree of V leaves (perfect for V = 512, depth = 9)
+    # Balanced binary tree of V leaves (depth = ceil(log2(V)))
     n_nodes = V - 1
     MD = int(math.ceil(math.log2(V)))
     child_l = [0] * n_nodes
@@ -967,7 +987,6 @@ def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_b
 
     _walk(0, [], [])
 
-    cc = 7
     tinfo = build_tree_tables(V, n_nodes, child_l, child_r, cc)
     n_coarse = tinfo["n_coarse"]
     n_fine = tinfo["n_fine"]
@@ -1005,7 +1024,12 @@ def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_b
     merges_flat = [x for p in merges for x in p]
 
     cfg = [V, L, H, F, cc, 15, 10, 10, 9, fl0, w_bits, head_bits, 1, 1, 1, wc_per_layer]
-    meta = {"backend": "v34", "preset": f"synth_L{L}_H{H}_w{w_bits}h{head_bits}", "case": "mixed", "vocab_size": V}
+    meta = {
+        "backend": "v34",
+        "preset": f"synth_L{L}_H{H}_w{w_bits}h{head_bits}" + ("_eot" if use_eot else ""),
+        "case": "mixed",
+        "vocab_size": V,
+    }
 
     arrays: dict[str, tuple[str, tuple[int, ...], bytes]] = {
         "backend": ("|u1", (3,), b"v34"),
@@ -1028,7 +1052,8 @@ def _make_synthetic_ckpt(path: Path, L: int = 4, H: int = 192, V: int = 512, w_b
         "is_content": ("|u1", (V,), bytes([1] * V)),
         "tok_tier": ("|u1", (V,), bytes([0] * V)),
         "parity_toks": ("<u2", (0,), b""),
-        "nl_id": ("<i4", (), struct.pack("<i", 0)),
+        "nl_id": ("<i4", (), struct.pack("<i", nl_id)),
+        "eot_id": ("<i4", (), struct.pack("<i", eot_id)),
         "m_cfg": ("<i4", (len(cfg),), struct.pack(f"<{len(cfg)}i", *cfg)),
         "m_node_p1_q8": ("|u1", (n_nodes,), rand_scales(n_nodes, 64, 192)),
         "m_bz_8": ("<i2", (L, H), rand_i16(L * H, 120)),
@@ -1076,14 +1101,19 @@ def main() -> None:
     ap.add_argument("--golden-prompt", type=str, default="Once upon a time,", help="Prompt for golden greedy parity vector")
     ap.add_argument("--golden-len", type=int, default=32, help="Number of golden greedy tokens to embed")
     ap.add_argument("--no-verify-c", action="store_true", help="Skip desktop C reference golden-token verification")
-    ap.add_argument("--self-test", action="store_true", help="Generate synthetic champion-shape checkpoint and test export")
+    ap.add_argument("--self-test", action="store_true", help="Generate synthetic V=512 champion-shape checkpoint and test export")
+    ap.add_argument("--self-test-v2048-eot", action="store_true", help="Generate synthetic V=2048 L=5 H=96 cc=7 EOT checkpoint and test export")
     args = ap.parse_args()
 
-    if args.self_test:
+    if args.self_test or args.self_test_v2048_eot:
         tmp_dir = Path(tempfile.gettempdir())
-        syn_npz = tmp_dir / "v34_synth_champion.npz"
+        if args.self_test_v2048_eot:
+            syn_npz = tmp_dir / "v34_synth_v2048_eot.npz"
+            _make_synthetic_ckpt(syn_npz, L=5, H=96, V=2048, w_bits=4, head_bits=4, wc_per_layer=1, cc=7, use_eot=True)
+        else:
+            syn_npz = tmp_dir / "v34_synth_champion.npz"
+            _make_synthetic_ckpt(syn_npz, L=4, H=192, V=512, w_bits=4, head_bits=4, wc_per_layer=1, cc=7, use_eot=False)
         syn_bin = Path(args.out)
-        _make_synthetic_ckpt(syn_npz, L=4, H=192, V=512, w_bits=4, head_bits=4, wc_per_layer=1)
         info = export_v34_to_pipx(
             syn_npz, syn_bin,
             gen_head_mask=args.gen_head_mask,
@@ -1100,7 +1130,13 @@ def main() -> None:
         assert raw[8] == ord("{") and hlen + 8 <= len(raw)
         assert b'"vocab.offsets"' in raw[:65536]
         assert b'"arch":"tsetlin_v34"' in raw[:128]
-        print(f"[SELF-TEST PASS] {syn_bin} ({info['file_bytes']:,} B = {info['file_bytes']/1024:.2f} KiB)")
+        cfg = info["config"]
+        if args.self_test_v2048_eot:
+            assert cfg["V"] == 2048 and cfg["eot_id"] == 0 and cfg["nl_id"] == 1
+        print(
+            f"[SELF-TEST PASS] {syn_bin} ({info['file_bytes']:,} B = {info['file_bytes']/1024:.2f} KiB) | "
+            f"V={cfg['V']} L={cfg['L']} H={cfg['H']} eot={cfg['eot_id']}"
+        )
         print(
             f"  Cardputer SRAM estimate: {info['sram_sd_emb']/1024:.1f} KiB (E_4 on SD, {info['emb_bytes']/1024:.1f} KiB) | "
             f"{info['sram_all_ram']/1024:.1f} KiB (all in RAM)"
@@ -1111,7 +1147,7 @@ def main() -> None:
         return
 
     if not args.ckpt:
-        ap.error("--ckpt is required unless --self-test is set")
+        ap.error("--ckpt is required unless --self-test or --self-test-v2048-eot is set")
 
     info = export_v34_to_pipx(
         Path(args.ckpt), Path(args.out),
@@ -1128,7 +1164,7 @@ def main() -> None:
     print(
         f"  Arch: tsetlin_v34 | L={cfg['L']} H={cfg['H']} F={cfg['fine_layers']} fl0={cfg['fine_l0']} "
         f"V={cfg['V']} w{cfg['w_bits']}h{cfg['head_bits']} sh={cfg['use_shift']} res={cfg['use_resid']} "
-        f"pl={cfg['wc_per_layer']} hm={cfg['head_mask']} h3_win={cfg['h3_win']}"
+        f"pl={cfg['wc_per_layer']} hm={cfg['head_mask']} h3_win={cfg['h3_win']} eot={cfg['eot_id']}"
     )
     print(
         f"  File: {info['file_bytes']:,} B ({info['file_bytes']/1024:.2f} KiB) | "
@@ -1139,7 +1175,7 @@ def main() -> None:
         f"(or {info['sram_all_ram']/1024:.1f} KiB all in RAM)"
     )
     if info["golden"]:
-        shown = info["golden"]["text"].replace("\n", "\\n")
+        shown = info["golden"]["text"].replace("\n", "\\n").replace(EOT_CHAR, "<EOT>")
         print(f"  Golden greedy ({len(info['golden']['tokens'])} toks) for {info['golden']['prompt']!r}:")
         print(f"    -> {shown!r}")
 

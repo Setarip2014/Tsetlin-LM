@@ -66,11 +66,12 @@ from tsetlin_lm_v33_binary import (
     build_tok_aux_tables,
 )
 from v33_3_fineweb_gate import fast_ppmi_svd_embeddings
-from wt2_bpe1024 import FastWordBoundaryBPE
+from wt2_bpe1024 import TOKEN_RE, FastWordBoundaryBPE
 
 CAP_300_KIB = 300 * 1024  # 307,200 bytes
 _NON_ASCII_RE = re.compile(r"[^\n\x20-\x7e]")
 _ASCII_BASE_SEED = "\n" + "".join(chr(c) for c in range(32, 127))
+EOT_CHAR = "\x04"
 
 DEFAULT_STORY_PROMPTS: tuple[str, ...] = (
     "Once upon a time,",
@@ -174,16 +175,68 @@ def _deserialize_bpe(z: Any) -> FastWordBoundaryBPE:
     return bpe
 
 
-def _make_reset_mask(ids: np.ndarray, nl_id: int, enabled: bool) -> np.ndarray:
+def _detect_eot_id(vocab: list[str]) -> int:
+    try:
+        return int(vocab.index(EOT_CHAR))
+    except ValueError:
+        return -1
+
+
+def _encode_stories_eot(
+    stories: list[str],
+    bpe: FastWordBoundaryBPE,
+    eot_id: int,
+    trailing_eot: bool = False,
+) -> np.ndarray:
+    """Encode normalized stories as `[eot_id] + bpe(s)` without merging across boundaries."""
+    out: list[int] = []
+    enc = bpe._encode_chunk
+    for s in stories:
+        out.append(eot_id)
+        for chunk in TOKEN_RE.findall(s):
+            out.extend(enc(chunk))
+    if trailing_eot:
+        out.append(eot_id)
+    return np.asarray(out, dtype=np.uint16)
+
+
+def _make_reset_mask(ids: np.ndarray, nl_id: int, enabled: bool, eot_id: int = -1) -> np.ndarray:
     rst = np.zeros(len(ids), dtype=np.uint8)
-    if enabled and len(ids) >= 3 and nl_id >= 0:
+    if not enabled or len(ids) < 2:
+        return rst
+    if eot_id >= 0:
+        rst[1:] = (ids[1:] == eot_id).astype(np.uint8)
+        return rst
+    if len(ids) >= 3 and nl_id >= 0:
         rst[2:] = ((ids[1:-1] == nl_id) & (ids[:-2] == nl_id)).astype(np.uint8)
     return rst
 
 
-def _shuffle_story_stream(ids: np.ndarray, nl_id: int, seed: int) -> np.ndarray:
-    """Deterministically permute complete blank-line-delimited stories without rebuilding cache."""
+def _shuffle_story_stream(ids: np.ndarray, nl_id: int, seed: int, eot_id: int = -1) -> np.ndarray:
+    """Deterministically permute complete stories without rebuilding cache."""
     n = len(ids)
+    if eot_id >= 0:
+        if n < 8:
+            return ids
+        cuts = np.nonzero(ids == eot_id)[0]
+        if len(cuts) < 3:
+            return ids
+        n_perm = len(cuts) - 1
+        order = np.random.default_rng(seed).permutation(n_perm)
+        out = np.empty(n, dtype=np.uint16)
+        pos = int(cuts[0])
+        if pos > 0:
+            out[:pos] = ids[:pos]
+        for idx in order.tolist():
+            s, e = int(cuts[idx]), int(cuts[idx + 1])
+            ln = e - s
+            out[pos : pos + ln] = ids[s:e]
+            pos += ln
+        tail_s = int(cuts[-1])
+        if tail_s < n:
+            out[pos : pos + (n - tail_s)] = ids[tail_s:n]
+        return out
+
     if n < 8 or nl_id < 0:
         return ids
     cuts = np.nonzero((ids[:-2] == nl_id) & (ids[1:-1] == nl_id) & (ids[2:] != nl_id))[0] + 2
@@ -243,15 +296,17 @@ def load_or_prepare_tinystories(
     val_file: Path | None,
     rebuild_cache: bool,
     tee: _Tee,
+    use_eot: bool = False,
 ) -> dict[str, Any]:
     """Load or build strictly disjoint TinyStories train/val `.u16` + BPE + SemFreq tree."""
     case_tag = "lower" if lowercase else "mixed"
+    eot_sfx = "_eot" if use_eot else ""
     src_tag = (
         f"file_{train_file.stem}"
         if train_file is not None
         else "hf_TinyStories"
     )
-    key = f"ts300k_{src_tag}_v{vocab_size}_{case_tag}_tr{train_tokens}_vb{val_bytes_target}"
+    key = f"ts300k_{src_tag}_v{vocab_size}_{case_tag}{eot_sfx}_tr{train_tokens}_vb{val_bytes_target}"
     cache_dir.mkdir(parents=True, exist_ok=True)
     tr_path = cache_dir / f"{key}.train.u16"
     meta_path = cache_dir / f"{key}.meta.npz"
@@ -280,6 +335,7 @@ def load_or_prepare_tinystories(
             "path_bits": np.ascontiguousarray(z["path_bits"], dtype=np.uint8),
             "bias_init_q6": np.ascontiguousarray(z["bias_init_q6"], dtype=np.int32),
         }
+        eot_id = int(z["eot_id"]) if "eot_id" in z.files else _detect_eot_id(bpe.vocab)
         aux = {
             "tok_c64": np.ascontiguousarray(z["tok_c64"], dtype=np.uint64),
             "tok_bloom": np.ascontiguousarray(z["tok_bloom"], dtype=np.uint16),
@@ -287,15 +343,17 @@ def load_or_prepare_tinystories(
             "tok_tier": np.ascontiguousarray(z["tok_tier"], dtype=np.uint8),
             "parity_toks": np.ascontiguousarray(z["parity_toks"], dtype=np.uint16),
             "nl_id": int(z["nl_id"]),
+            "eot_id": int(eot_id),
         }
+        eot_note = f" eot_id={eot_id}" if eot_id >= 0 else ""
         tee.write(
             f"[Data] Loaded cached {key} in {time.time() - t0:.2f}s | "
-            f"V={len(bpe.vocab)} ({bpe_serialized_bytes(bpe)} B BPE) | "
+            f"V={len(bpe.vocab)} ({bpe_serialized_bytes(bpe)} B BPE{eot_note}) | "
             f"train={len(tr_ids):,} toks ({tr_bytes/1e6:.2f} MB, {tr_bytes/max(1,len(tr_ids)):.3f} B/tok, "
             f"{n_tr_stories:,} stories) | val={len(va_ids):,} toks ({va_bytes:,} B, {n_va_stories:,} stories)"
         )
         return {
-            "source": f"{'file' if train_file else 'hf:roneneldan/TinyStories'} ({case_tag})",
+            "source": f"{'file' if train_file else 'hf:roneneldan/TinyStories'} ({case_tag}{'+eot' if eot_id >= 0 else ''})",
             "bpe": bpe, "tr_ids": tr_ids, "va_ids": va_ids,
             "tr_bytes": tr_bytes, "va_bytes": va_bytes,
             "n_tr_stories": n_tr_stories, "n_va_stories": n_va_stories,
@@ -306,7 +364,10 @@ def load_or_prepare_tinystories(
     if (train_file is None) != (val_file is None):
         raise ValueError("Specify both --train-file and --val-file together, or omit both to stream HuggingFace.")
     src_desc = f"file:{train_file.name}+{val_file.name}" if train_file is not None else "hf:roneneldan/TinyStories"
-    tee.write(f"[Data] Streaming {src_desc} ({case_tag}) -> target train={train_tokens:,} toks, val>={val_bytes_target:,} B...")
+    tee.write(
+        f"[Data] Streaming {src_desc} ({case_tag}{'+eot' if use_eot else ''}) "
+        f"-> target train={train_tokens:,} toks, val>={val_bytes_target:,} B..."
+    )
 
     # 1. Validation split (strictly disjoint)
     va_iter = _iter_stories_file(val_file) if val_file is not None else _iter_stories_hf("validation")
@@ -316,16 +377,23 @@ def load_or_prepare_tinystories(
         s = fast_normalize_text(raw, lowercase=lowercase).strip()
         if len(s) < 20:
             continue
-        blk = s + "\n\n"
-        va_parts.append(blk)
-        va_bytes += len(blk)
+        if use_eot:
+            va_parts.append(s)
+            va_bytes += len(s) + 1
+        else:
+            blk = s + "\n\n"
+            va_parts.append(blk)
+            va_bytes += len(blk)
         if va_bytes >= val_bytes_target:
             break
     if not va_parts:
         raise RuntimeError("Validation split yielded zero usable stories.")
-    va_txt = "".join(va_parts)
-    va_bytes = len(va_txt.encode("utf-8"))
     n_va_stories = len(va_parts)
+    if use_eot:
+        va_txt = "".join(EOT_CHAR + s for s in va_parts) + EOT_CHAR
+    else:
+        va_txt = "".join(va_parts)
+    va_bytes = len(va_txt.encode("utf-8"))
 
     # 2. Train split: collect BPE warmup sample first, then encode stream directly into uint16 chunks
     tr_iter = _iter_stories_file(train_file) if train_file is not None else _iter_stories_hf("train")
@@ -336,28 +404,48 @@ def load_or_prepare_tinystories(
         s = fast_normalize_text(raw, lowercase=lowercase).strip()
         if len(s) < 20:
             continue
-        blk = s + "\n\n"
-        seed_parts.append(blk)
-        seed_chars += len(blk)
+        if use_eot:
+            seed_parts.append(s)
+            seed_chars += len(s) + 1
+        else:
+            blk = s + "\n\n"
+            seed_parts.append(blk)
+            seed_chars += len(blk)
         n_tr_stories += 1
         if seed_chars >= bpe_sample_chars:
             break
     if not seed_parts:
         raise RuntimeError("Train split yielded zero usable stories.")
 
-    seed_txt = "".join(seed_parts)
-    seed_parts.clear()
-    # Seed all printable ASCII symbols once (only valid base chars) so encode/decode is 100pct lossless
+    seed_txt = "\n".join(seed_parts) if use_eot else "".join(seed_parts)
+    # Seed all printable ASCII symbols once (only valid base chars) so encode/decode is 100pct lossless.
+    # In --use-eot mode, isolate EOT_CHAR between newlines so it becomes a single atomic base token (never merged).
     base_seed = _ASCII_BASE_SEED.lower() if lowercase else _ASCII_BASE_SEED
     bpe = FastWordBoundaryBPE(target_vocab=vocab_size)
     tb = time.time()
-    bpe.train(seed_txt + "\n" + base_seed)
+    if use_eot:
+        bpe.train(seed_txt + "\n" + EOT_CHAR + "\n" + base_seed)
+    else:
+        bpe.train(seed_txt + "\n" + base_seed)
     V = len(bpe.vocab)
     assert V == vocab_size, f"Expected vocab_size={vocab_size}, got {V}"
+    eot_id = _detect_eot_id(bpe.vocab) if use_eot else -1
+    if use_eot:
+        assert eot_id >= 0 and bpe.vocab[eot_id] == EOT_CHAR
+        assert all(EOT_CHAR not in tok for i, tok in enumerate(bpe.vocab) if i != eot_id), (
+            "EOT_CHAR unexpectedly participated in a BPE merge!"
+        )
     bpe_b = bpe_serialized_bytes(bpe)
-    tee.write(f"[Data] Trained lossless BPE V={V} ({bpe_b} B) on {len(seed_txt)/1e6:.2f} MB train text in {time.time() - tb:.1f}s")
+    eot_note = f", eot_id={eot_id}" if eot_id >= 0 else ""
+    tee.write(
+        f"[Data] Trained lossless BPE V={V} ({bpe_b} B{eot_note}) on "
+        f"{len(seed_txt)/1e6:.2f} MB train text in {time.time() - tb:.1f}s"
+    )
 
-    va_ids = np.ascontiguousarray(bpe.encode(va_txt), dtype=np.uint16)
+    if use_eot:
+        va_ids = _encode_stories_eot(va_parts, bpe, eot_id, trailing_eot=True)
+    else:
+        va_ids = np.ascontiguousarray(bpe.encode(va_txt), dtype=np.uint16)
     va_dec = bpe.decode(va_ids)
     assert va_dec == va_txt, "Validation BPE round-trip mismatch! Check ASCII normalization."
     assert len(va_dec.encode("utf-8")) == va_bytes
@@ -366,18 +454,33 @@ def load_or_prepare_tinystories(
     tok_tot = 0
     tr_bytes = 0
     next_report = 5_000_000
-    enc_buf: list[str] = [seed_txt]
-    enc_buf_len = len(seed_txt)
-    del seed_txt
+    if use_eot:
+        enc_buf: list[str] = list(seed_parts)
+        enc_buf_len = seed_chars
+        seed_parts.clear()
+        del seed_txt
+    else:
+        seed_parts.clear()
+        enc_buf = [seed_txt]
+        enc_buf_len = len(seed_txt)
+        del seed_txt
 
     def _flush_buf() -> bool:
         nonlocal tok_tot, tr_bytes, enc_buf_len, next_report
         if not enc_buf:
             return False
-        text_blk = "".join(enc_buf)
-        enc_buf.clear()
-        enc_buf_len = 0
-        arr = np.ascontiguousarray(bpe.encode(text_blk), dtype=np.uint16)
+        if use_eot:
+            stories_blk = list(enc_buf)
+            enc_buf.clear()
+            enc_buf_len = 0
+            arr = _encode_stories_eot(stories_blk, bpe, eot_id, trailing_eot=False)
+            full_bytes = sum(len(s.encode("utf-8")) + 1 for s in stories_blk)
+        else:
+            text_blk = "".join(enc_buf)
+            enc_buf.clear()
+            enc_buf_len = 0
+            arr = np.ascontiguousarray(bpe.encode(text_blk), dtype=np.uint16)
+            full_bytes = len(text_blk.encode("utf-8"))
         if tok_tot + len(arr) >= train_tokens:
             keep = train_tokens - tok_tot
             arr = np.ascontiguousarray(arr[:keep], dtype=np.uint16)
@@ -387,7 +490,7 @@ def load_or_prepare_tinystories(
             return True
         enc_chunks.append(arr)
         tok_tot += len(arr)
-        tr_bytes += len(text_blk.encode("utf-8"))
+        tr_bytes += full_bytes
         if tok_tot >= next_report:
             tee.write(f"[Data]   encoded {tok_tot/1e6:.2f}/{train_tokens/1e6:.2f}M train toks ({time.time() - t0:.1f}s)")
             next_report += 5_000_000
@@ -399,9 +502,13 @@ def load_or_prepare_tinystories(
             s = fast_normalize_text(raw, lowercase=lowercase).strip()
             if len(s) < 20:
                 continue
-            blk = s + "\n\n"
-            enc_buf.append(blk)
-            enc_buf_len += len(blk)
+            if use_eot:
+                enc_buf.append(s)
+                enc_buf_len += len(s) + 1
+            else:
+                blk = s + "\n\n"
+                enc_buf.append(blk)
+                enc_buf_len += len(blk)
             n_tr_stories += 1
             if enc_buf_len >= 2_000_000:
                 if _flush_buf():
@@ -427,6 +534,7 @@ def load_or_prepare_tinystories(
     aux = {
         "tok_c64": tok_c64, "tok_bloom": tok_bloom, "is_content": is_content,
         "tok_tier": tok_tier, "parity_toks": parity_toks, "nl_id": int(nl_id),
+        "eot_id": int(eot_id),
     }
 
     # 4. Persist cache for instant reuse across v33 / v34 / repeat runs
@@ -455,6 +563,7 @@ def load_or_prepare_tinystories(
         "tok_tier": np.ascontiguousarray(tok_tier, dtype=np.uint8),
         "parity_toks": np.ascontiguousarray(parity_toks, dtype=np.uint16),
         "nl_id": np.array(int(nl_id), dtype=np.int32),
+        "eot_id": np.array(int(eot_id), dtype=np.int32),
     }
     np.savez(meta_path, **meta_blob)
     tee.write(
@@ -464,7 +573,7 @@ def load_or_prepare_tinystories(
         f"{n_tr_stories:,} stories) | val={len(va_ids):,} toks ({va_bytes:,} B, lossless=OK)"
     )
     return {
-        "source": f"{src_desc} ({case_tag})",
+        "source": f"{src_desc} ({case_tag}{'+eot' if eot_id >= 0 else ''})",
         "bpe": bpe, "tr_ids": tr_ids, "va_ids": va_ids,
         "tr_bytes": tr_bytes, "va_bytes": va_bytes,
         "n_tr_stories": n_tr_stories, "n_va_stories": n_va_stories,
@@ -934,7 +1043,9 @@ def _v34_est_bytes(
         b_f = nf * (Df + 2)
     b = b_emb + b_cell + b_c + b_f + nn * 4 + (513 * 2 + 513)
     if head_mask != 0:
-        b += V * 8 + 5 * MD * 2
+        if head_mask & 4:
+            b += V * 8
+        b += 5 * MD * 2
         if head_mask & 8:
             b += nn
     return int(b)
@@ -1216,6 +1327,7 @@ def run_rollouts(
     gen_head_mask: int = -1,
 ) -> dict[str, Any]:
     vocab = bpe.vocab
+    eot_id = int(aux.get("eot_id", _detect_eot_id(vocab)))
     is_glue = (aux["is_content"] == 0).astype(np.uint8)
     bw_def = 8 if backend == "v341" else 16
     modes: list[tuple[str, int, int, int, int]] = [
@@ -1241,13 +1353,19 @@ def run_rollouts(
             seed=sd,
         )
 
-    tee.write(f"\n=== [Story Prompts] {label} (gen_len={gen_len}, 0 FP) ===")
+    eot_hdr = f", eot_id={eot_id}" if eot_id >= 0 else ""
+    tee.write(f"\n=== [Story Prompts] {label} (gen_len={gen_len}, 0 FP{eot_hdr}) ===")
     raw_prompts = prompts_override if prompts_override else list(DEFAULT_STORY_PROMPTS)
     p_arrays: list[np.ndarray] = []
     for pt in raw_prompts:
         norm = fast_normalize_text(pt, lowercase=lowercase)
         arr = np.ascontiguousarray(bpe.encode(norm), dtype=np.uint16)
-        if len(arr) == 0:
+        if eot_id >= 0:
+            arr = np.ascontiguousarray(
+                np.concatenate([np.array([eot_id], dtype=np.uint16), arr]),
+                dtype=np.uint16,
+            )
+        elif len(arr) == 0:
             arr = np.array([bpe.char_to_id.get(" ", 0)], dtype=np.uint16)
         p_arrays.append(arr)
 
@@ -1256,27 +1374,62 @@ def run_rollouts(
         ghm_sfx = f", gen_hm={ghm}" if (backend in ("v334", "v34", "v341") and ghm >= 0) else ""
         tee.write(f"--- {mname.upper()} ({us_tok:.1f} us/tok, pure-int 0-FP{ghm_sfx}) ---")
         for pt, row in zip(raw_prompts, out):
-            txt = "".join(vocab[int(t)] for t in row.tolist())
-            stop = txt.find("\n\n")
-            if stop >= 0:
-                txt = txt[:stop]
+            toks = row.tolist()
+            if eot_id >= 0:
+                hit_eot = eot_id in toks
+                if hit_eot:
+                    toks = toks[: toks.index(eot_id)]
+                txt = "".join(vocab[int(t)] for t in toks)
+                sfx = f" [EOT @ {len(toks)} tok]" if hit_eot else f" [cap {len(toks)} tok]"
+            else:
+                txt = "".join(vocab[int(t)] for t in toks)
+                stop = txt.find("\n\n")
+                if stop >= 0:
+                    txt = txt[:stop]
+                sfx = ""
             shown = txt.replace("\n", "\\n")
-            tee.write(f"  Prompt: {pt!r}")
+            tee.write(f"  Prompt: {pt!r}{sfx}")
             tee.write(f"       -> {shown!r}")
 
     held_stats: dict[str, Any] = {}
     if n_heldout > 0 and len(va_ids) > 200:
-        hp = extract_heldout_prompts(va_ids, vocab, n_prompts=n_heldout, prompt_len=32, start_lo=0)
+        if eot_id >= 0:
+            cuts = np.nonzero(va_ids == eot_id)[0]
+            valid = [
+                int(cuts[i])
+                for i in range(len(cuts) - 1)
+                if int(cuts[i + 1] - cuts[i]) >= 48
+            ]
+            if valid:
+                n_use = min(n_heldout, len(valid))
+                hp = [
+                    np.ascontiguousarray(va_ids[valid[(i * len(valid)) // n_use] : valid[(i * len(valid)) // n_use] + 32], dtype=np.uint16)
+                    for i in range(n_use)
+                ]
+            else:
+                hp = extract_heldout_prompts(va_ids, vocab, n_prompts=n_heldout, prompt_len=32, start_lo=0)
+        else:
+            hp = extract_heldout_prompts(va_ids, vocab, n_prompts=n_heldout, prompt_len=32, start_lo=0)
         tee.write(f"\n=== [Held-Out Val Rollouts] {label} ({len(hp)}x{gen_len} toks) ===")
         for mname, tk, bw, nr, ghm in modes:
             out, us_tok = _gen(hp, tk, bw, nr, ghm, 5100 + tk * 31 + nr)
-            ms = [score_rollout_metrics(p, row.tolist(), vocab, None, is_glue) for p, row in zip(hp, out)]
+            row_lists: list[list[int]] = []
+            eot_hits = 0
+            for row in out:
+                tl = row.tolist()
+                if eot_id >= 0 and eot_id in tl:
+                    eot_hits += 1
+                    cut = tl.index(eot_id)
+                    tl = tl[:cut] if cut > 0 else tl[:1]
+                row_lists.append(tl)
+            ms = [score_rollout_metrics(p, tl, vocab, None, is_glue) for p, tl in zip(hp, row_lists)]
             qb = 100.0 * sum(x["quote_bal"] for x in ms) / len(ms)
             hq = sum(x["has_quote"] for x in ms)
             tr = 100.0 * sum(x["topic_ret_tok"] for x in ms) / len(ms)
             lr = 100.0 * sum(x["loop_4g_rate"] for x in ms) / len(ms)
             zl = 100.0 * sum(x["zero_4g_loop"] for x in ms) / len(ms)
             se = 100.0 * sum(x["sent_end"] for x in ms) / len(ms)
+            avg_len = sum(len(tl) for tl in row_lists) / max(1, len(row_lists))
             held_stats[mname] = {
                 "quote_bal_pct": round(qb, 1),
                 "has_quote": int(hq),
@@ -1286,10 +1439,14 @@ def run_rollouts(
                 "sent_end_pct": round(se, 1),
                 "us_tok": round(us_tok, 1),
             }
+            if eot_id >= 0:
+                held_stats[mname]["avg_len"] = round(avg_len, 1)
+                held_stats[mname]["eot_hits"] = int(eot_hits)
+            eot_stat = f" | AvgLen={avg_len:5.1f} EOT={eot_hits}/{len(ms)}" if eot_id >= 0 else ""
             tee.write(
                 f"  [{mname:10s}] QuoteBal={qb:5.1f}% (hasQ={hq:2d}/{len(ms)}) | "
                 f"TopicRet={tr:5.1f}% | 4g-Loop={lr:5.1f}% (ZeroLoop={zl:5.1f}%) | "
-                f"SentEnd={se:5.1f}% | {us_tok:5.1f} us/tok"
+                f"SentEnd={se:5.1f}%{eot_stat} | {us_tok:5.1f} us/tok"
             )
     return held_stats
 
@@ -1320,9 +1477,10 @@ def _eval_and_report_final(
 ) -> dict[str, Any]:
     _, bpe2, _, aux2, m2, meta2 = load_cp1_bundle(ckpt_path)
     nl_id = int(aux2["nl_id"])
+    eot_id = int(aux2.get("eot_id", _detect_eot_id(bpe2.vocab)))
     va_ids = data["va_ids"]
     va_bytes = int(data["va_bytes"])
-    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset, eot_id=eot_id)
 
     ev_full = m2.eval_stream(
         va_ids, va_rst, va_bytes, aux2,
@@ -1339,12 +1497,12 @@ def _eval_and_report_final(
 
     v100_ids, v100_b = _prefix_for_bytes(va_ids, bpe2, 100_000)
     ev_100 = m2.eval_stream(
-        v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+        v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset, eot_id=eot_id), v100_b, aux2,
         attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=False,
     )
     v12_ids, v12_b = _prefix_for_bytes(va_ids, bpe2, 12_000)
     ev_12 = m2.eval_stream(
-        v12_ids, _make_reset_mask(v12_ids, nl_id, doc_reset), v12_b, aux2,
+        v12_ids, _make_reset_mask(v12_ids, nl_id, doc_reset, eot_id=eot_id), v12_b, aux2,
         attn_win=attn_win, h2_win=h2_win, h3_win=h3_win, h3_scale=64, bench_standalone=False,
     )
 
@@ -1387,12 +1545,13 @@ def _eval_and_report_final(
     abl: dict[str, Any] = {}
     if not args.skip_ablations and m2.head_mask != 0:
         saved_hm = m2.head_mask
+        v100_rst = _make_reset_mask(v100_ids, nl_id, doc_reset, eot_id=eot_id)
         if backend == "v341":
             parts_abl: list[str] = []
             if (saved_hm & 7) != 0 and (saved_hm & 8) != 0:
                 m2.head_mask = 8
                 ev_h3 = m2.eval_stream(
-                    v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                    v100_ids, v100_rst, v100_b, aux2,
                     attn_win=0, h2_win=0, h3_win=h3_win, h3_scale=64, bench_standalone=True,
                 )
                 abl["h3_only_nat64"] = round(ev_h3["bpb_nat64"], 4)
@@ -1404,7 +1563,7 @@ def _eval_and_report_final(
                 )
             m2.head_mask = 0
             ev_noh = m2.eval_stream(
-                v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                v100_ids, v100_rst, v100_b, aux2,
                 attn_win=0, h2_win=0, h3_win=0, h3_scale=64, bench_standalone=True,
             )
             m2.head_mask = saved_hm
@@ -1419,19 +1578,19 @@ def _eval_and_report_final(
         else:
             m2.head_mask = (saved_hm & ~8) if saved_hm > 0 else saved_hm
             ev_w256 = m2.eval_stream(
-                v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                v100_ids, v100_rst, v100_b, aux2,
                 attn_win=256, h2_win=128, h3_win=0, h3_scale=64, bench_standalone=True,
             )
             ev_h3 = None
             if backend == "v34" and (saved_hm & 7) != 0 and (saved_hm & 8) != 0:
                 m2.head_mask = 8
                 ev_h3 = m2.eval_stream(
-                    v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                    v100_ids, v100_rst, v100_b, aux2,
                     attn_win=0, h2_win=0, h3_win=h3_win, h3_scale=64, bench_standalone=True,
                 )
             m2.head_mask = 0
             ev_noh = m2.eval_stream(
-                v100_ids, _make_reset_mask(v100_ids, nl_id, doc_reset), v100_b, aux2,
+                v100_ids, v100_rst, v100_b, aux2,
                 attn_win=0, h2_win=0, h3_win=0, h3_scale=64, bench_standalone=True,
             )
             m2.head_mask = saved_hm
@@ -1523,8 +1682,9 @@ def train_v33(
     V = len(bpe.vocab)
     bpe_b = bpe_serialized_bytes(bpe)
     nl_id = int(aux["nl_id"])
+    eot_id = int(aux.get("eot_id", _detect_eot_id(bpe.vocab)))
     doc_reset = not args.no_doc_reset
-    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset, eot_id=eot_id)
 
     lib = load_v333_kernel()
     max_t = int(lib.v333_omp_max_threads_c())
@@ -1583,14 +1743,14 @@ def train_v33(
     g_sh = 0
 
     for ep in range(epochs):
-        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997, eot_id=eot_id) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
             s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
             seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
-            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            rst = _make_reset_mask(seg, nl_id, doc_reset, eot_id=eot_id)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=0.25)
             m.base_sw = [max(4, int(round(v * fac))) for v in peak_sw]
             m.base_sb = [max(4, int(round(v * fac))) for v in peak_sb]
@@ -1669,8 +1829,9 @@ def train_v334(
     V = len(bpe.vocab)
     bpe_b = bpe_serialized_bytes(bpe)
     nl_id = int(aux["nl_id"])
+    eot_id = int(aux.get("eot_id", _detect_eot_id(bpe.vocab)))
     doc_reset = not args.no_doc_reset
-    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset, eot_id=eot_id)
 
     lib = load_v334_kernel()
     max_t = int(lib.v334_omp_max_threads_c())
@@ -1732,14 +1893,14 @@ def train_v334(
     g_sh = 0
 
     for ep in range(epochs):
-        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997, eot_id=eot_id) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
             s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
             seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
-            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            rst = _make_reset_mask(seg, nl_id, doc_reset, eot_id=eot_id)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=0.25)
             m.base_sw = [max(4, int(round(v * fac))) for v in peak_sw]
             m.base_sb = [max(4, int(round(v * fac))) for v in peak_sb]
@@ -1818,8 +1979,9 @@ def train_v34(
     V = len(bpe.vocab)
     bpe_b = bpe_serialized_bytes(bpe)
     nl_id = int(aux["nl_id"])
+    eot_id = int(aux.get("eot_id", _detect_eot_id(bpe.vocab)))
     doc_reset = not args.no_doc_reset
-    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset, eot_id=eot_id)
 
     lib = load_v34_kernel()
     max_t = int(lib.v34_omp_max_threads_c())
@@ -1873,11 +2035,12 @@ def train_v34(
     if wc_per_layer:
         pname += "_pl"
     cap_tag = f" cap={m.i4_cap_q6}" if m.i4_cap_q6 > 8128 else ""
+    eot_tag = f" eot={eot_id}" if eot_id >= 0 else ""
 
     tee.write("\n" + "=" * 100)
     tee.write(
         f"[v34 Integer-minGRU Bridge] preset={pname} | V={V} | params={m.param_count()/1e3:.1f}k | "
-        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} res={use_resid} pl={wc_per_layer}{cap_tag} | simd={simd_name} | "
+        f"prec=w{wb}h{hb} sh={use_shift} sbp={spatial_bp} res={use_resid} pl={wc_per_layer}{cap_tag}{eot_tag} | simd={simd_name} | "
         f"T={T}/{max_t} | bc={bc} ({bc*args.v34_chunk_len} tok/step, cl={args.v34_chunk_len}, ov={args.v34_overlap}) | "
         f"rsh={m.in_rsh}/{m.rsh_c}/{m.rsh_f} | svd={int(not args.no_svd_emb)} shuf={int(args.shuffle_stories)} | "
         f"hm={args.head_mask} | W={args.attn_win}/{args.h2_win} H3={args.h3_win}"
@@ -1936,14 +2099,14 @@ def train_v34(
         )
 
     for ep in range(epochs):
-        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997, eot_id=eot_id) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
             s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
             seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
-            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            rst = _make_reset_mask(seg, nl_id, doc_reset, eot_id=eot_id)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=args.v34_min_lr_ratio)
             sc = max(2, int(round(args.v34_step_cell * fac))) if args.v34_step_cell > 0 else 0
             se = max(2, int(round(args.v34_step_emb * fac))) if args.v34_step_emb > 0 else 0
@@ -2037,8 +2200,9 @@ def train_v341(
     V = len(bpe.vocab)
     bpe_b = bpe_serialized_bytes(bpe)
     nl_id = int(aux["nl_id"])
+    eot_id = int(aux.get("eot_id", _detect_eot_id(bpe.vocab)))
     doc_reset = not args.no_doc_reset
-    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset)
+    va_rst = _make_reset_mask(va_ids, nl_id, doc_reset, eot_id=eot_id)
 
     lib = load_v341_kernel()
     max_t = int(lib.v341_omp_max_threads_c())
@@ -2112,14 +2276,14 @@ def train_v341(
     g_sh = 0
 
     for ep in range(epochs):
-        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997) if args.shuffle_stories else tr_ids
+        ep_ids = _shuffle_story_stream(tr_ids, nl_id, args.seed + ep * 997, eot_id=eot_id) if args.shuffle_stories else tr_ids
         for si in range(n_sh):
             s0 = si * shard_sz
             s1 = min(len(ep_ids), s0 + shard_sz)
             if s1 - s0 < 4:
                 continue
             seg = np.ascontiguousarray(ep_ids[s0:s1], dtype=np.uint16)
-            rst = _make_reset_mask(seg, nl_id, doc_reset)
+            rst = _make_reset_mask(seg, nl_id, doc_reset, eot_id=eot_id)
             fac = cosine_factor(g_sh, tot_shards, min_ratio=args.v34_min_lr_ratio)
             sc = max(4, int(round(args.v341_step_cell * fac)))
             se = max(4, int(round(args.v341_step_emb * fac)))
@@ -2211,6 +2375,8 @@ def cmd_eval(args: argparse.Namespace) -> None:
     ckpt_p = Path(args.ckpt)
     backend, bpe, tree, aux, m, meta = load_cp1_bundle(ckpt_p)
     V = len(bpe.vocab)
+    eot_id = int(aux.get("eot_id", _detect_eot_id(bpe.vocab)))
+    eot_sfx = "_eot" if eot_id >= 0 else ""
     case_tag = str(meta.get("case", args.case))
     lowercase = (case_tag == "lower")
     tee = _Tee(Path(args.out_log) if args.out_log else None, append=args.append_log)
@@ -2221,15 +2387,16 @@ def cmd_eval(args: argparse.Namespace) -> None:
     src_desc = str(meta.get("source", f"hf:roneneldan/TinyStories ({case_tag})"))
     if args.val_file is None:
         cdir = Path(args.cache_dir)
-        pat = f"ts300k_*_v{V}_{case_tag}_*_vb{args.val_bytes}.meta.npz"
+        pat = f"ts300k_*_v{V}_{case_tag}{eot_sfx}_*_vb{args.val_bytes}.meta.npz"
         hits = sorted(cdir.glob(pat)) if cdir.exists() else []
-        if hits:
-            z = np.load(hits[0], allow_pickle=False)
+        for hp in hits:
+            z = np.load(hp, allow_pickle=False)
             bpe_c = _deserialize_bpe(z)
             if bpe_c.vocab == bpe.vocab:
                 va_ids = np.ascontiguousarray(z["va_ids"], dtype=np.uint16)
                 va_bytes = int(z["va_bytes"])
-                tee.write(f"[Eval] Reusing cached val slice from {hits[0].name} ({len(va_ids):,} toks, {va_bytes:,} B)")
+                tee.write(f"[Eval] Reusing cached val slice from {hp.name} ({len(va_ids):,} toks, {va_bytes:,} B)")
+                break
     if va_ids is None:
         va_iter = _iter_stories_file(Path(args.val_file)) if args.val_file else _iter_stories_hf("validation")
         parts: list[str] = []
@@ -2238,14 +2405,23 @@ def cmd_eval(args: argparse.Namespace) -> None:
             s = fast_normalize_text(raw, lowercase=lowercase).strip()
             if len(s) < 20:
                 continue
-            blk = s + "\n\n"
-            parts.append(blk)
-            tot_b += len(blk)
+            if eot_id >= 0:
+                parts.append(s)
+                tot_b += len(s) + 1
+            else:
+                blk = s + "\n\n"
+                parts.append(blk)
+                tot_b += len(blk)
             if tot_b >= args.val_bytes:
                 break
-        va_txt = "".join(parts)
-        va_bytes = len(va_txt.encode("utf-8"))
-        va_ids = np.ascontiguousarray(bpe.encode(va_txt), dtype=np.uint16)
+        if eot_id >= 0:
+            va_txt = "".join(EOT_CHAR + s for s in parts) + EOT_CHAR
+            va_bytes = len(va_txt.encode("utf-8"))
+            va_ids = _encode_stories_eot(parts, bpe, eot_id, trailing_eot=True)
+        else:
+            va_txt = "".join(parts)
+            va_bytes = len(va_txt.encode("utf-8"))
+            va_ids = np.ascontiguousarray(bpe.encode(va_txt), dtype=np.uint16)
         assert bpe.decode(va_ids) == va_txt, "Validation BPE round-trip mismatch during --mode eval!"
         tee.write(f"[Eval] Encoded val slice ({len(va_ids):,} toks, {va_bytes:,} B, lossless=OK)")
 
@@ -2300,7 +2476,9 @@ def main() -> None:
     ap.add_argument("--val-file", default=None, help="Optional local UTF-8/ASCII val text file (blank-line stories)")
     ap.add_argument("--cache-dir", default="/tmp/ts300k_cache", help="Directory for tokenized .u16 and tree cache")
     ap.add_argument("--rebuild-cache", action="store_true", help="Force rebuilding tokenized dataset cache")
-    ap.add_argument("--no-doc-reset", action="store_true", help="Disable state reset on blank-line story boundaries")
+    ap.add_argument("--use-eot", action="store_true",
+                    help="Use dedicated <EOT> (0x04) story delimiter so internal blank lines never reset or truncate stories")
+    ap.add_argument("--no-doc-reset", action="store_true", help="Disable state reset on story boundaries")
     ap.add_argument("--shuffle-stories", action="store_true",
                     help="Deterministically shuffle complete stories per epoch (fixes sequential corpus drift without cache rebuild)")
 
@@ -2452,6 +2630,7 @@ def main() -> None:
         val_file=(Path(args.val_file) if args.val_file else None),
         rebuild_cache=args.rebuild_cache,
         tee=tee,
+        use_eot=args.use_eot,
     )
     sig = build_sigmoid_lut_q16()
     lsig = build_log_sig_lut_q9()
