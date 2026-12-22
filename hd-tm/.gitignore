@@ -8,6 +8,7 @@
 /hd_tm_v6
 /hd_tm_v7_crisp
 /hd_tm_v7_dfa
+/hd_tm_v8
 *.exe
 *.o
 
