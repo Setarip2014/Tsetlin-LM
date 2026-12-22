@@ -1,0 +1,19 @@
+{
+  "vocab_size": 512,
+  "train_tokens": 6400000,
+  "train_bytes": 17416090,
+  "val_tokens": 100000,
+  "val_bytes": 276519,
+  "train_stories": 19229,
+  "val_stories": 319,
+  "eos_id": 2,
+  "baselines": {
+    "unigram_bpb": 2.8707094750401008,
+    "unigram_bpt": 7.9381365146512834,
+    "bigram_dirichlet_bpb": 1.6856607341146912,
+    "bigram_dirichlet_cfg": "dirichlet_alpha=0.05",
+    "bigram_laplace_bpb": 1.6976355546591904,
+    "uniform_9bit_bpb": 3.254716674080262,
+    "avg_bytes_per_token": 2.76519
+  }
+}

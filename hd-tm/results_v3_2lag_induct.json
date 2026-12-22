@@ -1,0 +1,102 @@
+{
+  "arm": "v3_2lag_induct",
+  "ctx_mode": "2lag",
+  "D": 4096,
+  "C": 2048,
+  "C_fine": 512,
+  "L": 16,
+  "b0": 512,
+  "b1": 1536,
+  "b2": 0,
+  "tol": 0,
+  "induct": 1,
+  "ind_win": 1024,
+  "sig_mode": 1,
+  "vmul": 16,
+  "vreg": 4,
+  "seed": 42,
+  "train_tokens": 6400000,
+  "epochs": 4,
+  "ta_bytes": 65536,
+  "w_coarse_bytes": 130048,
+  "w_fine_bytes": 98304,
+  "ind_bytes": 27,
+  "model_bytes": 293915,
+  "kib": 287.026,
+  "loss_q32": 1850994375387789,
+  "coarse_loss_q32": 1597444832870572,
+  "fine_loss_q32": 253549542517217,
+  "val_pred_tokens": 99999,
+  "val_bytes": 276519,
+  "val_bpb": 1.558548,
+  "coarse_bpb": 1.345058,
+  "fine_bpb": 0.21349,
+  "fire_pct": 0.438,
+  "fire_fine_pct": 1.131,
+  "bank_fire_pct": [
+    1.131,
+    0.207,
+    0.0
+  ],
+  "fine_zero_cnt": 78,
+  "polar": 121.468,
+  "avg_inc": 9.762,
+  "bank_inc": [
+    3966,
+    16026,
+    0
+  ],
+  "b1_ch_inc": [
+    8057,
+    7969
+  ],
+  "ind_match": [
+    57999,
+    24770,
+    13927
+  ],
+  "ind_hit": [
+    15953,
+    12416,
+    7628
+  ],
+  "wh": [
+    [
+      5,
+      1,
+      6,
+      7,
+      16,
+      15,
+      17,
+      20,
+      31
+    ],
+    [
+      3,
+      19,
+      18,
+      11,
+      13,
+      5,
+      21,
+      29,
+      18
+    ],
+    [
+      8,
+      4,
+      9,
+      19,
+      12,
+      5,
+      0,
+      17,
+      18
+    ]
+  ],
+  "us_per_tok": 18.5153,
+  "train_ms": 400205,
+  "weight_hash": "0xa16f55feae9d14a4",
+  "stderr": "[v3_2lag_induct ep 1/4] val_bpb=1.5956 (d0..6=1.3745 d7..8=0.2211) fire=0.42% polar=119.84 avg_inc=9.74\n[v3_2lag_induct ep 2/4] val_bpb=1.5722 (d0..6=1.3549 d7..8=0.2172) fire=0.43% polar=121.14 avg_inc=9.76\n[v3_2lag_induct ep 3/4] val_bpb=1.5712 (d0..6=1.3538 d7..8=0.2173) fire=0.43% polar=121.44 avg_inc=9.76\n[v3_2lag_induct ep 4/4] val_bpb=1.5585 (d0..6=1.3450 d7..8=0.2134) fire=0.43% polar=121.46 avg_inc=9.76\n[nfires diag] [0]:3(6.71bpt) [1..3]:296(5.47bpt) [4..15]:98963(4.32bpt) [16..63]:737(1.58bpt) [64+]:0(0.00bpt) fine_zero=78\n[induct diag] H1=15953/57999 H2=12416/24770 H3=7628/13927 | wh: H1=[5,1,6,7,16,15,17,20,31] H2=[3,19,18,11,13,5,21,29,18] H3=[8,4,9,19,12,5,0,17,18]"
+}
