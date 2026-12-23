@@ -1,0 +1,406 @@
+{
+  "ckpt": "../hd-tm/ckpt_v9_bb_full_s2_ep4.bin",
+  "bb_vote": 1,
+  "fp_verification": {
+    "source_hits": {
+      "alien_unified_v9.c": 0,
+      "bpe512_morph.h": 0,
+      "stream_bb512.h": 0
+    },
+    "asm_fp_insns": 0,
+    "passed": true
+  },
+  "determinism_verified": true,
+  "wall_seconds": 69.0,
+  "meta": {
+    "v9_ckpt_bytes": 5373468,
+    "v9_weight_hash": "0x8f20a32fc178e13a",
+    "bb_struct_bytes": 536,
+    "stream_bb_bytes": 560,
+    "val_stories": 100,
+    "bb_bound_any": 99,
+    "bb_bound_named": 85,
+    "bb_single_gender": 75
+  },
+  "gate0": {
+    "val_loss_q32": 1430876501731634,
+    "val_us_per_tok": 34.82
+  },
+  "critics": {
+    "critic_train_ms": 6016,
+    "critic_hash": "0x4b020185071945cd",
+    "flu_bytes": 1536,
+    "bb_bytes": 768,
+    "total_critic_bytes": 2304
+  },
+  "arms": [
+    {
+      "arm": "Human_Val_Ref",
+      "nll_bits_per_tok": 3.365,
+      "rep3_pct": 5.39,
+      "rep4_pct": 2.39,
+      "dist3_pct": 97.63,
+      "bb_pass_pct": 58.0,
+      "ungr_pct": 14.0,
+      "restart_pct": 0.0,
+      "pclash_pct": 8.0,
+      "any_drift_pct": 21.0,
+      "keep_any_pct": 86.0,
+      "keep_named_pct": 87.05,
+      "pcons_pct": 88.0,
+      "us_per_tok": 0,
+      "tok_per_s": 0.0,
+      "ms_per_story": 0.0,
+      "hash": "0x0000000000000000"
+    },
+    {
+      "arm": "Greedy(M=1)",
+      "nll_bits_per_tok": 0.907,
+      "rep3_pct": 70.5,
+      "rep4_pct": 67.31,
+      "dist3_pct": 39.02,
+      "bb_pass_pct": 15.66,
+      "ungr_pct": 15.0,
+      "restart_pct": 10.0,
+      "pclash_pct": 4.0,
+      "any_drift_pct": 15.0,
+      "keep_any_pct": 49.0,
+      "keep_named_pct": 31.76,
+      "pcons_pct": 88.0,
+      "us_per_tok": 39,
+      "tok_per_s": 25641.0,
+      "ms_per_story": 1.8,
+      "hash": "0x0ad68472f5b26187"
+    },
+    {
+      "arm": "Sample_T08(M=1)",
+      "nll_bits_per_tok": 3.182,
+      "rep3_pct": 10.79,
+      "rep4_pct": 8.08,
+      "dist3_pct": 95.6,
+      "bb_pass_pct": 45.33,
+      "ungr_pct": 47.0,
+      "restart_pct": 26.0,
+      "pclash_pct": 30.66,
+      "any_drift_pct": 69.0,
+      "keep_any_pct": 56.0,
+      "keep_named_pct": 51.76,
+      "pcons_pct": 62.66,
+      "us_per_tok": 31,
+      "tok_per_s": 32258.1,
+      "ms_per_story": 1.4,
+      "hash": "0xba7893b4939d40c6"
+    },
+    {
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "nll_bits_per_tok": 1.525,
+      "rep3_pct": 1.64,
+      "rep4_pct": 1.14,
+      "dist3_pct": 100.0,
+      "bb_pass_pct": 77.66,
+      "ungr_pct": 34.0,
+      "restart_pct": 35.0,
+      "pclash_pct": 20.0,
+      "any_drift_pct": 59.0,
+      "keep_any_pct": 46.0,
+      "keep_named_pct": 52.94,
+      "pcons_pct": 73.33,
+      "us_per_tok": 3944,
+      "tok_per_s": 253.5,
+      "ms_per_story": 189.3,
+      "hash": "0x00bfbfc904c79077"
+    },
+    {
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "nll_bits_per_tok": 1.621,
+      "rep3_pct": 0.1,
+      "rep4_pct": 0.06,
+      "dist3_pct": 100.0,
+      "bb_pass_pct": 99.66,
+      "ungr_pct": 1.0,
+      "restart_pct": 0.0,
+      "pclash_pct": 0.0,
+      "any_drift_pct": 1.0,
+      "keep_any_pct": 48.0,
+      "keep_named_pct": 51.76,
+      "pcons_pct": 96.0,
+      "us_per_tok": 4180,
+      "tok_per_s": 239.2,
+      "ms_per_story": 200.6,
+      "hash": "0x90fa2632b7a0f196"
+    },
+    {
+      "arm": "Unified_BB_Full(M=32)",
+      "nll_bits_per_tok": 1.632,
+      "rep3_pct": 0.0,
+      "rep4_pct": 0.0,
+      "dist3_pct": 100.0,
+      "bb_pass_pct": 100.0,
+      "ungr_pct": 0.0,
+      "restart_pct": 0.0,
+      "pclash_pct": 0.0,
+      "any_drift_pct": 0.0,
+      "keep_any_pct": 58.0,
+      "keep_named_pct": 67.05,
+      "pcons_pct": 94.66,
+      "us_per_tok": 4030,
+      "tok_per_s": 248.1,
+      "ms_per_story": 193.4,
+      "hash": "0xe6894444640a1c4d"
+    }
+  ],
+  "samples": [
+    {
+      "story_idx": 0,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 1,
+        "ungr": 1,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros named Roxy.",
+      "gen_text": "One day, Lily's mom came to her and said, \"I'm sorry, Lily. While she was playing in the story is that it's important to her"
+    },
+    {
+      "story_idx": 1,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 1,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 1,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy.",
+      "gen_text": "One day, she heard a loud noise. It was so proud of herself. She carefully put a band-aid on a ben offered. \"Th"
+    },
+    {
+      "story_idx": 2,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 1,
+        "ungr": 1,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 1,
+        "kany": 1
+      },
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the house.",
+      "gen_text": "After a while, the two friends, Sue, but then she remembered to help. From that day on, Lily learned a lesson that day."
+    },
+    {
+      "story_idx": 3,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 1,
+        "ungr": 1,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow.",
+      "gen_text": "One day, he heard a loud noise compassionate and drinks head. \"Thank you, Lily's mom asked him what was wrong."
+    },
+    {
+      "story_idx": 4,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a little girl named Lucy. She had a pet cat named Tom.",
+      "gen_text": "She hugged them and said, \"It's okay, but it didn't know what to do. She remembered to clean up in the distance!"
+    },
+    {
+      "story_idx": 5,
+      "arm": "P3_Rollout_HardVeto(M=32)",
+      "flags": {
+        "drift": 1,
+        "ungr": 1,
+        "rst": 0,
+        "pcls": 1,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a little brown dog named Spot. He loved to play with his ball in the park.",
+      "gen_text": "One day, he saw a little girl named Lily. She was very important to be careful and respectful even when it was time to go outside and explore the wor"
+    },
+    {
+      "story_idx": 0,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros named Roxy.",
+      "gen_text": "One day, she saw a beautiful purpologized that she had been there was a little girl continued to play. Her mom said, \"I'"
+    },
+    {
+      "story_idx": 1,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy.",
+      "gen_text": "Let's go to the hospital. The moral of the storm. Maybe a yummy. Can we seemed to celebrateful"
+    },
+    {
+      "story_idx": 2,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the house.",
+      "gen_text": "One day, she saw a big, great time. After a few minute beautiful butterfly. Can we play all day long, she remem"
+    },
+    {
+      "story_idx": 3,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow.",
+      "gen_text": "Come on, let's go to the most beautiful rainbow compassionate and he slowly remembered to s"
+    },
+    {
+      "story_idx": 4,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 1
+      },
+      "prompt_text": "Once upon a time, there was a little girl named Lucy. She had a pet cat named Tom.",
+      "gen_text": "She asked her mom, \"Let's go to the park with his mom. From that day on, the little girl was so happy that she couldn't wait to find the squirrel who li"
+    },
+    {
+      "story_idx": 5,
+      "arm": "Unified_BB_VetoOnly(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a little brown dog named Spot. He loved to play with his ball in the park.",
+      "gen_text": "One day, he was only three years old, and said, \"Don't worry, sweet and drink some way. After a while, the d"
+    },
+    {
+      "story_idx": 0,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros named Roxy.",
+      "gen_text": "It was surprised but he knew he had to celebrateful for the perfect continued to play with his friends. One day, he saw a"
+    },
+    {
+      "story_idx": 1,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy.",
+      "gen_text": "One day, she remembered that she couldn't find anymore. From that day on, she continued to be careful with the trouble."
+    },
+    {
+      "story_idx": 2,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the house.",
+      "gen_text": "One day, she saw a big, red balloons. After a while she realized she learned that it's important lesson. She"
+    },
+    {
+      "story_idx": 3,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow.",
+      "gen_text": "After a while. The moral valuable lesson that day on, but he didn't know hot chocolate and deep breath"
+    },
+    {
+      "story_idx": 4,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a little girl named Lucy. She had a pet cat named Tom.",
+      "gen_text": "She said, \"It's okay. Can I understand why she had never seen anymore. They played together all day long. One day, she was"
+    },
+    {
+      "story_idx": 5,
+      "arm": "Unified_BB_Full(M=32)",
+      "flags": {
+        "drift": 0,
+        "ungr": 0,
+        "rst": 0,
+        "pcls": 0,
+        "knam": 0,
+        "kany": 0
+      },
+      "prompt_text": "Once upon a time, there was a little brown dog named Spot. He loved to play with his ball in the park.",
+      "gen_text": "One day, he saw something amazed and said, \"Don't believe it. He was very proud of his taste. From that day on, the little girl was so"
+    }
+  ]
+}

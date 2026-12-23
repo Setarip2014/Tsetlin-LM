@@ -1,0 +1,18 @@
+{
+  "gate0": "PASS",
+  "fp_src_hits": {
+    "hd_tm_v9.c": 0,
+    "stream_bb512.h": 0,
+    "hd_luts.h": 0,
+    "../alien-tm/bpe512_morph.h": 0
+  },
+  "fp_asm_insns": 0,
+  "untrained_val_bpb": 3.254717,
+  "model_bytes": 5373468,
+  "bb_bytes": 504,
+  "det_loss_q32": 2462388073918511,
+  "det_val_bpb": 2.073345,
+  "det_weight_hash": "0x2a4883a76f7d6b29",
+  "ckpt_resume_exact": true,
+  "decode_us_per_tok_k6": 38.607
+}

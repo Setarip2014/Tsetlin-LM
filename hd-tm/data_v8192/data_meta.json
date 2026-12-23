@@ -1,0 +1,31 @@
+{
+  "vocab_size": 8192,
+  "tree_depth": 13,
+  "train_tokens": 4183501,
+  "train_bytes": 17415625,
+  "val_tokens": 67140,
+  "val_bytes": 276094,
+  "train_stories": 19229,
+  "val_stories": 319,
+  "eos_id": 2,
+  "baselines": {
+    "unigram_bpb": 2.0639714872651873,
+    "unigram_bpt": 8.487617387881777,
+    "bigram_dirichlet_bpb": 1.2711276506584681,
+    "bigram_dirichlet_cfg": "dirichlet_alpha=0.01",
+    "bigram_laplace_bpb": 1.5460560394771707,
+    "uniform_13bit_bpb": 3.1612675393163197,
+    "avg_bytes_per_token": 4.11221328567173
+  },
+  "tree": {
+    "root_left_mass": 0.6854,
+    "nodes": 8191,
+    "depth": 13
+  },
+  "morph": {
+    "single_tok_known_names": 105,
+    "single_tok_role_nouns": 102,
+    "special_found": 32,
+    "morph_bytes": 38948
+  }
+}

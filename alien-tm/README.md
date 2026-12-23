@@ -10,7 +10,7 @@ This research suite explores **three native "alien" reasoning primitives** for p
 
 ---
 
-## Hard Constraints Verified Across All 6 Binaries (Pillars 1–3 + Viability Gates 1–3)
+## Hard Constraints Verified Across All 7 Binaries (Pillars 1–3 + Viability Gates 1–3 + `v9` Blackboard-Native)
 
 | Binary | C99 Source | Source FP Regex Hits | `objdump -d` FP CPU Instructions | Bit-Exact Determinism |
 | :--- | :--- | :---: | :---: | :---: |
@@ -19,6 +19,7 @@ This research suite explores **three native "alien" reasoning primitives** for p
 | `alien_ts_search` | `alien_ts_search.c` (+ `../hd-tm/hd_tm_v8.c`, `hd_luts.h`) | `0` | `0` | PASS (`Val-100K LOSS_Q32 = 1454273956998537`, `1.224507 BPB`) |
 | `bench_scale` | `bench_scale.c` | `0` | `0` | PASS (`0x0000000000a22e31`, identical across layouts/THP) |
 | `alien_unified` | `alien_unified.c` (+ `bpe512_morph.h`, `../hd-tm/hd_tm_v8.c`) | `0` | `0` | PASS (`V8 = 0xbdd53236f9ff207d`, `critic = 0x3b3b9676b48ab8c7`, 5 arms) |
+| `alien_unified_v9` | `alien_unified_v9.c` (+ `bpe512_morph.h`, `../hd-tm/stream_bb512.h`, `hd_tm_v9.c`) | `0` | `0` | PASS (`V9 = 0x8f20a32fc178e13a`, `LOSS_Q32 = 1430876501731634`, `1.204807 BPB`) |
 | `alien_nl_reason` | `alien_nl_reason.c` | `0` | `0` | PASS (`0x522d901d74ba1f66`, 5 seeds) |
 
 ---
@@ -168,7 +169,15 @@ Attaches a lightweight `536 B` dynamic Open-Slot Entity Blackboard (`16` anonymo
 | **`Unified_BB_Full (M=32)`** *(Mech 1 + 2)* | **`1.730`** | **`0.18%`** | **`1.0%`** | **`0.0%`** | **`0.0%`** | **`1.0%`** | **`34.0%`** | **`36.5%`** | **`92.0%`** | `241.0` |
 
 - **Key Architectural Finding:** Splitting critics cleanly into `FluencyVetoTM` (`32` bits) + `BBVetoTM` (`16` bits) eliminated feature cross-talk (`AnyDrift: 86.0% -> 0.0% / 1.0%`, `PronounConsistency: 38.7% -> 92.0%`, `Rep-3: 2.64% -> 0.10–0.18%`).
-- **Honest Engineering Ceiling:** Mechanism 2 lifts prompt-entity retention by `+5.0–5.9 pp` (`30.6% -> 36.5%`), but reaching human `87.1%` active name re-use requires training the generator itself with Blackboard slot inputs / copy pointers rather than reranking a frozen `W=512` `hd_tm_v8`.
+- **Closing the Entity-Reuse Seam with Blackboard-Native `hd_tm_v9` (`alien_unified_v9.c`, `results_v9_unified.json`):** Replacing the Blackboard-blind `v8` generator with the Blackboard-native **`5.1245 MiB` `hd_tm_v9`** (`ckpt_v9_bb_full_s2_ep4.bin`, `1.2048 BPB`, `+504 B` context-gated entity copy & anti-pointers) on the exact same 100 held-out TinyStories Val stories dramatically boosted active named-entity reuse across every single decoder arm while preserving `0.0%` drift and improving fluency (`-0.098` NLL):
+
+| Arm (`100` Real Val Stories, `v9` vs Frozen `v8`, `0 FP`) | NLL (`b/tok`) | `Rep-3%` | `Ungrounded%` | `Restart%` | `PronounClash%` | **`AnyDrift%`** | `KeepAny%` | **`KeepNam%`** *(vs `v8`)* | `PCons%` | 1c `tok/s` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Human_Val_Ref` *(ground truth)* | `3.365` | `5.39%` | `14.0%` | `0.0%` | `8.0%` | `21.0%` | `86.0%` | `87.1%` | `88.0%` | — |
+| `v9 Sample_T08 (M=1)` *(zero veto)* | `3.182` | `10.79%` | `47.0%` | `26.0%` | `30.7%` | `69.0%` | `56.0%` | **`51.8%`** *(`+38.8 pp`)* | `62.7%` | `32,258` |
+| `v9 P3_Rollout_HardVeto (M=32)` *(no EntityBB veto)* | `1.525` | `1.64%` | `34.0%` | `35.0%` | `20.0%` | `59.0%` | `46.0%` | **`52.9%`** *(`+22.4 pp`)* | `73.3%` | `253.5` |
+| `v9 Unified_BB_VetoOnly (M=32)` *(Mech 1)* | `1.621` | `0.10%` | `1.0%` | `0.0%` | `0.0%` | `1.0%` | `48.0%` | **`51.8%`** *(`+18.8 pp`)* | **`96.0%`** | `239.2` |
+| **`v9 Unified_BB_Full (M=32)`** *(Mech 1 + 2)* | **`1.632`** *(`-0.098`)* | **`0.00%`** | **`0.0%`** | **`0.0%`** | **`0.0%`** | **`0.0%`** | **`58.0%`** *(`+24.0 pp`)* | **`67.1%`** *(`+30.6 pp`)* | **`94.7%`** | **`248.1`** |
 
 ### Gate 3: Open-Entity Defeasible NL Reasoning & Retraction Planning (`alien_nl_reason.c`, `results_gate3_nl_reason.json`)
 Tests a **`67.5 KiB`** pure-Tsetlin open-vocabulary pipeline (`SlotBinderTM 66.0 KiB` + 4 Horn `RuleTM`s `512 B` + `SlotVetoTM 1.0 KiB`, trained in **`~0.39 s`** on 1 core) with **ZERO hardcoded entity dictionary** (dynamic FNV-1a binding to anonymous `Slot_0..Slot_15`), **ZERO OOD entity names**, **ZERO OOD verbs**, and **ZERO distractor-word cue list** — evaluated across **5 independent seeds** (`1,500` OOD QA episodes = `6,000` queries + `1,000` OOD 10–11 step planning puzzles with **3 simultaneous mid-story retractions**: key give + drop `"it"`, unlock -> re-lock, corridor collapse):
@@ -210,6 +219,9 @@ python3 run_gate1_scale.py
 
 # Gate 2: Unified Open-Slot Entity Blackboard + Frozen 5.12 MiB HD-TM v8 on 100 Real Val Stories (~70s)
 python3 run_gate2_unified.py
+
+# Gate 2 Follow-Up: Blackboard-Native 5.12 MiB HD-TM v9 on the exact same 100 Real Val Stories (~70s)
+python3 run_v9_unified.py
 
 # Gate 3: Open-Entity Defeasible NL Reasoning & 10-11 Step Retraction Planning (5 seeds, ~10s)
 python3 run_gate3_nl_reason.py
