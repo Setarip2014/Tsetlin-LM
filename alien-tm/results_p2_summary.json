@@ -1,0 +1,935 @@
+{
+  "fp_verification": {
+    "fp_src_hits": 0,
+    "fp_asm_hits": 0
+  },
+  "determinism_verified": true,
+  "determinism_weight_hash_seed42": "0x99b54ab1343b9638",
+  "seeds": {
+    "42": {
+      "qa": {
+        "ID_3hop": {
+          "binder_pct": 99.5,
+          "q1_where_pct": {
+            "surf": 31.83,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 93.0,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 77.11,
+            "k1": 50.0,
+            "k8": 99.64
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 50.54,
+            "k8": 93.14
+          },
+          "us_per_story": {
+            "surf": 9,
+            "k1": 31,
+            "k8": 94
+          },
+          "k8_avg_ticks": 4.2
+        },
+        "OOD_6hop": {
+          "binder_pct": 99.51,
+          "q1_where_pct": {
+            "surf": 23.0,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 71.16,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 68.36,
+            "k1": 50.0,
+            "k8": 95.1
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 33.22,
+            "k8": 92.28
+          },
+          "us_per_story": {
+            "surf": 11,
+            "k1": 36,
+            "k8": 141
+          },
+          "k8_avg_ticks": 7.08
+        }
+      },
+      "veto": {
+        "bal_pct": 99.83,
+        "tpr_pct": 100.0,
+        "tnr_pct": 99.66,
+        "gen_only_viol_pct": 92.13,
+        "gen_only_viol_cnt": "480/521",
+        "with_veto_viol_pct": 0.0,
+        "with_veto_viol_cnt": "0/521",
+        "us_per_world": 148
+      },
+      "plan": [
+        {
+          "keys": 1,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 27
+        },
+        {
+          "keys": 1,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 26.5,
+          "solved_cnt": 53,
+          "illegal_pct": 0.0,
+          "avg_len": 6.9,
+          "avg_nodes": 7.8,
+          "us_per_puzzle": 99
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 104
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 75
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 74
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 74
+        },
+        {
+          "keys": 1,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 14.4,
+          "us_per_puzzle": 109
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 30
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 17.5,
+          "solved_cnt": 35,
+          "illegal_pct": 0.0,
+          "avg_len": 10.2,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 148
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 117
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 105
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 105
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 2,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 25.6,
+          "us_per_puzzle": 179
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 31
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 17.0,
+          "solved_cnt": 34,
+          "illegal_pct": 0.0,
+          "avg_len": 14.1,
+          "avg_nodes": 15.7,
+          "us_per_puzzle": 203
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 131
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 81.0,
+          "solved_cnt": 162,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.2,
+          "us_per_puzzle": 135
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 135
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 137
+        },
+        {
+          "keys": 3,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 41.6,
+          "us_per_puzzle": 270
+        }
+      ],
+      "rules": [
+        "--- DECOMPILED BLACKBOARD HORN RULES (0 FP, int8 TA STATES) ---",
+        "  [2x INFER] Passable(x,y) :- Door(x,y) AND NOT Locked(x,y)",
+        "  [4x VETO ] Passable(x,y) :- NOT Door(x,y)",
+        "  [2x VETO ] Passable(x,y) :- Locked(x,y)",
+        "  [2x VETO ] Passable(x,y) :- Door(x,y) AND Locked(x,y)",
+        "  [6x INFER] Reachable(x,y) :- Passable(x,y)",
+        "  [2x INFER] Reachable(x,y) :- Reachable(x,z) AND Door(z,y) AND Passable(z,y) AND Reachable(z,y)",
+        "  [3x INFER] Reachable(x,y) :- Door(x,z) AND Passable(x,z) AND Reachable(x,z) AND Door(z,y) AND Passable(z,y) AND Reachable(z,y)",
+        "  [2x VETO ] Reachable(x,y) :- KeyFor(x,y)",
+        "  [2x VETO ] Reachable(x,y) :- Locked(x,y)",
+        "  [2x INFER] NorthOf(x,y) :- NorthOf(x,z) AND North(z,y) AND NorthOf(z,y)",
+        "  [6x INFER] NorthOf(x,y) :- North(x,y)",
+        "  [3x INFER] NorthOf(x,y) :- North(x,z) AND NorthOf(x,z) AND NorthOf(z,y)",
+        "  [2x VETO ] NorthOf(x,y) :- At(x,z)",
+        "  [2x VETO ] NorthOf(x,y) :- Carries(x,y)",
+        "  [5x INFER] ObjLoc(x,y) :- At(x,y)",
+        "  [6x INFER] ObjLoc(x,y) :- Carries(x,z) AND At(z,y)",
+        "  [2x VETO ] ObjLoc(x,y) :- NOT At(z,y) AND NOT At(x,y)",
+        "--- DECOMPILED HARD-VETO CRITIC LAWS (0 FP, int8 TA STATES) ---",
+        "  [4x ALLOW MOVE  ] :- ACT_MOVE AND NOT Dead(ag) AND HasRoom(ag) AND IsRoom(tg) AND Door(rm,tg) AND Passable(rm,tg) AND Reachable(rm,tg)",
+        "  [3x VETO  MOVE  ] :- ACT_MOVE AND HasRoom(ag) AND IsRoom(tg) AND NOT Passable(rm,tg)",
+        "  [3x ALLOW PICKUP] :- ACT_PICKUP AND NOT Dead(ag) AND HasRoom(ag) AND IsItem(tg) AND LooseAtRoom(tg,rm) AND ObjLoc(tg,rm)",
+        "  [4x ALLOW DROP  ] :- ACT_DROP AND NOT Dead(ag) AND HasRoom(ag) AND IsItem(tg) AND Carries(ag,tg) AND ObjLoc(tg,rm) AND CarriedByAny(tg)",
+        "  [3x ALLOW UNLOCK] :- ACT_UNLOCK AND NOT Dead(ag) AND HasRoom(ag) AND IsRoom(tg) AND Door(rm,tg) AND Locked(rm,tg) AND HasLockKey(tg) AND CarriesReqKey(ag,tg) AND RoomLockedAny(tg)",
+        "  [2x VETO  UNLOCK] :- IsRoom(tg) AND NOT CarriesReqKey(ag,tg)"
+      ],
+      "sample_plan": [
+        "--- SAMPLE OOD 3-KEY ENGLISH PLAN (ZERO-HEURISTIC BLIND VETO BFS ON 1 CORE) ---",
+        "PROMPT:",
+        "  alice entered the cellar.",
+        "  a door between the cellar the study.",
+        "  the cellar leads to the tower.",
+        "  the red_key is in the study.",
+        "  the lantern is in the tower.",
+        "  the cellar leads to the attic.",
+        "  the door to the attic requires red_key.",
+        "  the blue_key is in the attic.",
+        "  the attic leads to the garden.",
+        "  the garden is locked with the blue_key.",
+        "  the gold_key is in the garden.",
+        "  the garden connects to the vault.",
+        "  the door to the vault requires gold_key.",
+        "  the crown is in the vault.",
+        "  a bird sang outside.",
+        "GOAL: alice gets the crown.",
+        "ALIEN_PLAN (solved=1, steps=12, states_expanded=43, latency=253 us):",
+        "  1. alice walked to the study.",
+        "  2. alice picked up the red_key.",
+        "  3. alice walked to the cellar.",
+        "  4. alice unlocked the attic.",
+        "  5. alice walked to the attic.",
+        "  6. alice picked up the blue_key.",
+        "  7. alice unlocked the garden.",
+        "  8. alice walked to the garden.",
+        "  9. alice picked up the gold_key.",
+        "  10. alice unlocked the vault.",
+        "  11. alice walked to the vault.",
+        "  12. alice picked up the crown."
+      ],
+      "alien_model_bytes": 90816,
+      "surf_model_bytes": 245760,
+      "alien_train_ms": 505,
+      "surf_train_ms": 964,
+      "weight_hash": "0x99b54ab1343b9638"
+    },
+    "43": {
+      "qa": {
+        "ID_3hop": {
+          "binder_pct": 100.0,
+          "q1_where_pct": {
+            "surf": 31.5,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 95.16,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 83.45,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 46.93,
+            "k8": 100.0
+          },
+          "us_per_story": {
+            "surf": 9,
+            "k1": 33,
+            "k8": 98
+          },
+          "k8_avg_ticks": 4.25
+        },
+        "OOD_6hop": {
+          "binder_pct": 100.0,
+          "q1_where_pct": {
+            "surf": 23.33,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 71.0,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 70.94,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 38.31,
+            "k8": 100.0
+          },
+          "us_per_story": {
+            "surf": 12,
+            "k1": 36,
+            "k8": 142
+          },
+          "k8_avg_ticks": 7.2
+        }
+      },
+      "veto": {
+        "bal_pct": 100.0,
+        "tpr_pct": 100.0,
+        "tnr_pct": 100.0,
+        "gen_only_viol_pct": 89.96,
+        "gen_only_viol_cnt": "475/528",
+        "with_veto_viol_pct": 0.0,
+        "with_veto_viol_cnt": "0/528",
+        "us_per_world": 148
+      },
+      "plan": [
+        {
+          "keys": 1,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 27
+        },
+        {
+          "keys": 1,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 25.0,
+          "solved_cnt": 50,
+          "illegal_pct": 0.0,
+          "avg_len": 7.0,
+          "avg_nodes": 7.8,
+          "us_per_puzzle": 101
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 104
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.3,
+          "us_per_puzzle": 73
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.3,
+          "us_per_puzzle": 73
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.3,
+          "us_per_puzzle": 74
+        },
+        {
+          "keys": 1,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 14.7,
+          "us_per_puzzle": 111
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 29
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 19.5,
+          "solved_cnt": 39,
+          "illegal_pct": 0.0,
+          "avg_len": 10.4,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 149
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 122
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 12.0,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 12.0,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 12.0,
+          "us_per_puzzle": 105
+        },
+        {
+          "keys": 2,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 25.6,
+          "us_per_puzzle": 181
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 31
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 13.5,
+          "solved_cnt": 27,
+          "illegal_pct": 0.0,
+          "avg_len": 14.2,
+          "avg_nodes": 15.8,
+          "us_per_puzzle": 192
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 129
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 80.0,
+          "solved_cnt": 160,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.1,
+          "us_per_puzzle": 142
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 134
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 133
+        },
+        {
+          "keys": 3,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 41.6,
+          "us_per_puzzle": 270
+        }
+      ],
+      "rules": [],
+      "sample_plan": [],
+      "alien_model_bytes": 90816,
+      "surf_model_bytes": 245760,
+      "alien_train_ms": 543,
+      "surf_train_ms": 941,
+      "weight_hash": "0x6ac447231797d1ed"
+    },
+    "44": {
+      "qa": {
+        "ID_3hop": {
+          "binder_pct": 99.45,
+          "q1_where_pct": {
+            "surf": 31.16,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 92.83,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 85.91,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 50.51,
+            "k8": 93.51
+          },
+          "us_per_story": {
+            "surf": 9,
+            "k1": 31,
+            "k8": 95
+          },
+          "k8_avg_ticks": 4.24
+        },
+        "OOD_6hop": {
+          "binder_pct": 99.46,
+          "q1_where_pct": {
+            "surf": 19.83,
+            "k1": 100.0,
+            "k8": 100.0
+          },
+          "q2_north_pct": {
+            "surf": 66.83,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q3_reach_pct": {
+            "surf": 78.02,
+            "k1": 50.0,
+            "k8": 100.0
+          },
+          "q4_canget_0shot_pct": {
+            "k1": 38.06,
+            "k8": 92.14
+          },
+          "us_per_story": {
+            "surf": 11,
+            "k1": 35,
+            "k8": 144
+          },
+          "k8_avg_ticks": 7.27
+        }
+      },
+      "veto": {
+        "bal_pct": 99.81,
+        "tpr_pct": 100.0,
+        "tnr_pct": 99.62,
+        "gen_only_viol_pct": 90.15,
+        "gen_only_viol_cnt": "467/518",
+        "with_veto_viol_pct": 0.0,
+        "with_veto_viol_cnt": "0/518",
+        "us_per_world": 147
+      },
+      "plan": [
+        {
+          "keys": 1,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 27
+        },
+        {
+          "keys": 1,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 25.5,
+          "solved_cnt": 51,
+          "illegal_pct": 0.0,
+          "avg_len": 6.6,
+          "avg_nodes": 7.8,
+          "us_per_puzzle": 100
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 75
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 75
+        },
+        {
+          "keys": 1,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 8.5,
+          "us_per_puzzle": 76
+        },
+        {
+          "keys": 1,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 6.0,
+          "avg_nodes": 14.9,
+          "us_per_puzzle": 112
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 29
+        },
+        {
+          "keys": 2,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 16.5,
+          "solved_cnt": 33,
+          "illegal_pct": 0.0,
+          "avg_len": 10.2,
+          "avg_nodes": 11.8,
+          "us_per_puzzle": 149
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 118
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.9,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.9,
+          "us_per_puzzle": 105
+        },
+        {
+          "keys": 2,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 11.9,
+          "us_per_puzzle": 106
+        },
+        {
+          "keys": 2,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 9.0,
+          "avg_nodes": 25.6,
+          "us_per_puzzle": 185
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_NoVeto(M=1)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 31
+        },
+        {
+          "keys": 3,
+          "arm": "Greedy_Veto(M=1)",
+          "solved_pct": 13.5,
+          "solved_cnt": 27,
+          "illegal_pct": 0.0,
+          "avg_len": 13.7,
+          "avg_nodes": 15.8,
+          "us_per_puzzle": 194
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_NoVeto(M=256)",
+          "solved_pct": 0.0,
+          "solved_cnt": 0,
+          "illegal_pct": 100.0,
+          "avg_len": 0.0,
+          "avg_nodes": 2.0,
+          "us_per_puzzle": 132
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=16)",
+          "solved_pct": 82.5,
+          "solved_cnt": 165,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.2,
+          "us_per_puzzle": 139
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=64)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 138
+        },
+        {
+          "keys": 3,
+          "arm": "Rollout_Veto(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 15.4,
+          "us_per_puzzle": 139
+        },
+        {
+          "keys": 3,
+          "arm": "Blind_Veto_BFS(M=256)",
+          "solved_pct": 100.0,
+          "solved_cnt": 200,
+          "illegal_pct": 0.0,
+          "avg_len": 12.0,
+          "avg_nodes": 41.7,
+          "us_per_puzzle": 276
+        }
+      ],
+      "rules": [],
+      "sample_plan": [],
+      "alien_model_bytes": 90816,
+      "surf_model_bytes": 245760,
+      "alien_train_ms": 479,
+      "surf_train_ms": 968,
+      "weight_hash": "0xe76f09bf03c0a590"
+    }
+  }
+}

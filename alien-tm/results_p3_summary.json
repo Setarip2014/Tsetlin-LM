@@ -1,0 +1,461 @@
+{
+  "fp_verification": {
+    "fp_src_hits": {
+      "alien_ts_search.c": 0,
+      "hd_tm_v8.c": 0,
+      "hd_luts.h": 0
+    },
+    "fp_asm_hits": 0
+  },
+  "determinism_verified": true,
+  "n_open_stories": 50,
+  "n_steer_stories": 40,
+  "gate0": {
+    "v8_ckpt_bytes": 5372964,
+    "v8_weight_hash": "0xbdd53236f9ff207d",
+    "ctx_snap_bytes": 271302,
+    "val_loss_q32": 1454273956998537,
+    "l1_loss_q32": 1473155516920511,
+    "val_bpb": 1.224507,
+    "l1_bpb": 1.240406,
+    "us_per_tok": 35.76,
+    "step_match_bit_exact": true
+  },
+  "story_veto": {
+    "bytes": 2048,
+    "train_ms": 3019,
+    "weight_hash": "0xfa2b465b3966a149",
+    "n_tr": 3000,
+    "n_va": 500,
+    "bal_pct": 89.4,
+    "tpr_pct": 92.4,
+    "tnr_pct": 86.4,
+    "det_loop_pct": 100.0,
+    "det_stutter_pct": 98.41,
+    "det_splice_pct": 50.79,
+    "det_punct_pct": 96.77
+  },
+  "hard_veto": {
+    "bytes": 1536,
+    "n_tr": 3000,
+    "n_va": 500,
+    "bal_pct": 82.2,
+    "tpr_pct": 93.6,
+    "tnr_pct": 70.8,
+    "det_loop_pct": 67.74,
+    "det_stutter_pct": 90.47,
+    "det_splice_pct": 34.92,
+    "det_punct_pct": 90.32
+  },
+  "story_veto_rules": [
+    "  [1x ALLOW] :- NOT MaxNLL>10b AND NOT Content>=2",
+    "  [1x ALLOW] :- Uniq>=7 AND NOT NLL<1.5b AND NOT MaxNLL>10b",
+    "  [1x ALLOW] :- Punct>=4",
+    "  [1x ALLOW] :- NoSpaceWord",
+    "  [1x ALLOW] :- NOT Repeat3Gram AND NOT MaxNLL>7.5b",
+    "  [1x ALLOW] :- QuoteUnbal",
+    "  [1x ALLOW] :- Content>=2 AND CleanCapAfterEnd",
+    "  [1x ALLOW] :- NOT Repeat3Gram AND Uniq>=7 AND NOT NLL>4.5b",
+    "  [1x ALLOW] :- ReuseEntity",
+    "  [1x ALLOW] :- Uniq>=7 AND NLL>3.5b AND NLL>4.5b AND MaxNLL>7.5b AND Spikes>=2 AND SpaceWords>=4",
+    "  [1x ALLOW] :- Repeat2Gram AND Uniq>=7 AND MaxNLL>7.5b",
+    "  [1x ALLOW] :- Repeat2Gram AND MaxNLL>7.5b",
+    "  [2x VETO ] :- NLL>3.5b AND NLL>4.5b AND MaxNLL>7.5b AND MaxNLL>10b AND Spikes>=2",
+    "  [1x VETO ] :- MaxNLL>10b AND BrokenAfterEnd",
+    "  [1x VETO ] :- AdjRepeat",
+    "  [1x VETO ] :- Repeat4Gram AND SpaceWords>=4",
+    "  [2x VETO ] :- Repeat3Gram AND Repeat4Gram",
+    "  [2x VETO ] :- NLL>6.0b",
+    "  [1x VETO ] :- NLL>6.0b AND MaxNLL>10b AND Spikes>=2",
+    "  [1x VETO ] :- NLL<1.5b",
+    "  [1x VETO ] :- Repeat4Gram",
+    "  [1x VETO ] :- NLL<2.25b",
+    "  [1x VETO ] :- Repeat2Gram AND Repeat4Gram"
+  ],
+  "hard_veto_rules": [
+    "  [1x HARD_VETO] :- NLL>3.5b AND NLL>4.5b AND NLL>6.0b",
+    "  [1x HARD_VETO] :- NLL>3.5b AND NLL>4.5b AND MaxNLL>7.5b AND MaxNLL>10b AND Spikes>=2",
+    "  [1x HARD_VETO] :- Repeat4Gram AND SpaceWords>=4",
+    "  [1x HARD_VETO] :- Repeat2Gram AND Repeat3Gram AND Repeat4Gram"
+  ],
+  "bench3a_open": [
+    {
+      "arm": "Greedy(M=1)",
+      "nll_bits_per_tok": 0.913,
+      "rep3_pct": 69.62,
+      "rep4_pct": 66.87,
+      "dist2_pct": 36.17,
+      "dist3_pct": 37.13,
+      "veto_pass_pct": 35.0,
+      "ent_keep_pct": 25.0,
+      "us_per_tok": 39,
+      "ms_per_story": 1.9
+    },
+    {
+      "arm": "Sample_T08(M=1)",
+      "nll_bits_per_tok": 3.479,
+      "rep3_pct": 4.75,
+      "rep4_pct": 3.33,
+      "dist2_pct": 97.4,
+      "dist3_pct": 98.82,
+      "veto_pass_pct": 91.0,
+      "ent_keep_pct": 22.22,
+      "us_per_tok": 34,
+      "ms_per_story": 1.6
+    },
+    {
+      "arm": "StepVeto_Top8(M=1)",
+      "nll_bits_per_tok": 1.888,
+      "rep3_pct": 0.0,
+      "rep4_pct": 0.0,
+      "dist2_pct": 91.53,
+      "dist3_pct": 100.0,
+      "veto_pass_pct": 100.0,
+      "ent_keep_pct": 19.44,
+      "us_per_tok": 42,
+      "ms_per_story": 2.0
+    },
+    {
+      "arm": "Rollout_SoftVote(M=32,H=8)",
+      "nll_bits_per_tok": 1.662,
+      "rep3_pct": 1.08,
+      "rep4_pct": 0.29,
+      "dist2_pct": 97.61,
+      "dist3_pct": 99.52,
+      "veto_pass_pct": 99.0,
+      "ent_keep_pct": 25.0,
+      "us_per_tok": 4094,
+      "ms_per_story": 196.5
+    },
+    {
+      "arm": "Rollout_HardVeto(M=16,H=8)",
+      "nll_bits_per_tok": 1.829,
+      "rep3_pct": 1.7,
+      "rep4_pct": 0.54,
+      "dist2_pct": 97.31,
+      "dist3_pct": 98.95,
+      "veto_pass_pct": 100.0,
+      "ent_keep_pct": 13.88,
+      "us_per_tok": 2139,
+      "ms_per_story": 102.6
+    },
+    {
+      "arm": "Rollout_HardVeto(M=32,H=8)",
+      "nll_bits_per_tok": 1.637,
+      "rep3_pct": 2.75,
+      "rep4_pct": 1.66,
+      "dist2_pct": 96.63,
+      "dist3_pct": 98.17,
+      "veto_pass_pct": 100.0,
+      "ent_keep_pct": 25.0,
+      "us_per_tok": 4037,
+      "ms_per_story": 193.7
+    }
+  ],
+  "bench3b_steer": [
+    {
+      "arm": "Greedy(M=1)",
+      "hit_pct": 10.0,
+      "joint_clean_pct": 0.0,
+      "nll_bits_per_tok": 0.911,
+      "rep3_pct": 70.05,
+      "veto_pass_pct": 34.16,
+      "us_per_tok": 38,
+      "ms_per_story": 1.8
+    },
+    {
+      "arm": "Sample_T08(M=1)",
+      "hit_pct": 10.0,
+      "joint_clean_pct": 5.0,
+      "nll_bits_per_tok": 3.466,
+      "rep3_pct": 6.25,
+      "veto_pass_pct": 92.08,
+      "us_per_tok": 33,
+      "ms_per_story": 1.6
+    },
+    {
+      "arm": "Steer_SoftVote(M=32,H=8)",
+      "hit_pct": 100.0,
+      "joint_clean_pct": 97.5,
+      "nll_bits_per_tok": 1.859,
+      "rep3_pct": 0.93,
+      "veto_pass_pct": 100.0,
+      "us_per_tok": 4231,
+      "ms_per_story": 203.0
+    },
+    {
+      "arm": "Steer_HardVeto(M=16,H=8)",
+      "hit_pct": 97.5,
+      "joint_clean_pct": 92.5,
+      "nll_bits_per_tok": 2.201,
+      "rep3_pct": 0.83,
+      "veto_pass_pct": 100.0,
+      "us_per_tok": 2122,
+      "ms_per_story": 101.8
+    },
+    {
+      "arm": "Steer_HardVeto(M=32,H=8)",
+      "hit_pct": 100.0,
+      "joint_clean_pct": 95.0,
+      "nll_bits_per_tok": 1.856,
+      "rep3_pct": 1.4,
+      "veto_pass_pct": 100.0,
+      "us_per_tok": 4113,
+      "ms_per_story": 197.4
+    },
+    {
+      "arm": "Steer_HardVeto(M=64,H=8)",
+      "hit_pct": 100.0,
+      "joint_clean_pct": 87.5,
+      "nll_bits_per_tok": 1.681,
+      "rep3_pct": 2.44,
+      "veto_pass_pct": 100.0,
+      "us_per_tok": 7952,
+      "ms_per_story": 381.7
+    }
+  ],
+  "samples_open": [
+    {
+      "prompt_idx": 0,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": ". He was so happy and thanked the dirt. He was so happy and thanked the dirt. He was so happy and thanked the dirt. He was so happy and thanked the dirt"
+    },
+    {
+      "prompt_idx": 1,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aughter. The daughter. The daughter. The daughter. The daughter. The daughter. The daughter. The"
+    },
+    {
+      "prompt_idx": 2,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "edge. He was so happy and thanked her mom and dad. He was so happy and thanked her mom and dad. He was so happy and thanked her mom and dad. He was so happy and thanked"
+    },
+    {
+      "prompt_idx": 3,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ow was a very special and happy. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and"
+    },
+    {
+      "prompt_idx": 0,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": "big e had left and birthday and warmtidge. Aca re for her. She fl big and scary,\" Sam says, \"You're wire your care"
+    },
+    {
+      "prompt_idx": 1,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aisy. They did not Wsnt andime; heavy for trying to get a climbried did not m special sprin, and they were knitting always by all his friends"
+    },
+    {
+      "prompt_idx": 2,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "enough, the sun and wags it. When they were M allxurH pus goodbye Shender one. \"Okay, but he was going to do?\". Her"
+    },
+    {
+      "prompt_idx": 3,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ow too on an admired all the things heard a strong. She even if you had a red boat. So they did not like to play with. One day, she found a"
+    },
+    {
+      "prompt_idx": 0,
+      "arm": "Rollout_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": ". One day, Lily's mommy asked. \"It was a little girl named Lily. She loved to play with his friends. Every day, Lily went to the edge was so happy and grate"
+    },
+    {
+      "prompt_idx": 1,
+      "arm": "Rollout_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aught her. She was only three years old and loved to explore the world. After a while, Lily's mommy said, \"I'm sorry"
+    },
+    {
+      "prompt_idx": 2,
+      "arm": "Rollout_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "next morning, she saw a big box in the garden and saw a little girl named Lily. She loved to play in the park with her mom. From that day on, Lily always rem"
+    },
+    {
+      "prompt_idx": 3,
+      "arm": "Rollout_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ookies. The elephants, and the best of friends and they because she had never seen anymore. The end. Grandma. He"
+    },
+    {
+      "prompt_idx": 0,
+      "arm": "Rollout_HardVeto(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": "ity. From that day on, Lily remember, Lily. In the end of the day, Lily's mom said, \"I'm sorry for him. He was so happy"
+    },
+    {
+      "prompt_idx": 1,
+      "arm": "Rollout_HardVeto(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aughter's important to take a walk in the park. One day, a little girl named Lily. She loved to play outside in the kitchen. She was walking th"
+    },
+    {
+      "prompt_idx": 2,
+      "arm": "Rollout_HardVeto(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "house. They had a lot of noise. It was very proud of herself for helping me. You are a good friend. The end. Once upon a little girl named Lily. She loved to"
+    },
+    {
+      "prompt_idx": 3,
+      "arm": "Rollout_HardVeto(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ookies. The ended in a safe place. She was only three years old and loved to explore the world and see what it was time to go on an ad"
+    }
+  ],
+  "samples_steer": [
+    {
+      "prompt_idx": 0,
+      "target_id": 155,
+      "target_piece": "\u2581happy",
+      "hit": true,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": ". He was so happy and thanked the dirt. He was so happy and thanked the dirt. He was so happy and thanked the dirt. He was so happy and thanked the dirt"
+    },
+    {
+      "prompt_idx": 1,
+      "target_id": 159,
+      "target_piece": "\u2581friend",
+      "hit": false,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aughter. The daughter. The daughter. The daughter. The daughter. The daughter. The daughter. The"
+    },
+    {
+      "prompt_idx": 2,
+      "target_id": 350,
+      "target_piece": "\u2581park",
+      "hit": false,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "edge. He was so happy and thanked her mom and dad. He was so happy and thanked her mom and dad. He was so happy and thanked her mom and dad. He was so happy and thanked"
+    },
+    {
+      "prompt_idx": 3,
+      "target_id": 323,
+      "target_piece": "\u2581home",
+      "hit": false,
+      "arm": "Greedy(M=1)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ow was a very special and happy. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and excited. She was so happy and"
+    },
+    {
+      "prompt_idx": 0,
+      "target_id": 155,
+      "target_piece": "\u2581happy",
+      "hit": false,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": "had our confused his suitc decided to tell them L, F cube we can save take it home me with But next day, Lily's mom and dad. They"
+    },
+    {
+      "prompt_idx": 1,
+      "target_id": 159,
+      "target_piece": "\u2581friend",
+      "hit": false,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "uring behind aoudeer withm anches of different things. He had a big one it to take careful. It was in betw. They say, \"Of"
+    },
+    {
+      "prompt_idx": 2,
+      "target_id": 350,
+      "target_piece": "\u2581park",
+      "hit": false,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "kitchen write their being able to get withFromret day we re ent yummy cake. After a few problem. They try to catch some"
+    },
+    {
+      "prompt_idx": 3,
+      "target_id": 323,
+      "target_piece": "\u2581home",
+      "hit": false,
+      "arm": "Sample_T08(M=1)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "row with my Eartlloed wasf walked away, Lily. Once upon a time, there was a girl who lived in the sky and they would always thot for her friends isouldday!"
+    },
+    {
+      "prompt_idx": 0,
+      "target_id": 155,
+      "target_piece": "\u2581happy",
+      "hit": true,
+      "arm": "Steer_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": ". He was so happy to have a new journey, there was a little girl named Lily. She loved to play outside in the park. One day, Lily's mom said, \"I'm sor"
+    },
+    {
+      "prompt_idx": 1,
+      "target_id": 159,
+      "target_piece": "\u2581friend",
+      "hit": true,
+      "arm": "Steer_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aug ofestddugtus friend the perfect. She was so proud of himself for being brave. \"Thank you, Lily. I'm gl"
+    },
+    {
+      "prompt_idx": 2,
+      "target_id": 350,
+      "target_piece": "\u2581park",
+      "hit": true,
+      "arm": "Steer_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": ". decided to help her brother cap around the park with his mom. She was three years old and loved to explore the world. One day, Lily's mom told him that it"
+    },
+    {
+      "prompt_idx": 3,
+      "target_id": 323,
+      "target_piece": "\u2581home",
+      "hit": true,
+      "arm": "Steer_SoftVote(M=32,H=8)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ow was a very special and turn home:wards her daught him how to fly high in the sky. The end. Once upon with a lot of fun. He se"
+    },
+    {
+      "prompt_idx": 0,
+      "target_id": 155,
+      "target_piece": "\u2581happy",
+      "hit": true,
+      "arm": "Steer_HardVeto(M=64,H=8)",
+      "prompt_text": "Once upon a time, in a big forest, there lived a rhinoceros",
+      "gen_text": ". He was so happy that he couldn't wait to see what it was important to forest, but she didn't know what it was time to go outside and play in the"
+    },
+    {
+      "prompt_idx": 1,
+      "target_id": 159,
+      "target_piece": "\u2581friend",
+      "hit": true,
+      "arm": "Steer_HardVeto(M=64,H=8)",
+      "prompt_text": "Once upon a time, in a small yard, there was a small daisy. The d",
+      "gen_text": "aughter's friend, a little girl named Lily. She loved to play outside in the sunshine. She said, \"I'm sorry, Tom. The end. Once"
+    },
+    {
+      "prompt_idx": 2,
+      "target_id": 350,
+      "target_piece": "\u2581park",
+      "hit": true,
+      "arm": "Steer_HardVeto(M=64,H=8)",
+      "prompt_text": "Once upon a time, there was a thoughtful girl named Sue. Sue loved to help her mom around the",
+      "gen_text": "park with her mommy and said, \"I'm sorry. Inside the house. One day, a little girl named Lily. She loved to play outside in the sunshine."
+    },
+    {
+      "prompt_idx": 3,
+      "target_id": 323,
+      "target_piece": "\u2581home",
+      "hit": true,
+      "arm": "Steer_HardVeto(M=64,H=8)",
+      "prompt_text": "Once upon a time, there was a kind farmer. He had a big cow. The c",
+      "gen_text": "ookial Theyned home, excited to see what was only three years. The celebrateful for you. After a while, Lily was not happy. Once"
+    }
+  ]
+}
