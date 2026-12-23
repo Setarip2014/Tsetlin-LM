@@ -1,0 +1,238 @@
+[
+  {
+    "arm": "g1v12_base_v11",
+    "flags": [
+      "--topic-route",
+      "0",
+      "--topic-bank2",
+      "0",
+      "--prompt-bank",
+      "0"
+    ],
+    "model_bytes": 23157004,
+    "train_ms": 60390,
+    "tok_s": 33118.1,
+    "weight_hash": "0x6533c24a3b659d9a",
+    "pol1": 17.82,
+    "pol2": 118.16,
+    "splits": {
+      "mix": {
+        "val_bpb": 1.943,
+        "l1_bpb": 1.9867,
+        "l2_delta": -0.0437,
+        "turn0_bpt": 6.3303,
+        "turn0_toks": 4869,
+        "us_tok": 59.73
+      },
+      "chat": {
+        "val_bpb": 2.0558,
+        "l1_bpb": 2.0659,
+        "l2_delta": -0.0101,
+        "turn0_bpt": 6.3228,
+        "turn0_toks": 4863,
+        "us_tok": 61.87
+      },
+      "edu": {
+        "val_bpb": 2.2456,
+        "l1_bpb": 2.2328,
+        "l2_delta": 0.0128,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 63.84
+      },
+      "story": {
+        "val_bpb": 1.6758,
+        "l1_bpb": 1.7532,
+        "l2_delta": -0.0773,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 60.7
+      },
+      "reason": {
+        "val_bpb": 1.713,
+        "l1_bpb": 1.8334,
+        "l2_delta": -0.1204,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 59.88
+      }
+    }
+  },
+  {
+    "arm": "g1v12_route_only",
+    "flags": [
+      "--topic-route",
+      "1",
+      "--topic-bank2",
+      "0",
+      "--prompt-bank",
+      "0"
+    ],
+    "model_bytes": 23157004,
+    "train_ms": 62026,
+    "tok_s": 32244.5,
+    "weight_hash": "0xf2663bf7b969cf73",
+    "pol1": 17.86,
+    "pol2": 118.16,
+    "splits": {
+      "mix": {
+        "val_bpb": 1.9587,
+        "l1_bpb": 1.9923,
+        "l2_delta": -0.0337,
+        "turn0_bpt": 6.5477,
+        "turn0_toks": 4869,
+        "us_tok": 59.87
+      },
+      "chat": {
+        "val_bpb": 2.0708,
+        "l1_bpb": 2.0745,
+        "l2_delta": -0.0037,
+        "turn0_bpt": 6.5403,
+        "turn0_toks": 4863,
+        "us_tok": 59.79
+      },
+      "edu": {
+        "val_bpb": 2.2544,
+        "l1_bpb": 2.2357,
+        "l2_delta": 0.0187,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 63.02
+      },
+      "story": {
+        "val_bpb": 1.6936,
+        "l1_bpb": 1.7537,
+        "l2_delta": -0.0601,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 59.29
+      },
+      "reason": {
+        "val_bpb": 1.736,
+        "l1_bpb": 1.8452,
+        "l2_delta": -0.1092,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 55.11
+      }
+    }
+  },
+  {
+    "arm": "g1v12_route_tb2",
+    "flags": [
+      "--topic-route",
+      "1",
+      "--topic-bank2",
+      "1",
+      "--prompt-bank",
+      "0"
+    ],
+    "model_bytes": 23157004,
+    "train_ms": 60611,
+    "tok_s": 32997.3,
+    "weight_hash": "0x8c7e1a33ed3d7d11",
+    "pol1": 17.11,
+    "pol2": 118.02,
+    "splits": {
+      "mix": {
+        "val_bpb": 1.948,
+        "l1_bpb": 1.9907,
+        "l2_delta": -0.0427,
+        "turn0_bpt": 6.5725,
+        "turn0_toks": 4869,
+        "us_tok": 57.23
+      },
+      "chat": {
+        "val_bpb": 2.0674,
+        "l1_bpb": 2.083,
+        "l2_delta": -0.0156,
+        "turn0_bpt": 6.5676,
+        "turn0_toks": 4863,
+        "us_tok": 58.89
+      },
+      "edu": {
+        "val_bpb": 2.2507,
+        "l1_bpb": 2.2436,
+        "l2_delta": 0.0071,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 59.73
+      },
+      "story": {
+        "val_bpb": 1.6939,
+        "l1_bpb": 1.764,
+        "l2_delta": -0.0701,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 58.2
+      },
+      "reason": {
+        "val_bpb": 1.6944,
+        "l1_bpb": 1.8047,
+        "l2_delta": -0.1103,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 52.6
+      }
+    }
+  },
+  {
+    "arm": "g1v12_full",
+    "flags": [
+      "--topic-route",
+      "1",
+      "--topic-bank2",
+      "1",
+      "--prompt-bank",
+      "1"
+    ],
+    "model_bytes": 23157628,
+    "train_ms": 61353,
+    "tok_s": 32598.2,
+    "weight_hash": "0xf8913bcb2ad6d474",
+    "pol1": 17.07,
+    "pol2": 118.36,
+    "splits": {
+      "mix": {
+        "val_bpb": 1.9456,
+        "l1_bpb": 1.9991,
+        "l2_delta": -0.0536,
+        "turn0_bpt": 6.3193,
+        "turn0_toks": 4869,
+        "us_tok": 58.37
+      },
+      "chat": {
+        "val_bpb": 2.0874,
+        "l1_bpb": 2.0821,
+        "l2_delta": 0.0053,
+        "turn0_bpt": 6.3117,
+        "turn0_toks": 4863,
+        "us_tok": 57.35
+      },
+      "edu": {
+        "val_bpb": 2.2579,
+        "l1_bpb": 2.2433,
+        "l2_delta": 0.0146,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 62.24
+      },
+      "story": {
+        "val_bpb": 1.693,
+        "l1_bpb": 1.7647,
+        "l2_delta": -0.0717,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 58.33
+      },
+      "reason": {
+        "val_bpb": 1.6502,
+        "l1_bpb": 1.8451,
+        "l2_delta": -0.1948,
+        "turn0_bpt": 0.0,
+        "turn0_toks": 0,
+        "us_tok": 52.71
+      }
+    }
+  }
+]

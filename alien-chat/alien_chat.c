@@ -148,6 +148,7 @@ typedef struct {
     int      named_reuse;
     int      role_reuse;
     int      pron_match;
+    int      pkw_hits;
 } RolloutStats;
 
 static void analyze_rollout(
@@ -155,6 +156,7 @@ static void analyze_rollout(
     const uint16_t *cand, int c_len,
     const uint64_t *cand_nll_q32,
     const DynEntityBB *bb_base,
+    const ThreadCtx *tc_base,
     const MorphTable *mt,
     const Config *cfg,
     int in_chat_reply,
@@ -171,6 +173,7 @@ static void analyze_rollout(
 
     int only_fem  = ((bb_base->gender_mask & 3U) == 1U) ? 1 : 0;
     int only_masc = ((bb_base->gender_mask & 3U) == 2U) ? 1 : 0;
+    uint32_t pkw_hit_mask = 0U;
 
     for (int i = 0; i < c_len; i++) {
         uint16_t tok = cand[i];
@@ -181,8 +184,19 @@ static void analyze_rollout(
 
         /* Reject role tag leakage inside assistant replies */
         if (in_chat_reply && ((int)tok == cfg->user_id || (int)tok == cfg->asst_id ||
-                              (int)tok == cfg->bos_id  || (int)tok == 0)) {
+                              (int)tok == cfg->thought_id || (int)tok == cfg->bos_id || (int)tok == 0)) {
             st->bad_tag = 1;
+        }
+
+        /* Count distinct unused prompt keywords grounded by this chat rollout */
+        if (in_chat_reply && tc_base && tc_base->pkw_n > 0U) {
+            for (int j = 0; j < (int)tc_base->pkw_n; j++) {
+                if (!tc_base->pkw_used[j] && tc_base->pkw_tok[j] == tok && !(pkw_hit_mask & (1U << j))) {
+                    pkw_hit_mask |= (1U << j);
+                    st->pkw_hits++;
+                    break;
+                }
+            }
         }
 
         int pos = keep + i;
@@ -348,13 +362,14 @@ static int generate_reply_tokens(
     int gen = 0;
     uint64_t total_nll = 0ULL;
     ChatStep st;
+    (void)inv_temp_q4;
     ThreadCtx *scratch_ctx = (mode == MODE_ROLLOUT) ? (ThreadCtx *)chat_alloc_aligned_zero(64, sizeof(ThreadCtx)) : NULL;
 
     while (gen < max_gen) {
         if (mode == MODE_GREEDY) {
             chat_eval_step(m, tr, cfg, mt, tc, &st);
             uint64_t nll = 0ULL;
-            uint16_t tok = chat_greedy_token(m, tr, cfg, &st, &nll);
+            uint16_t tok = chat_beam_greedy_token(m, tr, cfg, &st, 16, &nll);
             if (stop_on_end && ((int)tok == cfg->end_id || (int)tok == cfg->eos_id)) {
                 ctx_advance(tc, m, cfg, mt, tok);
                 break;
@@ -366,7 +381,7 @@ static int generate_reply_tokens(
         } else if (mode == MODE_SAMPLE) {
             chat_eval_step(m, tr, cfg, mt, tc, &st);
             uint64_t nll = 0ULL;
-            uint16_t tok = chat_sample_token(m, tr, cfg, &st, inv_temp_q4 + 4, 420, rng, &nll);
+            uint16_t tok = chat_beam_sample_token(m, tr, cfg, &st, 16, 4, 1, rng, &nll);
             if (stop_on_end && ((int)tok == cfg->end_id || (int)tok == cfg->eos_id)) {
                 ctx_advance(tc, m, cfg, mt, tok);
                 break;
@@ -401,11 +416,12 @@ static int generate_reply_tokens(
                     chat_eval_step(m, tr, cfg, mt, scratch_ctx, &st);
                     uint64_t nll = 0ULL;
                     uint16_t tok;
-                    if (r == 0) {
-                        tok = chat_greedy_token(m, tr, cfg, &st, &nll);
+                    if (r == 0 && !stop_on_end) {
+                        tok = chat_beam_greedy_token(m, tr, cfg, &st, 16, &nll);
+                    } else if ((r & 3) == 0) {
+                        tok = chat_beam_sample_token(m, tr, cfg, &st, 16, 3, 0, rng, &nll);
                     } else {
-                        int itq = ((r & 3) == 1) ? (inv_temp_q4 + 8) : (inv_temp_q4 + 4);
-                        tok = chat_sample_token(m, tr, cfg, &st, itq, 420, rng, &nll);
+                        tok = chat_beam_sample_token(m, tr, cfg, &st, 16, 4, 0, rng, &nll);
                     }
                     r_seq[r_len] = tok;
                     r_nll[r_len] = nll;
@@ -419,19 +435,28 @@ static int generate_reply_tokens(
                 if (r_len == 0) continue;
 
                 RolloutStats rs;
-                analyze_rollout(hist, *p_hlen, r_seq, r_len, r_nll, &tc->sbb, mt, cfg, stop_on_end, &rs);
+                analyze_rollout(hist, *p_hlen, r_seq, r_len, r_nll, &tc->sbb, tc, mt, cfg, stop_on_end, &rs);
                 uint32_t fx = extract_flu_bits(&rs);
                 uint16_t bx = extract_bbv_bits(&rs, &tc->sbb);
                 int vetoed = flu_veto_eval(flu, fx) || (use_bb_veto && bbv_veto_eval(bbv, bx));
                 if (stop_on_end && hit_end && gen + r_len < 4) vetoed = 1;
 
-                /* Integer objective: mean NLL_q12 (floored in chat mode to avoid synthetic-template Goodharting) */
+                /*
+                 * Pure-integer rollout objective:
+                 *  - Story mode (!stop_on_end): mean NLL_q12 + veto-aligned penalties + EntityBB grounding.
+                 *  - Chat mode (stop_on_end): Typical-set excess NLL above 2.4 b/tok (9830 Q12) so
+                 *    M=16 rollout search never Goodharts memorized low-entropy templates ("Hello!..." /
+                 *    "Yes, the greenhouse..."), ranking valid fluent rollouts by prompt/entity grounding.
+                 */
                 int64_t mean_nll_q12 = (int64_t)((rs.sum_nll_q32 / (uint64_t)r_len) >> 20);
-                int64_t eff_nll = mean_nll_q12;
-                if (stop_on_end && eff_nll < 6963) eff_nll = 6963 + ((6963 - eff_nll) >> 1); /* target >= 1.7 b/tok */
-                int64_t sc = eff_nll + (int64_t)rs.rep3 * 4096 + (int64_t)rs.rep4 * 8192 + (int64_t)rs.bad_tag * 32768;
+                int64_t nll_term = mean_nll_q12;
+                if (stop_on_end) {
+                    nll_term = (mean_nll_q12 > 9830) ? (mean_nll_q12 - 9830) : 0;
+                }
+                int64_t sc = nll_term + (int64_t)rs.rep2 * 640 + (int64_t)rs.rep3 * 4096 + (int64_t)rs.rep4 * 8192 + (int64_t)rs.bad_tag * 32768;
                 if (use_bb_bonus) {
                     sc -= (int64_t)rs.named_reuse * 2400 + (int64_t)rs.role_reuse * 900 + (int64_t)rs.pron_match * 400;
+                    if (stop_on_end) sc -= (int64_t)rs.pkw_hits * 2200;
                     sc += (int64_t)rs.ungr_name * 24000 + (int64_t)rs.pron_clash * 24000;
                 }
                 if (!vetoed && sc < best_score) {
@@ -532,7 +557,7 @@ static void run_bench_suite(
                 RolloutStats rs;
                 uint64_t dummy_nll[64];
                 memset(dummy_nll, 0, sizeof(dummy_nll));
-                analyze_rollout(hist, plen, gen_t, ng, dummy_nll, &base_bb, mt, cfg, 0, &rs);
+                analyze_rollout(hist, plen, gen_t, ng, dummy_nll, &base_bb, NULL, mt, cfg, 0, &rs);
                 tot_nll_q32 += snll;
                 tot_toks += ng;
                 tot_rep3 += rs.rep3;
@@ -664,7 +689,7 @@ int main(int argc, char **argv) {
     Config cfg;
     chat_config_defaults(&cfg);
 
-    const char *ckpt_path  = "ckpt_alien_chat_B128_42M.bin";
+    const char *ckpt_path  = "ckpt_alien_chat_v12_B128_42M.bin";
     const char *codec_path = "data/bpe8192_codec.bin";
     const char *tree_path  = "data/semfreq_tree_chat8192.bin";
     const char *rank_path  = "data/tok_rank_chat8192.u16";
@@ -687,6 +712,10 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--shared-trunk") == 0 && i + 1 < argc) cfg.shared_trunk = atoi(argv[++i]);
         else if (strcmp(argv[i], "--l2") == 0 && i + 1 < argc) cfg.use_l2 = atoi(argv[++i]);
         else if (strcmp(argv[i], "--popcnt") == 0 && i + 1 < argc) cfg.popcnt_ret = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-route") == 0 && i + 1 < argc) cfg.topic_route = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-bank2") == 0 && i + 1 < argc) cfg.topic_bank2 = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--prompt-bank") == 0 && i + 1 < argc) cfg.prompt_bank = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-clauses") == 0 && i + 1 < argc) cfg.topic_clauses = atoi(argv[++i]);
         else if (strcmp(argv[i], "--M") == 0 && i + 1 < argc) M_roll = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) max_gen = atoi(argv[++i]);
         else if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) single_prompt = argv[++i];
@@ -735,7 +764,7 @@ int main(int argc, char **argv) {
     G3Engine *g3 = (G3Engine *)chat_alloc_aligned_zero(64, sizeof(G3Engine));
     g3_engine_init(g3, 2026ULL);
 
-    fprintf(stderr, "Alien-Chat ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), Gate-3 Reasoner=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
+    fprintf(stderr, "Alien-Chat v12.2 ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), Gate-3 Reasoner=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
             model_total_bytes(model), ck_ep, (unsigned long long)ld_ms,
             sizeof(G3Engine), g3->train_ms, sizeof(flu) + sizeof(bbv),
             (unsigned long long)compute_weight_hash(model));
@@ -773,10 +802,10 @@ int main(int argc, char **argv) {
         }
     } else {
         /* Interactive Multi-Turn Pure-Integer Chat REPL */
-        printf("==================================================================\n");
-        printf("  Alien-Chat v1 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)\n");
+        printf("====================================================================\n");
+        printf("  Alien-Chat v12.2 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)\n");
         printf("  Commands: /reset  /mode rollout|sample|greedy  /M <N>  /bb  /quit\n");
-        printf("==================================================================\n");
+        printf("====================================================================\n");
         ThreadCtx *tc = (ThreadCtx *)chat_alloc_aligned_zero(64, sizeof(ThreadCtx));
         ctx_init(tc, model, &cfg, 1ULL);
         ctx_advance(tc, model, &cfg, &mt, (uint16_t)cfg.bos_id);
@@ -814,13 +843,18 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (strcmp(line, "/bb") == 0) {
-                printf("[EntityBB: slots=%d named=%d role=%d gender_mask=0x%x pos=%u]\n",
-                       tc->sbb.n_slots, tc->sbb.n_named, tc->sbb.n_role, tc->sbb.gender_mask, tc->sbb.pos);
+                printf("[EntityBB: slots=%d named=%d role=%d gender_mask=0x%x pos=%u | PromptBank=%u]\n",
+                       tc->sbb.n_slots, tc->sbb.n_named, tc->sbb.n_role, tc->sbb.gender_mask, tc->sbb.pos, tc->pkw_n);
                 for (int s = 0; s < tc->sbb.n_slots; s++) {
                     char sdec[128];
                     bpe_decode(&bc, tc->sbb.slots[s].toks, tc->sbb.slots[s].len, sdec, sizeof(sdec), 1);
                     printf("  Slot_%d: '%s' (kind=%u gender=%u mentions=%u)\n",
                            s, sdec, tc->sbb.slots[s].kind, tc->sbb.slots[s].gender, tc->sbb.slots[s].mentions);
+                }
+                for (int p = 0; p < (int)tc->pkw_n; p++) {
+                    char pdec[64];
+                    bpe_decode(&bc, &tc->pkw_tok[p], 1, pdec, sizeof(pdec), 1);
+                    printf("  Pkw_%d: '%s' (rank=%u used=%u)\n", p, pdec, tc->pkw_rank[p], tc->pkw_used[p]);
                 }
                 continue;
             }

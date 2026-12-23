@@ -1,0 +1,15 @@
+{
+  "gate0_v12": "PASS",
+  "src_fp_hits": 0,
+  "asm_fp_hits": 0,
+  "untrained_B128_bytes": 43998076,
+  "untrained_B128_pkw_bytes": 624,
+  "untrained_B128_bpb": 3.384703,
+  "det_T4_hash": "0x90a791b35638caff",
+  "det_T4_loss_q32": 1866376006969636,
+  "det_T4_turn0_loss_q32": 151935854595364,
+  "det_T4_turn0_tokens": 4863,
+  "det_T4_val_chat_bpb": 2.281303,
+  "det_T4_turn0_bits_per_tok": 7.274383,
+  "det_T4_1c_us_per_tok": 54.103
+}

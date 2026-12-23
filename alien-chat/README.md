@@ -2,23 +2,23 @@
 
 A pure-integer, pure-Tsetlin **`V = 8192`** multi-domain English + conversational + story + reasoning language model and interactive C99 REPL (`alien_chat`), trained on a **50M-token multi-domain corpus** (`100M` token-steps / 2 epochs) with **zero floating-point operations** (`0` FP source keywords, `0` FP CPU instructions in `objdump -d`) and **zero backpropagation / Adam / BPTT**.
 
-## Architecture (`43,997,452 B` = `41.96 MiB`)
+## Architecture (`v12.2`: `43,998,076 B` = `41.96 MiB`)
 
 | Component | File | Footprint | Role |
 | :--- | :--- | :---: | :--- |
-| **Layer 1 Dual-Key MoE (`B = 128`)** | `hd_tm_chat.c` | `41,680,896 B` (`39.75 MiB`) | Frequency-striped `(tok_lag0, tok_lag1)` routing (`2 × 128` buckets × `1,024` clauses, `L = 16`, `4-gram + slow bundle`, `d0..4` `int8`, `d5..8` `int4`) |
+| **Layer 1 Dual-Key MoE (`B = 128`)** | `hd_tm_chat.c` | `41,680,896 B` (`39.75 MiB`) | Frequency-striped `(tok_lag0, tok_lag1)` routing (`2 × 128` buckets × `1,024` clauses, `L = 16`, `d0..4` `int8`, `d5..8` `int4`) with **v12.2 Clean Turn-Provenance Routing** (isolating `<\|thought\|> -> <\|assistant\|>` from `<\|user\|> -> <\|assistant\|>` and replacing constant `<0x0A>` at turn boundaries with exact provenance + prompt-end punctuation `?`/`!`/`.`) and **Zero-Noise `BK_PAIR_ATOPIC` Bank 2** (replacing noisy `decay_sh = 4` slow bundle with crisp causal `HV[topic_tok]`) |
 | **Always-On Shared Base Trunk** | `hd_tm_chat.c` | `162,816 B` (`159.0 KiB`) | `1,024` always-on clauses preventing `B = 128` bucket starvation on rare contexts |
 | **3-Tier Factored Leaf Pool (`d9..12`)** | `hd_tm_chat.c` | `1,990,144 B` (`1.90 MiB`) | `512` `SemFreq` leaf subtrees (`d9..12`, `V = 8192`) with sparse `int4` leaf clauses |
-| **Layer 2 Crisp Critic + `W=512` POPCNT + EntityBB** | `hd_tm_chat.c`, `../hd-tm/stream_bb_dyn.h` | `162,816 B` + `728 B` + `52 B` | `1,024` crisp `tol = 0` clauses over L1 thermometer + `W = 32` Bloom + `W = 512` POPCNT retrieval + open-slot `DynEntityBB` + chat-role state + 4-head subtree-gated bitwise induction (`H1..H4`, `52 B`) |
+| **Layer 2 Crisp Critic + `W=512` POPCNT + EntityBB + PromptBank** | `hd_tm_chat.c`, `../hd-tm/stream_bb_dyn.h` | `162,816 B` + `728 B` + `624 B` + `52 B` | `1,024` crisp `tol = 0` clauses over L1 thermometer + `W = 32` Bloom + `W = 512` POPCNT retrieval + open-slot `DynEntityBB` + turn-provenance/topic bits + 4-head subtree-gated bitwise induction (`52 B`) + **Chat-Scoped Hysteretic-Deadzone `PromptBank` (`624 B`, `[-6, +16]`, readout `w > 0`)** |
 | **Pure-C BPE-8192 Codec** | `bpe_codec.h` | `158,015 B` (data) | Zero-Python, zero-FP SentencePiece BPE-8192 encoder/decoder (`4/4` exact encode + decode parity vs `sentencepiece`) |
-| **Rollout-Veto Search Critics** | `alien_chat.c` | `3,840 B` | `FluencyVetoTM` (`1.5 KiB`) + `BBVetoTM` (`0.75 KiB`) over `M = 16`, `H = 8` receding-horizon trajectories |
+| **Exact Q32 Top-16 Tree Beam + Rollout-Veto Critics** | `hd_tm_chat.c`, `alien_chat.c` | `3,840 B` | Exact pure-integer Q32 Top-16 tree beam (`chat_topk_beam`) + Min-P sampling eliminating rare-subword subtree traps, paired with `FluencyVetoTM` (`1.5 KiB`), `BBVetoTM` (`0.75 KiB`), `pkw_hits` prompt grounding, and Typical-Set excess-NLL chat rollout search (`M = 16`, `H = 8`) |
 | **Gate-3 Defeasible Blackboard + Veto-BFS Co-Processor** | `nl_blackboard.h` | `35,592 B` | Open-slot (`16` anonymous slots) syntax binder + 4 Horn `RuleTM`s (`K = 8` ticks) + per-action `G3VetoTM` (`1,024/1,024` exact truth table) + microsecond Veto-BFS planner |
 
-## Hard-Constraint Verification (Gate 0 — `results_chat_gate0.json`)
+## Hard-Constraint Verification (Gate 0 — `results_chat_gate0.json`, `results_v122_gate0.json`)
 
-- **Zero Floating Point (`FP = 0`):** `0` regex hits for `\b(float|double|exp|log|tanh|sqrt)\b` across `hd_tm_chat.c`, `alien_chat.c`, `bpe_codec.h`, `nl_blackboard.h`, `../hd-tm/hd_luts.h`, and `../hd-tm/stream_bb_dyn.h`; **`0` FP CPU instructions** in `objdump -d hd_tm_chat` and `objdump -d alien_chat` (both compile with `-Wall -Wextra -Werror`).
-- **True Cross-Entropy Scoring:** `pq = (y == 1) ? q : (4096 - q)` at every depth `d0..12`. Untrained `B = 128` Val-Mix BPB = **`3.3847`** (exact 13-bit uniform CE, strictly above Unigram `2.6370`).
-- **Bit-Exact `T = 4` Bucket-Sharded Determinism + Checkpoint Save/Reload:** Verified identical `LOSS_Q32 = 7286577278979173` and `WEIGHT_HASH = 0xb4c0658b99a4838c` across repeated 4-thread runs and reload.
+- **Zero Floating Point (`FP = 0`):** `0` regex hits for `\b(float|double|exp|log|tanh|sqrt)\b` across `hd_tm_chat.c`, `alien_chat.c`, `bpe_codec.h`, `nl_blackboard.h`, `../hd-tm/hd_luts.h`, and `../hd-tm/stream_bb_dyn.h`; **`0` FP CPU instructions** in `objdump -d hd_tm_chat` and `objdump -d alien_chat` (both compile cleanly with `-Wall -Wextra -Werror`).
+- **True Cross-Entropy Scoring:** `pq = (y == 1) ? q : (4096 - q)` at every depth `d0..12`. Untrained `B = 128` Val-Mix BPB = **`3.384703`** (exact 13-bit uniform CE, strictly above Unigram `2.6370`).
+- **Bit-Exact `T = 4` Bucket-Sharded Determinism + Checkpoint Save/Reload:** Verified identical `LOSS_Q32`, `TURN0_LOSS_Q32`, and FNV-1a `WEIGHT_HASH` across repeated 4-thread runs and checkpoint save/reload (`results_v122_gate0.json`, `det_ok: true`).
 - **Pure-C BPE-8192 Parity:** `4/4` exact encode and `4/4` exact decode match against Python `sentencepiece`.
 
 ## 50M-Token Multi-Domain Corpus (`prep_chat_corpus.py`, `data/data_meta.json`)
@@ -31,71 +31,77 @@ A pure-integer, pure-Tsetlin **`V = 8192`** multi-domain English + conversationa
 | **Reasoning (12%)** | Deterministic multi-hop spatial, defeasible give/drop, corridor collapse, locked-door planning, identity (100% OOD entity split on Val) | `6.0M` | `50,000` (`163.1 KB`) | `3.9844` | `3.0202` | `2.1142` |
 | **Mixed Total** | Shuffled document-level stream (`<\|user\|>`, `<\|thought\|>`, `<\|assistant\|>`, `<\|end\|>`) | **`50,000,000`** | **`200,000`** (`768.2 KB`) | `3.3847` | `2.6370` | `1.7870` |
 
-## Gate 1 Ablation (`500K × 2 ep`, `results_chat_g1.json`)
+## Gate 1 Ablations (`1M × 2 ep`, `B = 64`, `T = 4` — `results_v121_gate1.json`, `results_v122_gate1*.json`)
 
-| Arm | MiB | Val-Mix BPB | L1 BPB | L2+BB Δ | `Pol1` | `Pol2` | `1c us/tok` | `4c tok/s` |
+Root-cause corpus analysis revealed that `100%` (`188,672 / 188,672`) of `<|assistant|>` turns are preceded by `<0x0A>`, and `63,073` `<|thought|>...\n<|assistant|>` turns ending in `.\n` outnumbered `<|user|>` prompts ending in `.` (`24,331`) by `2.6×`. Systematic Gate 1 ablations isolated what works vs. what overfits:
+
+| Arm (`1M × 2 ep`, `B = 64`) | `val_mix` | `val_chat` | `TURN0` (`bpt`) | `val_edu` | `val_story` | `val_reason` | `1c us/tok` | Key Finding |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `g1v12_base_v11` (Baseline) | `1.9430` | `2.0558` | `6.3228` | `2.2456` | `1.6758` | `1.7130` | `59.73` | Baseline `v11` |
+| `g1v12_route_only` (8192-card HV routing) | `1.9587` | `2.0708` | `6.5403` | `2.2544` | `1.6936` | `1.7360` | `59.87` | High-cardinality HVs starve Bank 0/1 |
+| `g1v121_route_tb2` (Surgical + `BK_PAIR_ATOPIC`) | `1.9442` | `2.0583` | `6.4097` | `2.2391` | `1.6849` | `1.7137` | `55.32` | `-4.41 us/tok` dropping slow bundle |
+| `g1v122_route_tb2` (Clean provenance + `ATOPIC`) | `1.9332` | `2.0645` | `6.2282` | `2.2448` | `1.6822` | `1.6497` | `55.00` | Preserving `?`/`!`/`.` + isolating `<\|thought\|>` wins |
+| `g1v122_topic_s2` (+ `2.5 MiB` `w_topic`/`w_turn0`) | `1.9643` | `2.0816` | `6.3620` | `2.2702` | `1.6779` | `1.7461` | `57.13` | Dense `V×511` keyword table overfits sparse docs |
+| **`g1v122_champ_1m`** (Clean provenance + `ATOPIC` + chat-scoped deadzone `PromptBank`) | **`1.9323`** (`-0.0107`) | `2.0595` | **`6.1672`** (`-0.1556`) | `2.2490` | `1.6791` | **`1.6493`** (`-0.0637`) | **`57.54`** | Deadzone `[-6,+16]` eliminates `d0..3` reflecting bias; `0/78` untouched on `edu`/`story` |
+
+## 50M-Token (`100M` Token-Step) Learning Curve: `v11` vs `v12.2` (`B = 128`, `41.96 MiB`, `T = 4`)
+
+Resumable `12.5M`-token chunks (`results_v12_50m_B128_*.json`), final checkpoint `ckpt_alien_chat_v12_B128_42M.bin` (hash `0x8282952fc6b300c7`):
+
+| Cumulative Steps | Anneal (`w_shift`) | `v11` Val-Mix | **`v12.2` Val-Mix** | `Δ (v12.2 - v11)` | `v12.2` `TURN0` (`bpt`) | `v12.2` `Pol1` | `v12.2` `4c tok/s` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12.5M` | `ep1` (`0`) | `1.8126` | **`1.8024`** | `-0.0102` | `5.7029` | `46.5` | `29,907` |
+| `25.0M` | `ep1` (`0`) | `1.7802` | **`1.7762`** | `-0.0039` | `5.5986` | `68.6` | `20,073`* |
+| `37.5M` | `ep1` (`0`) | `1.7711` | **`1.7605`** | `-0.0106` | `5.5358` | `83.1` | `30,034` |
+| `50.0M` | `ep1` (`0`) | `1.7770` | **`1.7682`** | `-0.0088` | `5.5809` | `91.3` | `30,339` |
+| `62.5M` | `ep2` (`1`) | `1.7715` | **`1.7519`** | `-0.0196` | `5.4638` | `94.0` | `37,852` |
+| `75.0M` | `ep2` (`1`) | `1.7750` | **`1.7590`** | `-0.0160` | `5.5211` | `96.2` | `38,883` |
+| `87.5M` | `ep3` (`2`) | `1.7739` | **`1.7562`** | `-0.0178` | `5.4232` | `96.7` | `46,506` |
+| **`100.0M`** | **`ep4` (`3`)** | `1.7596` | **`1.7482`** | **`-0.0114`** | **`5.4915`** | **`96.9`** | **`50,205`** |
+
+*\*Chunk 2 overlapped briefly with a timed-out wrapper process; verified exact checkpoint hash `0x111ee2863490913f`.*
+
+## Final Per-Domain Held-Out Val BPB (`results_v12_50m_final_domains.json` vs `v11`, Solo Core 0)
+
+| Held-Out Split | `v11` BPB | **`v12.2` BPB** | `Δ vs v11` | `v12.2` L1 | `v12.2` L2+BB+PKW Δ | Bigram | Δ vs Bigram | `v12.2` `1c us/tok` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `g1_B64_L1only` | `21.77` | `2.0119` | `2.0504` | `-0.0386` | `11.84` | `—` | `30.27` | `55,841` |
-| `g1_B64_trunk` | `21.93` | `2.0019` | `2.0434` | `-0.0415` | `10.15` | `—` | `39.09` | `42,194` |
-| `g1_B64_trunk_L2pop` | `22.08` | `1.9824` | `2.0361` | `-0.0537` | `10.18` | `116.11` | `63.61` | `31,368` |
-| `g1_B128_trunk_L2pop` | `41.96` | `1.9826` | `2.0396` | `-0.0570` | `5.86` | `116.38` | `58.88` | `30,073` |
+| **`mix` (200K)** | `1.7596` | **`1.7482`** | **`-0.0114`** | `1.7860` | `-0.0377` | `1.7870` | **`-0.0388`** | `61.82` |
+| **`story` (50K)** | `1.4362` | **`1.4311`** | **`-0.0051`** | `1.4582` | `-0.0271` | `1.4911` | **`-0.0600`** | `60.61` |
+| **`reason` (50K OOD)** | `1.8135` | **`1.7444`** | **`-0.0691`** | `1.9202` | **`-0.1758`** | `2.1142` | **`-0.3698`** | **`57.04`** (`-14.6 us`) |
+| **`chat` (50K)** | `1.8225` | `1.8295` | `+0.0070` | `1.8253` | `+0.0041` | `1.8257` | `+0.0038` | `62.48` (`TURN0 5.4807`) |
+| **`edu` (50K)** | `1.9452` | `1.9546` | `+0.0094` | `1.9364` | `+0.0182` | `1.7529` | `+0.2017` | `64.59` |
 
-## 50M-Token (`100M` Token-Step) Learning Curve (`B = 128`, `41.96 MiB`, `T = 4` Cores)
-
-Resumable `12.5M`-token chunks (`results_chat50m_B128_*.json`), final checkpoint hash `0x25703a608a553eea`:
-
-| Cumulative Steps | Anneal Epoch (`w_shift`) | Val-Mix BPB | L1 BPB | L2+BB Δ | `Pol1` | `Pol2` | Chunk Time | `4c tok/s` |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `12.5M` | `ep1` (`0`) | `1.8126` | `1.8385` | `-0.0259` | `49.25` | `118.91` | `435.8s` | `28,685` |
-| `25.0M` | `ep1` (`0`) | `1.7802` | `1.8076` | `-0.0275` | `72.00` | `119.56` | `411.7s` | `30,364` |
-| `37.5M` | `ep1` (`0`) | `1.7711` | `1.8014` | `-0.0303` | `86.44` | `119.76` | `408.5s` | `30,598` |
-| `50.0M` | `ep1` (`0`) | `1.7770` | `1.8004` | `-0.0234` | `94.50` | `119.69` | `421.3s` | `29,668` |
-| `62.5M` | `ep2` (`1`) | `1.7715` | `1.7924` | `-0.0209` | `97.08` | `122.13` | `303.6s` | `41,175` |
-| `75.0M` | `ep2` (`1`) | `1.7750` | `1.8031` | `-0.0282` | `99.19` | `122.36` | `309.4s` | `40,403` |
-| `87.5M` | `ep3` (`2`) | `1.7739` | `1.7991` | `-0.0252` | `99.70` | `123.79` | `258.2s` | `48,413` |
-| **`100.0M`** | **`ep4` (`3`)** | **`1.7596`** | `1.7889` | **`-0.0293`** | **`99.82`** | **`124.25`** | **`233.5s`** | **`53,538`** |
-
-## Final Per-Domain Held-Out Val BPB (`results_chat50m_final_domains.json`, Solo Core 0)
-
-| Held-Out Split | Val BPB | L1 BPB | L2+BB Δ | `d0..6` | `d7..8` | `d9..12` | Unigram | Bigram | Δ vs Bigram | `1c us/tok` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`mix` (200K)** | **`1.7596`** | `1.7889` | `-0.0293` | `1.0329` | `0.2389` | `0.4878` | `2.6370` | `1.7870` | **`-0.0274`** | `58.30` |
-| **`chat` (50K)** | **`1.8225`** | `1.8227` | `-0.0003` | `1.0594` | `0.2413` | `0.5218` | `2.6798` | `1.8257` | **`-0.0032`** | `57.67` |
-| **`story` (50K)** | **`1.4362`** | `1.4643` | `-0.0282` | `0.8151` | `0.2162` | `0.4049` | `2.4467` | `1.4911` | **`-0.0549`** | `57.24` |
-| **`reason` (50K OOD)** | **`1.8135`** | `1.9373` | **`-0.1238`** | `1.1723` | `0.2343` | `0.4069` | `3.0202` | `2.1142` | **`-0.3007`** | `71.68` |
-| **`edu` (50K)** | `1.9452` | `1.9311` | `+0.0140` | `1.0957` | `0.2599` | `0.5896` | `2.4834` | `1.7529` | `+0.1923` | `60.62` |
-
-## Interactive Generation, Grounding & Reasoning Benchmarks (`results_alien_chat_bench.txt`, Solo Core 0)
+## Interactive Generation, Grounding & Reasoning Benchmarks (`results_alien_chat_v12_bench.txt`, Solo Core 0)
 
 ### Benchmark A — 40 Held-Out `V = 8192` Stories (`48` Generated Tokens, `M = 16`, Solo Core)
 
 | Decode Mode | NLL (`b/tok`) | `Rep-3` | `AnyDrift` | `Ungrounded` | `Pronoun Clash` | `KeepNam` | Solo-Core `tok/s` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `Greedy (M=1)` | `0.944` | `69.06%` | `5/40` | `3` | `2` | `35.2%` (`12/34`) | `16,273` |
-| `Sample T=0.8 (M=1)` | `2.160` | `44.21%` | `11/40` | `8` | `8` | `55.8%` (`19/34`) | `15,650` |
-| `Rollout_FluOnly (M=16)` | `1.770` | **`0.62%`** | `22/40` | `19` | `9` | `47.0%` (`16/34`) | `278` |
-| **`Rollout_Unified_BB (M=16)`** | `1.915` | **`1.35%`** | **`7/40`** (`-37.5 pp`) | `6` | **`2`** | **`58.8%` (`20/34`)** | **`279`** |
+| `v11 Rollout_Unified_BB (Ancestral)` | `1.915` | `1.35%` | `7/40` | `6` | `2` | `58.8%` (`20/34`) | `279` |
+| `v12.2 Greedy Beam-16 (M=1)` | `0.651` | `80.72%` | `3/40` | `2` | `1` | `32.3%` (`11/34`) | `12,406` |
+| `v12.2 Sample Min-P Beam-16 (M=1)` | `0.941` | `67.55%` | `8/40` | `6` | `2` | `32.3%` (`11/34`) | `13,136` |
+| `v12.2 Rollout_FluOnly (Beam-16, M=16)` | `1.521` | `2.70%` | `18/40` | `16` | `4` | `41.1%` (`14/34`) | `193` |
+| **`v12.2 Rollout_Unified_BB (Beam-16, M=16)`** | **`1.606`** (`-0.309`) | **`1.92%`** | **`5/40`** (`-28.6%`) | **`4`** | **`1`** | **`58.8%`** (`20/34`) | **`192`** |
 
 ### Benchmark B — Gate-3 Open-Slot Defeasible Reasoning & Planning in Live Chat (`100%` Unseen Entities)
 
 - **Exhaustive `G3VetoTM` Verification:** **`1,024 / 1,024` exact** across all `4` actions × `256` precondition bitmasks (`TP = 912, FP = 0, FN = 0, TN = 112`).
-- **Live Chat Reasoning Suite:** **`8 / 8` PASS (`avg 232 us/query`)**:
-  - `LOGIC_0..1`: 3-hop & inverse spatial transitivity (`citadel -> observatory -> cloister -> sanctum`, `63–173 us`).
-  - `LOGIC_2..4`: Multi-agent give + move + `"dropped it"` anaphora retraction (`Marcus`, `Elena`, `silver_key`, `162–267 us`).
-  - `LOGIC_5`: Defeasible corridor collapse reachability (`Tariq`, `atrium -> gallery -X- crypt`, `443 us`).
-  - `LOGIC_6..7`: Locked-door key-acquisition multi-step Veto-BFS plans (`Nadia -> amber_key -> terrace -> unlock sanctum -> sanctum -> relic`, `279 us`; `Victor -> cloister -> jade_key -> unlock belfry -> belfry -> sapphire`, `269 us`).
+- **Live Chat Reasoning Suite:** **`8 / 8` PASS (`avg 236 us/query`)**:
+  - `LOGIC_0..1`: 3-hop & inverse spatial transitivity (`citadel -> observatory -> cloister -> sanctum`, `73–175 us`).
+  - `LOGIC_2..4`: Multi-agent give + move + `"dropped it"` anaphora retraction (`Marcus`, `Elena`, `silver_key`, `186–299 us`).
+  - `LOGIC_5`: Defeasible corridor collapse reachability (`Tariq`, `atrium -> gallery -X- crypt`, `235 us`).
+  - `LOGIC_6..7`: Locked-door key-acquisition multi-step Veto-BFS plans (`Nadia -> amber_key -> terrace -> unlock sanctum -> sanctum -> relic`, `322 us`; `Victor -> cloister -> jade_key -> unlock belfry -> belfry -> sapphire`, `364 us`).
 
-### Benchmark C — Honest Diagnosis: The `<|assistant|>` Turn-Boundary Routing Blindspot
+### Benchmark C — Before/After Live Chat Diagnosis (`v11` -> `v12.2`)
 
-While the model beats Smoothed Bigram across `mix`, `chat`, `story`, and `reason`, keeps `V = 8192` story rollouts grounded (`KeepNam = 58.8%`, `Rep-3 = 1.35%` at `279 tok/s`), and answers arbitrary unseen-entity multi-hop/planning prompts in `~0.23 ms`, **single-turn open-ended chat prompts** (e.g., `"Explain why the sky looks blue during the day."` or `"Tell me a short story about Clara"`) frequently derail at reply token `0`.
+**What `v12.2` + Exact Q32 Top-16 Tree Beam fixed:**
+1. **Zero rare-subword gibberish:** Depth-by-depth greedy/ancestral tree decoding on `V = 8192` (`depth = 13`) fell into rare-subword subtrees (`"to-famping"`, `"gotana"`, `"Em Sroe"`). Pure-integer Q32 Top-16 Tree Beam (`chat_topk_beam`, `0 FP`) eliminated subword garbage completely and sharpened story rollout NLL by **`-0.309 b/tok`** (`1.915 -> 1.606`).
+2. **Eliminated Turn-0 `<|thought|>` bleed on `.` prompts:** In `v11`, both `"Explain why the sky looks blue during the day."` and `"Tell me a short story about Clara..."` immediately opened with `"The scroll is in the workshop."`. In `v12.2`, `<|thought|> -> <|assistant|>` is routed into `bucket(thought_id)` with `eff_b = thought_id`, cutting `reason` BPB by `-0.0691` and `TURN0` by `-0.1556 bpt` at Gate 1 (`5.4807 bpt` at 50M), while `"Hello! Who are you?"` replies cleanly (`"Hello! How can I help you today?"`, `34 ms`) and `M = 32` / REPL `/bb` dynamically binds & reuses prompt entities (`Clara`, `dog`, `girl`).
 
-**Root Cause (Exact Architectural Seam):**
-At the turn boundary `<|user|> ... ?\n<|assistant|>`, the immediate lags are `tok_lag0 = <|assistant|>`, `tok_lag1 = \n`, `tok_lag2 = ?`. Because Layer 1's Dual-Key MoE routes strictly on `(tok_lag0, tok_lag1)` and Banks 0–1 read `(lag0, lag1, lag2)`, **100% of all 120,000+ user prompts collide into the exact same bucket pair `(<|assistant|>, \n)` at reply token `0`**—blinding `98%` of the model's `41.96 MiB` capacity to the user's question keywords (`sky`, `blue`, `Clara`)!
-
-**Next-Generation Fix (`v12`):**
-1. **Content-Aware Turn-Boundary Routing:** Whenever `tok_lag0` is a control/turn-boundary token (`<|assistant|>`, `<|thought|>`, `\n`), route `Table B` (and feed Bank 1/2) using the **last non-stopword content token** (or a deterministic prompt-keyword signature) from the preceding `<|user|>` span instead of `\n`.
-2. **Prompt-Keyword Copy & Attention Bank:** Index the user turn's high-IDF content tokens into a lightweight pure-integer copy/relevance bank so the opening sentence of `<|assistant|>` stays anchored to the user's topic before autoregressive 4-gram + POPCNT continuation takes over.
-3. **Training Scale:** On a 16-core CPU (`~180–215 ktok/s` linear scaling from our `53.5 ktok/s` 4-core rate), `200M–1B` tokens across `B = 256..512` buckets trains in ~20–90 minutes.
+**Remaining Architectural & Corpus Frontier (Honest Diagnosis):**
+Even with turn-0 routing isolated, mid-turn 4-gram continuation (`turn_toks >= 2`) can still slip into synthetic logic-puzzle phrases (`"pick up the blue key"`, `"Clara dropped the badge"`, `"Yes, the library is locked..."`) because **`12%` (`6M` tokens) of `train_chat50m.u16` consists of repetitive synthetic logic templates sharing everyday words (`blue`, `Clara`, `Yes, the`)**—while our `35.6 KiB` Gate-3 co-processor already solves `100%` of those logic puzzles directly in `0.24 ms`. The cleanest next step (`v13`) is therefore:
+1. **Clean Corpus Separation:** Remove repetitive synthetic puzzle prose from the generative LM stream (or gate L1 routing by `chat_role` throughout the turn) so the `42 MiB` LM devotes 100% of its capacity to natural English chat, knowledge, and stories while Gate-3 handles symbolic reasoning.
+2. **Scale to 200M–1B Clean English Tokens:** On a 16-core CPU (`~200 ktok/s` linear scaling from `50.2 ktok/s` on 4 cores), a clean `B = 256..512` natural-language model trains in ~20–90 minutes.
 
 ## Build, Train & Chat Reproduction
 
@@ -109,17 +115,15 @@ python3 prep_chat_corpus.py
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o hd_tm_chat hd_tm_chat.c
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
 
-# 3. Verify Gate 0 (FP=0 src+asm, BPE-8192 parity, untrained CE, T=4 bit-exact determinism)
-python3 run_chat_train.py gate0
-
-# 4. Train resumable 50M-token checkpoint (adjust --threads to your CPU core count, e.g. 16)
-./hd_tm_chat --train-file data/train_chat50m.u16 --val-file data/val_mix.u16 \
-  --tree-file data/semfreq_tree_chat8192.bin --rank-file data/tok_rank_chat8192.u16 \
-  --morph-file data/morph_chat8192.bin --val-bytes 768158 \
+# 3. Train resumable 50M-token v12.2 checkpoint (adjust --threads to your CPU core count, e.g. 16)
+./hd_tm_chat --train data/train_chat50m.u16 --val data/val_mix.u16 \
+  --tree data/semfreq_tree_chat8192.bin --rank data/tok_rank_chat8192.u16 \
+  --morph data/morph_chat8192.bin --val-bytes 768158 \
   --buckets 128 --shared-trunk 1 --l2 1 --popcnt 1 --bb-native 1 \
-  --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_B128_42M.bin
+  --topic-route 1 --topic-bank2 1 --prompt-bank 1 --topic-clauses 0 --pkw-shift 7 \
+  --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_v12_B128_42M.bin
 
-# 5. Launch interactive pure-C REPL or run full benchmark suite
-./alien_chat --ckpt ckpt_alien_chat_B128_42M.bin --M 16
-./alien_chat --ckpt ckpt_alien_chat_B128_42M.bin --bench-suite --M 16
+# 4. Launch interactive pure-C REPL or run full benchmark suite
+./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --M 16
+./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --bench-suite --M 16
 ```

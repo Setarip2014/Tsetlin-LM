@@ -1,0 +1,13 @@
+{
+  "gate0_v122": "PASS",
+  "src_fp_hits": 0,
+  "asm_fp_hits": 0,
+  "untrained_bpb": 3.384703,
+  "model_bytes_B128": 46619516,
+  "model_mib_B128": 44.46,
+  "topic_bytes": 2621440,
+  "det_ok": true,
+  "det_loss_q32": "2067809618567524",
+  "det_turn0_q32": "178233883232024",
+  "det_hash": "0x12e623436cd2032e"
+}

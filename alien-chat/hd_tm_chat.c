@@ -48,9 +48,9 @@
 #define THRESH_T          64
 #define MAX_DIM           4096
 #define ROW_STRIDE        (MAX_DIM + 32)
-#define SENTINEL_IDX      (MAX_DIM + 8)
+#define SENTINEL_IDX      (MAX_DIM + 12)
 
-/* Layer 2 Zero-Noise Crisp Unbundled Interface + POPCNT + EntityBB + Chat-Role */
+/* Layer 2 Zero-Noise Crisp Unbundled Interface + POPCNT + EntityBB + Chat-Role + Topic HV */
 #define CRISP_THERM_OFF    0
 #define CRISP_THERM_LEN    32
 #define CRISP_BLOOM_S_OFF  32
@@ -75,9 +75,11 @@
 #define CRISP_BB_REC_LEN   256
 #define CRISP_BB_ROLE_OFF  3200
 #define CRISP_BB_ROLE_LEN  256
-#define CRISP_DIM          3456
-#define CRISP_SENTINEL     3456
-#define CRISP_ROW_STRIDE   3520
+#define CRISP_TOPIC_OFF    3456
+#define CRISP_TOPIC_LEN    256
+#define CRISP_DIM          3712
+#define CRISP_SENTINEL     3712
+#define CRISP_ROW_STRIDE   3776
 
 #define BLOOM_WIN_S        8
 #define BLOOM_WIN_L        32
@@ -95,18 +97,24 @@
 #define BK_TRIPLE_ABC      2
 #define BK_PAIR_ASLOW      3
 #define BK_PAIR_AD         4
+#define BK_PAIR_ATOPIC     5
 
 #define IND_HEADS          4
 #define IND_HT_SIZE        8192
 #define IND_HT_MASK        (IND_HT_SIZE - 1)
 #define IND_MAX_WIN        2048
 
+/* v12 Prompt-Keyword Copy & Relevance Sidecar (624 B learned int8) */
+#define PKW_SLOTS          8
+#define PKW_HEADS          6
+#define PKW_CTX            8
+
 #define MAX_THREADS        16
 #define MAX_BATCH_TOKS     1024
 #define MAX_EV_FIRES       64
 
 #define TREE_MAGIC         0x54524539U
-#define CKPT_MAGIC         0x48445443U /* "HDTC" */
+#define CKPT_MAGIC         0x48445432U /* "HDT2" (v12 with topic_route/topic_bank2/prompt_bank flags) */
 
 /* Special chat role token defaults (matching prep_chat_corpus.py) */
 #define CHAT_ROLE_NONE     0
@@ -330,13 +338,23 @@ typedef struct {
     int l2_ta_cap0, l2_ta_cap1, l2_ta_cap2;
     int l2_w_shift_d;
 
-    /* Bitwise induction & Dynamic EntityBB */
+    /* Bitwise induction, Dynamic EntityBB & v12 Topic Routing / PromptBank */
     int induct;
     int ind_win;
     int ind_shift;
     int bb_native;
     int bb_shift;
     int bb_max_vv;
+    int topic_route;
+    int topic_bank2;
+    int prompt_bank;
+    int pkw_shift;
+    int pkw_max_vv;
+    int topic_clauses;
+    int topic_vmul, topic_vreg, topic_max_vv;
+    int turn0_vmul, turn0_vreg, turn0_max_vv;
+    int topic_w_shift_d;
+    int turn0_w_shift_d;
 
     /* Chat special token IDs */
     int bos_id;
@@ -419,6 +437,16 @@ static void chat_config_defaults(Config *cfg) {
     cfg->bb_native = 1;
     cfg->bb_shift = 2;
     cfg->bb_max_vv = 40;
+    cfg->topic_route = 1;
+    cfg->topic_bank2 = 1;
+    cfg->prompt_bank = 1;
+    cfg->pkw_shift = 7;
+    cfg->pkw_max_vv = 16;
+    cfg->topic_clauses = 0;
+    cfg->topic_vmul = 6;  cfg->topic_vreg = 6; cfg->topic_max_vv = 18;
+    cfg->turn0_vmul = 10; cfg->turn0_vreg = 4; cfg->turn0_max_vv = 28;
+    cfg->topic_w_shift_d = 1;
+    cfg->turn0_w_shift_d = 0;
 
     cfg->bos_id = 1;
     cfg->eos_id = 2;
@@ -499,6 +527,10 @@ typedef struct {
     int8_t   *leaf_bias;  /* [num_leaf] */
 } PoolTable;
 
+#define TOPIC_ROW_BYTES 256  /* 512 int4 slots covering d0..8 (511 nodes) */
+#define TURN0_ROW_BYTES 64   /* 128 int4 slots covering d0..6 (127 coarse nodes) */
+#define MAX_KW_ACT      (PKW_SLOTS + 1)
+
 typedef struct {
     int        vocab_size;
     int        tree_depth;
@@ -520,6 +552,10 @@ typedef struct {
     int        ind_win;
     uint32_t   ind_wmask;
     int        bb_native;
+    int        topic_route;
+    int        topic_bank2;
+    int        prompt_bank;
+    int        topic_clauses;
 
     uint16_t  *tok_rank;
     uint16_t  *tok_bucket;
@@ -535,8 +571,13 @@ typedef struct {
     PoolTable  leaf_pool;
     PoolTable  layer2;
 
+    /* v12.2 Sparse Keyword Tsetlin Layers (2.00 MiB general topic + 0.50 MiB user->asst turn0) */
+    uint8_t   *w_topic;   /* [V * TOPIC_ROW_BYTES] int4 [-7..+7] */
+    uint8_t   *w_turn0;   /* [V * TURN0_ROW_BYTES] int4 [-7..+7] */
+
     int8_t     wh[IND_HEADS][MAX_DEPTH];
     int8_t     bb_wh[DBB_HEADS][DBB_CTX_BUCKETS][MAX_DEPTH];
+    int8_t     pkw_wh[PKW_HEADS][PKW_CTX][MAX_DEPTH];
 } HDModel;
 
 /*
@@ -547,13 +588,28 @@ typedef struct {
     uint16_t tok_lag0, tok_lag1, tok_lag2, tok_lag3;
     DynEntityBB sbb;
 
-    /* Chat turn / role tracking (causal, 0 learned bytes) */
+    /* Chat turn / role & v12 causal content/topic registers (0 learned bytes) */
     uint8_t  chat_role;       /* 0=none, 1=user, 2=thought, 3=assistant */
+    uint8_t  prev_turn_role;  /* role immediately preceding current turn (USER vs THOUGHT!) */
     uint16_t turn_toks;
     uint8_t  prev_is_nl;
     uint8_t  prev_is_qmark;
+    uint16_t user_intent_tok; /* 1st salient word of latest <|user|> turn */
+    uint16_t user_top_tok;    /* highest-IDF salient word of latest <|user|> turn */
+    uint16_t user_top_rank;
+    uint16_t user_top2_tok;   /* 2nd highest-IDF salient word of latest <|user|> turn */
+    uint16_t user_top2_rank;
+    uint16_t sal_lag0;        /* most recent salient word anywhere in doc */
+    uint16_t sal_lag1;        /* 2nd most recent salient word anywhere in doc */
 
-    /* Slow leaky bundle (Lag-0+slow bank) */
+    /* v12 Prompt-Keyword Bank (top-8 highest-IDF unique salient words from user turn / doc) */
+    uint16_t pkw_tok[PKW_SLOTS];
+    uint16_t pkw_rank[PKW_SLOTS];
+    uint16_t pkw_next[PKW_SLOTS];
+    uint8_t  pkw_used[PKW_SLOTS];
+    uint8_t  pkw_n;
+
+    /* Slow leaky bundle (used only when topic_bank2 == 0) */
     int16_t  acc_slow[MAX_DIM] __attribute__((aligned(32)));
     uint8_t  x_slow[ROW_STRIDE] __attribute__((aligned(32)));
     int      rot_slow;
@@ -855,9 +911,16 @@ static size_t model_induct_bytes(const HDModel *m) {
 static size_t model_bb_bytes(const HDModel *m) {
     return m->bb_native ? (size_t)(DBB_HEADS * DBB_CTX_BUCKETS * m->tree_depth) : 0ULL;
 }
+static size_t model_pkw_bytes(const HDModel *m) {
+    return m->prompt_bank ? (size_t)(PKW_HEADS * PKW_CTX * m->tree_depth) : 0ULL;
+}
+static size_t model_topic_bytes(const HDModel *m) {
+    return m->topic_clauses ? ((size_t)m->vocab_size * (TOPIC_ROW_BYTES + TURN0_ROW_BYTES)) : 0ULL;
+}
 static size_t model_total_bytes(const HDModel *m) {
     return model_l1_bytes(m) + model_trunk_bytes(m) + model_leaf_bytes(m)
-         + model_l2_bytes(m) + model_induct_bytes(m) + model_bb_bytes(m);
+         + model_l2_bytes(m) + model_induct_bytes(m) + model_bb_bytes(m)
+         + model_pkw_bytes(m) + model_topic_bytes(m);
 }
 
 static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const uint16_t *tok_rank) {
@@ -866,33 +929,44 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
     int D = cfg->dim;
     int B = cfg->buckets;
 
-    m->vocab_size   = V;
-    m->tree_depth   = tr->depth;
-    m->num_leaf     = tr->num_leaf;
-    m->D            = D;
-    m->B            = B;
-    m->dual_key     = cfg->dual_key;
-    m->top_i8       = cfg->top_i8;
-    m->top_wmax     = cfg->top_wmax;
-    m->shared_trunk = cfg->shared_trunk;
-    m->use_l2       = cfg->use_l2;
-    m->popcnt_ret   = (cfg->use_l2 && cfg->popcnt_ret) ? 1 : 0;
-    m->has_leaf     = (tr->num_leaf > 0) ? 1 : 0;
-    m->leaf_buckets = cfg->leaf_buckets;
-    m->leaf_clauses = cfg->leaf_clauses;
-    m->l2_clauses   = cfg->l2_clauses;
-    m->induct       = cfg->induct;
-    m->ind_win      = cfg->ind_win;
-    m->ind_wmask    = (uint32_t)(cfg->ind_win - 1);
-    m->bb_native    = cfg->bb_native;
+    m->vocab_size    = V;
+    m->tree_depth    = tr->depth;
+    m->num_leaf      = tr->num_leaf;
+    m->D             = D;
+    m->B             = B;
+    m->dual_key      = cfg->dual_key;
+    m->top_i8        = cfg->top_i8;
+    m->top_wmax      = cfg->top_wmax;
+    m->shared_trunk  = cfg->shared_trunk;
+    m->use_l2        = cfg->use_l2;
+    m->popcnt_ret    = (cfg->use_l2 && cfg->popcnt_ret) ? 1 : 0;
+    m->has_leaf      = (tr->num_leaf > 0) ? 1 : 0;
+    m->leaf_buckets  = cfg->leaf_buckets;
+    m->leaf_clauses  = cfg->leaf_clauses;
+    m->l2_clauses    = cfg->l2_clauses;
+    m->induct        = cfg->induct;
+    m->ind_win       = cfg->ind_win;
+    m->ind_wmask     = (uint32_t)(cfg->ind_win - 1);
+    m->bb_native     = cfg->bb_native;
+    m->topic_route   = cfg->topic_route;
+    m->topic_bank2   = cfg->topic_bank2;
+    m->prompt_bank   = cfg->prompt_bank;
+    m->topic_clauses = cfg->topic_clauses;
 
     int l1_bkind[3];
     if (cfg->ctx_mode == CTX_2LAG) {
         l1_bkind[0] = BK_SINGLE_A; l1_bkind[1] = BK_PAIR_AB; l1_bkind[2] = BK_PAIR_AB;
         m->use_slow = 0;
     } else if (cfg->ctx_mode == CTX_4GRAM_SLOW) {
-        l1_bkind[0] = BK_PAIR_AB; l1_bkind[1] = BK_TRIPLE_ABC; l1_bkind[2] = BK_PAIR_ASLOW;
-        m->use_slow = (cfg->b2 > 0) ? 1 : 0;
+        l1_bkind[0] = BK_PAIR_AB;
+        l1_bkind[1] = BK_TRIPLE_ABC;
+        if (cfg->topic_bank2) {
+            l1_bkind[2] = BK_PAIR_ATOPIC;
+            m->use_slow = 0;
+        } else {
+            l1_bkind[2] = BK_PAIR_ASLOW;
+            m->use_slow = (cfg->b2 > 0) ? 1 : 0;
+        }
     } else {
         l1_bkind[0] = BK_PAIR_AB; l1_bkind[1] = BK_TRIPLE_ABC; l1_bkind[2] = BK_PAIR_AD;
         m->use_slow = 0;
@@ -925,11 +999,8 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
                 sg[idx] = bit ? (int8_t)16 : (int8_t)-16;
             }
         }
-        for (int pad = 0; pad < 4; pad++) r0[D + pad] = r0[pad];
-        r0[SENTINEL_IDX + 0] = 0U;
-        r0[SENTINEL_IDX + 1] = 0U;
-        r0[SENTINEL_IDX + 2] = 0U;
-        r0[SENTINEL_IDX + 3] = 0U;
+        for (int pad = 0; pad < 8; pad++) r0[D + pad] = r0[pad];
+        for (int s = 0; s < 8; s++) r0[SENTINEL_IDX + s] = 0U;
     }
 
     uint64_t cov_st = cfg->seed ^ 0x3C6EF372FE94F82BULL;
@@ -1018,7 +1089,7 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
         for (int c = 0; c < C2; c++) {
             uint16_t *ci = m->layer2.clause_idx + (size_t)c * CLAUSE_L;
             if (c < lb0) {
-                int tm = c % 3;
+                int tm = c & 3;
                 if (tm == 0) {
                     sample_distinct_range(ci,      5, CRISP_THERM_OFF,    CRISP_THERM_LEN - 1U,    &cc);
                     sample_distinct_range(ci + 5,  5, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
@@ -1028,6 +1099,11 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
                     sample_distinct_range(ci + 4,  4, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
                     sample_distinct_range(ci + 8,  5, CRISP_RET_TOK_OFF,  CRISP_RET_TOK_LEN - 1U,  &cc);
                     sample_distinct_range(ci + 13, 3, CRISP_RET_META_OFF, CRISP_RET_META_LEN - 1U, &cc);
+                } else if (tm == 3 && m->topic_route) {
+                    sample_distinct_range(ci,      4, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
+                    sample_distinct_range(ci + 4,  4, CRISP_THERM_OFF,    CRISP_THERM_LEN - 1U,    &cc);
+                    sample_distinct_range(ci + 8,  4, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
+                    sample_distinct_range(ci + 12, 4, CRISP_TOPIC_OFF,    CRISP_TOPIC_LEN - 1U,    &cc);
                 } else {
                     sample_distinct_range(ci,      4, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
                     sample_distinct_range(ci + 4,  4, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
@@ -1049,6 +1125,10 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
                     sample_distinct_range(ci,      4, CRISP_THERM_OFF,    CRISP_THERM_LEN - 1U,    &cc);
                     sample_distinct_range(ci + 4,  4, CRISP_RET_META_OFF, CRISP_RET_META_LEN - 1U, &cc);
                     sample_distinct_range(ci + 8,  8, CRISP_RET_TOK_OFF,  CRISP_RET_TOK_LEN - 1U,  &cc);
+                } else if (m->topic_route && (((c >> 2) & 1) == 1)) {
+                    sample_distinct_range(ci,      5, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
+                    sample_distinct_range(ci + 5,  4, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
+                    sample_distinct_range(ci + 9,  7, CRISP_TOPIC_OFF,    CRISP_TOPIC_LEN - 1U,    &cc);
                 } else {
                     sample_distinct_range(ci,      5, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
                     sample_distinct_range(ci + 5,  4, CRISP_PRED_OFF,     CRISP_PRED_LEN - 1U,     &cc);
@@ -1061,6 +1141,10 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
                     sample_distinct_range(ci,      4, CRISP_THERM_OFF,    CRISP_THERM_LEN - 1U,    &cc);
                     sample_distinct_range(ci + 4,  6, CRISP_BLOOM_L_OFF,  CRISP_BLOOM_L_LEN - 1U,  &cc);
                     sample_distinct_range(ci + 10, 6, CRISP_RET_EP_OFF,   CRISP_RET_EP_LEN - 1U,   &cc);
+                } else if (m->topic_route && ((c & 2) != 0)) {
+                    sample_distinct_range(ci,      4, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
+                    sample_distinct_range(ci + 4,  6, CRISP_BLOOM_L_OFF,  CRISP_BLOOM_L_LEN - 1U,  &cc);
+                    sample_distinct_range(ci + 10, 6, CRISP_TOPIC_OFF,    CRISP_TOPIC_LEN - 1U,    &cc);
                 } else {
                     sample_distinct_range(ci,      4, CRISP_BB_META_OFF,  CRISP_BB_META_LEN - 1U,  &cc);
                     sample_distinct_range(ci + 4,  6, CRISP_BLOOM_L_OFF,  CRISP_BLOOM_L_LEN - 1U,  &cc);
@@ -1069,6 +1153,15 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
             }
             rebuild_act_lit(&m->layer2, (size_t)c);
         }
+    }
+
+    if (m->topic_clauses) {
+        size_t tb = (size_t)V * TOPIC_ROW_BYTES;
+        size_t t0b = (size_t)V * TURN0_ROW_BYTES;
+        m->w_topic = (uint8_t *)chat_alloc_aligned_zero(64, tb);
+        m->w_turn0 = (uint8_t *)chat_alloc_aligned_zero(64, t0b);
+        memset(m->w_topic, 0x88, tb);
+        memset(m->w_turn0, 0x88, t0b);
     }
 }
 
@@ -1080,6 +1173,7 @@ static void model_free(HDModel *m) {
     if (m->shared_trunk) pool_free(&m->trunk);
     if (m->has_leaf)     pool_free(&m->leaf_pool);
     if (m->use_l2)       pool_free(&m->layer2);
+    free(m->w_topic); free(m->w_turn0);
     memset(m, 0, sizeof(*m));
 }
 
@@ -1115,12 +1209,17 @@ static uint64_t hash_pool_fnv1a(uint64_t h, const PoolTable *pt) {
 static uint64_t compute_weight_hash(const HDModel *m) {
     uint64_t h = 14695981039346656037ULL;
     h = hash_pool_fnv1a(h, &m->table_a);
-    if (m->dual_key)     h = hash_pool_fnv1a(h, &m->table_b);
-    if (m->shared_trunk) h = hash_pool_fnv1a(h, &m->trunk);
-    if (m->has_leaf)     h = hash_pool_fnv1a(h, &m->leaf_pool);
-    if (m->use_l2)       h = hash_pool_fnv1a(h, &m->layer2);
-    if (m->induct)       h = hash_bytes_fnv1a(h, (const uint8_t *)m->wh, sizeof(m->wh));
-    if (m->bb_native)    h = hash_bytes_fnv1a(h, (const uint8_t *)m->bb_wh, sizeof(m->bb_wh));
+    if (m->dual_key)      h = hash_pool_fnv1a(h, &m->table_b);
+    if (m->shared_trunk)  h = hash_pool_fnv1a(h, &m->trunk);
+    if (m->has_leaf)      h = hash_pool_fnv1a(h, &m->leaf_pool);
+    if (m->use_l2)        h = hash_pool_fnv1a(h, &m->layer2);
+    if (m->topic_clauses) {
+        h = hash_bytes_fnv1a(h, m->w_topic, (size_t)m->vocab_size * TOPIC_ROW_BYTES);
+        h = hash_bytes_fnv1a(h, m->w_turn0, (size_t)m->vocab_size * TURN0_ROW_BYTES);
+    }
+    if (m->induct)        h = hash_bytes_fnv1a(h, (const uint8_t *)m->wh, sizeof(m->wh));
+    if (m->bb_native)     h = hash_bytes_fnv1a(h, (const uint8_t *)m->bb_wh, sizeof(m->bb_wh));
+    if (m->prompt_bank)   h = hash_bytes_fnv1a(h, (const uint8_t *)m->pkw_wh, sizeof(m->pkw_wh));
     return h;
 }
 
@@ -1172,6 +1271,16 @@ static int read_pool_ckpt(FILE *f, PoolTable *pt) {
     return 0;
 }
 
+static inline uint64_t chat_ckpt_flags(const HDModel *m) {
+    return (uint64_t)((m->popcnt_ret & 1)
+         | ((m->induct & 1) << 1)
+         | ((m->bb_native & 1) << 2)
+         | ((m->topic_route & 1) << 3)
+         | ((m->topic_bank2 & 1) << 4)
+         | ((m->prompt_bank & 1) << 5)
+         | ((m->topic_clauses & 1) << 6));
+}
+
 static __attribute__((unused)) int save_chat_ckpt(const char *path, const HDModel *m, uint64_t rng_seed, int last_ep) {
     FILE *f = fopen(path, "wb");
     if (!f) { fprintf(stderr, "ERROR: cannot open ckpt %s for write\n", path); return -1; }
@@ -1190,7 +1299,7 @@ static __attribute__((unused)) int save_chat_ckpt(const char *path, const HDMode
     hdr[9]  = (uint64_t)m->leaf_clauses;
     hdr[10] = (uint64_t)m->use_l2;
     hdr[11] = (uint64_t)m->l2_clauses;
-    hdr[12] = (uint64_t)((m->popcnt_ret & 1) | ((m->induct & 1) << 1) | ((m->bb_native & 1) << 2));
+    hdr[12] = chat_ckpt_flags(m);
     hdr[13] = (uint64_t)last_ep;
     hdr[14] = rng_seed;
     hdr[15] = whash;
@@ -1200,8 +1309,15 @@ static __attribute__((unused)) int save_chat_ckpt(const char *path, const HDMode
     if (m->shared_trunk && write_pool_ckpt(f, &m->trunk)     != 0) { fclose(f); return -1; }
     if (m->has_leaf     && write_pool_ckpt(f, &m->leaf_pool) != 0) { fclose(f); return -1; }
     if (m->use_l2       && write_pool_ckpt(f, &m->layer2)    != 0) { fclose(f); return -1; }
-    if (fwrite(m->wh,    1, sizeof(m->wh),    f) != sizeof(m->wh))    { fclose(f); return -1; }
-    if (fwrite(m->bb_wh, 1, sizeof(m->bb_wh), f) != sizeof(m->bb_wh)) { fclose(f); return -1; }
+    if (m->topic_clauses) {
+        size_t tb = (size_t)m->vocab_size * TOPIC_ROW_BYTES;
+        size_t t0b = (size_t)m->vocab_size * TURN0_ROW_BYTES;
+        if (fwrite(m->w_topic, 1, tb, f) != tb)   { fclose(f); return -1; }
+        if (fwrite(m->w_turn0, 1, t0b, f) != t0b) { fclose(f); return -1; }
+    }
+    if (fwrite(m->wh,     1, sizeof(m->wh),     f) != sizeof(m->wh))     { fclose(f); return -1; }
+    if (fwrite(m->bb_wh,  1, sizeof(m->bb_wh),  f) != sizeof(m->bb_wh))  { fclose(f); return -1; }
+    if (fwrite(m->pkw_wh, 1, sizeof(m->pkw_wh), f) != sizeof(m->pkw_wh)) { fclose(f); return -1; }
     fclose(f);
     return 0;
 }
@@ -1211,7 +1327,7 @@ static int load_chat_ckpt(const char *path, HDModel *m, uint64_t *out_rng, int *
     if (!f) { fprintf(stderr, "ERROR: cannot open ckpt %s for read\n", path); return -1; }
     uint64_t hdr[16];
     if (fread(hdr, sizeof(uint64_t), 16, f) != 16) { fclose(f); return -1; }
-    uint64_t want_flags = (uint64_t)((m->popcnt_ret & 1) | ((m->induct & 1) << 1) | ((m->bb_native & 1) << 2));
+    uint64_t want_flags = chat_ckpt_flags(m);
     if (hdr[0] != (uint64_t)CKPT_MAGIC ||
         (int)hdr[1] != m->vocab_size ||
         (int)hdr[2] != m->D ||
@@ -1233,8 +1349,15 @@ static int load_chat_ckpt(const char *path, HDModel *m, uint64_t *out_rng, int *
     if (m->shared_trunk && read_pool_ckpt(f, &m->trunk)     != 0) { fclose(f); return -1; }
     if (m->has_leaf     && read_pool_ckpt(f, &m->leaf_pool) != 0) { fclose(f); return -1; }
     if (m->use_l2       && read_pool_ckpt(f, &m->layer2)    != 0) { fclose(f); return -1; }
-    if (fread(m->wh,    1, sizeof(m->wh),    f) != sizeof(m->wh))    { fclose(f); return -1; }
-    if (fread(m->bb_wh, 1, sizeof(m->bb_wh), f) != sizeof(m->bb_wh)) { fclose(f); return -1; }
+    if (m->topic_clauses) {
+        size_t tb = (size_t)m->vocab_size * TOPIC_ROW_BYTES;
+        size_t t0b = (size_t)m->vocab_size * TURN0_ROW_BYTES;
+        if (fread(m->w_topic, 1, tb, f) != tb)   { fclose(f); return -1; }
+        if (fread(m->w_turn0, 1, t0b, f) != t0b) { fclose(f); return -1; }
+    }
+    if (fread(m->wh,     1, sizeof(m->wh),     f) != sizeof(m->wh))     { fclose(f); return -1; }
+    if (fread(m->bb_wh,  1, sizeof(m->bb_wh),  f) != sizeof(m->bb_wh))  { fclose(f); return -1; }
+    if (fread(m->pkw_wh, 1, sizeof(m->pkw_wh), f) != sizeof(m->pkw_wh)) { fclose(f); return -1; }
     fclose(f);
 
     rebuild_pool_caches(&m->table_a);
@@ -1290,13 +1413,74 @@ static inline void ctx_reset_doc_l2(ThreadCtx *tc) {
     tc->cur_cls_pop = 0U;
 }
 
+static inline int chat_is_salient(const HDModel *m, const MorphTable *mt, uint16_t tok) {
+    if ((int)tok < 263) return 0;
+    if ((int)m->tok_rank[tok] < 120) return 0;
+    if (mt) {
+        uint32_t fl = mt->flags[tok];
+        if (fl & (TF_PUNCT | TF_BARE_SPACE)) return 0;
+        if (!(fl & (TF_STARTS_WORD | TF_FULL_WORD | TF_CAP_RAW))) return 0;
+    }
+    return 1;
+}
+
+static inline void pkw_insert_tok(ThreadCtx *tc, uint16_t tok, uint16_t rank, uint16_t rst) {
+    for (int i = 0; i < (int)tc->pkw_n; i++) {
+        if (tc->pkw_tok[i] == tok) return;
+    }
+    int n = (int)tc->pkw_n;
+    if (n < PKW_SLOTS) {
+        int pos = n;
+        while (pos > 0 && rank > tc->pkw_rank[pos - 1]) {
+            tc->pkw_tok[pos]  = tc->pkw_tok[pos - 1];
+            tc->pkw_rank[pos] = tc->pkw_rank[pos - 1];
+            tc->pkw_next[pos] = tc->pkw_next[pos - 1];
+            tc->pkw_used[pos] = tc->pkw_used[pos - 1];
+            pos--;
+        }
+        tc->pkw_tok[pos]  = tok;
+        tc->pkw_rank[pos] = rank;
+        tc->pkw_next[pos] = rst;
+        tc->pkw_used[pos] = 0U;
+        tc->pkw_n = (uint8_t)(n + 1);
+    } else if (rank > tc->pkw_rank[PKW_SLOTS - 1]) {
+        int pos = PKW_SLOTS - 1;
+        while (pos > 0 && rank > tc->pkw_rank[pos - 1]) {
+            tc->pkw_tok[pos]  = tc->pkw_tok[pos - 1];
+            tc->pkw_rank[pos] = tc->pkw_rank[pos - 1];
+            tc->pkw_next[pos] = tc->pkw_next[pos - 1];
+            tc->pkw_used[pos] = tc->pkw_used[pos - 1];
+            pos--;
+        }
+        tc->pkw_tok[pos]  = tok;
+        tc->pkw_rank[pos] = rank;
+        tc->pkw_next[pos] = rst;
+        tc->pkw_used[pos] = 0U;
+    }
+}
+
 static inline void ctx_reset_story(ThreadCtx *tc, const HDModel *m, const Config *cfg) {
     uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
     tc->tok_lag0 = tc->tok_lag1 = tc->tok_lag2 = tc->tok_lag3 = rst;
     tc->chat_role = CHAT_ROLE_NONE;
+    tc->prev_turn_role = CHAT_ROLE_NONE;
     tc->turn_toks = 0U;
     tc->prev_is_nl = 0U;
     tc->prev_is_qmark = 0U;
+    tc->user_intent_tok = rst;
+    tc->user_top_tok    = rst;
+    tc->user_top_rank   = 0U;
+    tc->user_top2_tok   = rst;
+    tc->user_top2_rank  = 0U;
+    tc->sal_lag0 = rst;
+    tc->sal_lag1 = rst;
+    tc->pkw_n = 0U;
+    for (int i = 0; i < PKW_SLOTS; i++) {
+        tc->pkw_tok[i]  = rst;
+        tc->pkw_rank[i] = 0U;
+        tc->pkw_next[i] = rst;
+        tc->pkw_used[i] = 0U;
+    }
     if (m->bb_native) dbb_reset(&tc->sbb, cfg->eos_id);
     if (m->use_slow) {
         memset(tc->acc_slow, 0, (size_t)cfg->dim * sizeof(int16_t));
@@ -1391,6 +1575,8 @@ static inline void ctx_advance(
     const MorphTable *mt,
     uint16_t tok
 ) {
+    uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
+
     /* Push current step's POPCNT retrieval entry BEFORE advancing past tok! */
     if (m->popcnt_ret && !(cfg->eos_id >= 0 && (int)tok == cfg->eos_id)) {
         int rp = tc->ret_pos;
@@ -1412,12 +1598,91 @@ static inline void ctx_advance(
     if (cfg->eos_id >= 0 && (int)tok == cfg->eos_id) {
         ctx_reset_story(tc, m, cfg);
     } else {
-        /* Track chat turn role & turn length */
-        if ((int)tok == cfg->user_id)         { tc->chat_role = CHAT_ROLE_USER;    tc->turn_toks = 0U; }
-        else if ((int)tok == cfg->thought_id) { tc->chat_role = CHAT_ROLE_THOUGHT; tc->turn_toks = 0U; }
-        else if ((int)tok == cfg->asst_id)    { tc->chat_role = CHAT_ROLE_ASST;    tc->turn_toks = 0U; }
-        else if ((int)tok == cfg->end_id)     { tc->chat_role = CHAT_ROLE_NONE;    tc->turn_toks = 0U; }
-        else if (tc->turn_toks < 65000U)      { tc->turn_toks++; }
+        /* Track chat turn role, provenance (USER vs THOUGHT!), & v12 topic/prompt registers */
+        if ((int)tok == cfg->user_id) {
+            tc->prev_turn_role  = tc->chat_role;
+            tc->chat_role       = CHAT_ROLE_USER;
+            tc->turn_toks       = 0U;
+            tc->user_intent_tok = rst;
+            tc->user_top_tok    = rst;
+            tc->user_top_rank   = 0U;
+            tc->user_top2_tok   = rst;
+            tc->user_top2_rank  = 0U;
+            tc->pkw_n           = 0U;
+        } else if ((int)tok == cfg->thought_id) {
+            tc->prev_turn_role = tc->chat_role;
+            tc->chat_role      = CHAT_ROLE_THOUGHT;
+            tc->turn_toks      = 0U;
+        } else if ((int)tok == cfg->asst_id) {
+            tc->prev_turn_role = tc->chat_role;
+            tc->chat_role      = CHAT_ROLE_ASST;
+            tc->turn_toks      = 0U;
+            for (int i = 0; i < (int)tc->pkw_n; i++) tc->pkw_used[i] = 0U;
+        } else if ((int)tok == cfg->end_id) {
+            tc->prev_turn_role = tc->chat_role;
+            tc->chat_role      = CHAT_ROLE_NONE;
+            tc->turn_toks      = 0U;
+        } else {
+            if (tc->turn_toks < 65000U) tc->turn_toks++;
+
+            /* Record continuation after any tracked prompt/doc keyword */
+            if ((int)tok >= 7 && (int)tok != cfg->nl_id &&
+                (tc->chat_role == CHAT_ROLE_USER || tc->chat_role == CHAT_ROLE_NONE)) {
+                for (int i = 0; i < (int)tc->pkw_n; i++) {
+                    if (tc->pkw_tok[i] == tc->tok_lag0) {
+                        tc->pkw_next[i] = tok;
+                        break;
+                    }
+                }
+            }
+
+            /* Mark prompt keyword as addressed during assistant reply */
+            if (tc->chat_role == CHAT_ROLE_ASST) {
+                for (int i = 0; i < (int)tc->pkw_n; i++) {
+                    if (tc->pkw_tok[i] == tok) {
+                        tc->pkw_used[i] = 1U;
+                        break;
+                    }
+                }
+            }
+
+            /* Capture opening speech-act token of <|user|> turn (Hello/Hi/How/Explain/Tell/What) */
+            if (tc->chat_role == CHAT_ROLE_USER && tc->user_intent_tok == rst && (int)tok >= 263) {
+                uint32_t fl = mt ? mt->flags[tok] : TF_FULL_WORD;
+                if (tc->turn_toks == 1U && (fl & TF_FULL_WORD)) {
+                    tc->user_intent_tok = tok;
+                } else if (tc->turn_toks == 2U && !(fl & (TF_STARTS_WORD | TF_PUNCT | TF_BARE_SPACE))) {
+                    /* Continuation piece of 1st word right after <|user|>, e.g., H+ow, T+ell, E+xpl */
+                    tc->user_intent_tok = tok;
+                }
+            }
+
+            /* Salient content word tracking (zero hardcoded English word lists) */
+            if (chat_is_salient(m, mt, tok)) {
+                uint16_t rk = m->tok_rank[tok];
+                if (tok != tc->sal_lag0) {
+                    tc->sal_lag1 = tc->sal_lag0;
+                    tc->sal_lag0 = tok;
+                }
+                if (tc->chat_role == CHAT_ROLE_USER) {
+                    if (tc->user_intent_tok == rst) tc->user_intent_tok = tok;
+                    if (rk > tc->user_top_rank) {
+                        if (tc->user_top_tok != rst && tc->user_top_tok != tok) {
+                            tc->user_top2_tok  = tc->user_top_tok;
+                            tc->user_top2_rank = tc->user_top_rank;
+                        }
+                        tc->user_top_tok  = tok;
+                        tc->user_top_rank = rk;
+                    } else if (tok != tc->user_top_tok && rk > tc->user_top2_rank) {
+                        tc->user_top2_tok  = tok;
+                        tc->user_top2_rank = rk;
+                    }
+                    pkw_insert_tok(tc, tok, rk, rst);
+                } else if (tc->chat_role == CHAT_ROLE_NONE) {
+                    pkw_insert_tok(tc, tok, rk, rst);
+                }
+            }
+        }
 
         tc->prev_is_nl = ((int)tok == cfg->nl_id) ? 1U : 0U;
         tc->prev_is_qmark = (mt && mt->sp[SP_QMARK] >= 0 && (int)tok == mt->sp[SP_QMARK]) ? 1U : 0U;
@@ -1554,6 +1819,7 @@ static inline void eval_pool_bucket(
     const uint8_t *ch_c,
     const uint8_t *ch_d,
     const uint8_t *ch_slow,
+    const uint8_t *ch_topic,
     uint16_t *fired,
     int *out_nf,
     int *out_nff,
@@ -1578,6 +1844,8 @@ static inline void eval_pool_bucket(
                 eval_bank_triple(pre4_b, act_b, ch_a, ch_b, ch_c, starts[bk], ends[bk], pt->C_fine, fired, &nf, &nff);
             } else if (kind == BK_PAIR_ASLOW) {
                 eval_bank_pair(pre4_b, act_b, ch_a, ch_slow, starts[bk], ends[bk], pt->C_fine, fired, &nf, &nff);
+            } else if (kind == BK_PAIR_ATOPIC) {
+                eval_bank_pair(pre4_b, act_b, ch_a, ch_topic, starts[bk], ends[bk], pt->C_fine, fired, &nf, &nff);
             } else {
                 eval_bank_pair(pre4_b, act_b, ch_a, ch_d, starts[bk], ends[bk], pt->C_fine, fired, &nf, &nff);
             }
@@ -1586,40 +1854,6 @@ static inline void eval_pool_bucket(
     }
     *out_nf = nf;
     *out_nff = nff;
-}
-
-static inline uint16_t gather_cbits_ctx(
-    const HDModel *m,
-    const ThreadCtx *tc,
-    const PoolTable *pt,
-    size_t gid
-) {
-    const uint8_t *ch_a = m->hv_bit0 + (size_t)tc->tok_lag0 * ROW_STRIDE;
-    const uint8_t *ch_b = m->hv_bit0 + (size_t)tc->tok_lag1 * ROW_STRIDE + 1;
-    const uint8_t *ch_c = m->hv_bit0 + (size_t)tc->tok_lag2 * ROW_STRIDE + 2;
-    const uint8_t *ch_d = m->hv_bit0 + (size_t)tc->tok_lag3 * ROW_STRIDE + 3;
-    const uint8_t *ch_s = tc->x_slow;
-
-    int kind = pt->bank_kind[pt->clause_bank[gid]];
-    const uint16_t *ci = pt->clause_idx + gid * CLAUSE_L;
-    uint32_t bits = 0U;
-    if (kind == BK_SINGLE_A) {
-        for (int l = 0; l < 16; l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
-    } else if (kind == BK_TRIPLE_ABC) {
-        for (int l = 0; l < 6;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
-        for (int l = 6; l < 11; l++) bits |= ((uint32_t)ch_b[ci[l]] << l);
-        for (int l = 11; l < 16; l++) bits |= ((uint32_t)ch_c[ci[l]] << l);
-    } else if (kind == BK_PAIR_ASLOW) {
-        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
-        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_s[ci[l]] << l);
-    } else if (kind == BK_PAIR_AD) {
-        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
-        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_d[ci[l]] << l);
-    } else {
-        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
-        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_b[ci[l]] << l);
-    }
-    return (uint16_t)bits;
 }
 
 static inline uint16_t gather_crisp_cbits(const uint8_t *x_crisp, const PoolTable *pt, size_t gid) {
@@ -1695,10 +1929,36 @@ static inline int sum_leaf_vote(
     return vote - (nf_use << 3);
 }
 
+static inline int tree_d08_slot(const DynTree *tr, int node) {
+    int band = (int)tr->node_band[node];
+    int sb   = (int)tr->node_band_slot[node];
+    if (band == 0) return sb;
+    if (band == 1) return NUM_TOP + sb;
+    return NUM_COARSE + sb;
+}
+
+static inline int sum_topic_row_vote(
+    const uint8_t *w_base, size_t row_bytes, int slot,
+    const uint16_t * __restrict kw_act, int n_kw
+) {
+    int byte_off = slot >> 1;
+    int shift = (slot & 1) << 2;
+    int vote = 0;
+    for (int k = 0; k < n_kw; k++) {
+        const uint8_t *row = w_base + (size_t)kw_act[k] * row_bytes;
+        vote += (int)((row[byte_off] >> shift) & 0x0FU);
+    }
+    return vote - (n_kw << 3);
+}
+
 /* ---------- Full Forward Step (Shared by Train, Eval & Interactive Chat) ---------- */
 
 typedef struct {
     int b0, b1, b_lf;
+    uint16_t eff_a, eff_b, eff_c, eff_d, topic_tok;
+    uint16_t kw_act[MAX_KW_ACT];
+    int n_kw_act;
+    int is_user_turn0;
     uint16_t fired_a[C_FULL];
     uint16_t fired_b[C_HALF];
     uint16_t fired_tr[C_HALF];
@@ -1710,9 +1970,217 @@ typedef struct {
     int nf_lf, nff_lf, nfb_lf[3];
     int nf_l2, nff_l2, nfb_l2[3];
     int ind_cand[IND_HEADS];
+    int pkw_cand[PKW_HEADS];
+    int pkw_cb;
     DynBBQuery bbq;
     int v_pred;
 } ChatStep;
+
+static inline uint16_t gather_cbits_step(
+    const HDModel *m,
+    const ThreadCtx *tc,
+    const ChatStep *st,
+    const PoolTable *pt,
+    size_t gid
+) {
+    const uint8_t *ch_a = m->hv_bit0 + (size_t)st->eff_a * ROW_STRIDE;
+    const uint8_t *ch_b = m->hv_bit0 + (size_t)st->eff_b * ROW_STRIDE + 1;
+    const uint8_t *ch_c = m->hv_bit0 + (size_t)st->eff_c * ROW_STRIDE + 2;
+    const uint8_t *ch_d = m->hv_bit0 + (size_t)st->eff_d * ROW_STRIDE + 3;
+    const uint8_t *ch_s = tc->x_slow;
+    const uint8_t *ch_t = m->hv_bit0 + (size_t)st->topic_tok * ROW_STRIDE + 4;
+
+    int kind = pt->bank_kind[pt->clause_bank[gid]];
+    const uint16_t *ci = pt->clause_idx + gid * CLAUSE_L;
+    uint32_t bits = 0U;
+    if (kind == BK_SINGLE_A) {
+        for (int l = 0; l < 16; l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+    } else if (kind == BK_TRIPLE_ABC) {
+        for (int l = 0; l < 6;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+        for (int l = 6; l < 11; l++) bits |= ((uint32_t)ch_b[ci[l]] << l);
+        for (int l = 11; l < 16; l++) bits |= ((uint32_t)ch_c[ci[l]] << l);
+    } else if (kind == BK_PAIR_ASLOW) {
+        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_s[ci[l]] << l);
+    } else if (kind == BK_PAIR_ATOPIC) {
+        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_t[ci[l]] << l);
+    } else if (kind == BK_PAIR_AD) {
+        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_d[ci[l]] << l);
+    } else {
+        for (int l = 0; l < 8;  l++) bits |= ((uint32_t)ch_a[ci[l]] << l);
+        for (int l = 8; l < 16; l++) bits |= ((uint32_t)ch_b[ci[l]] << l);
+    }
+    return (uint16_t)bits;
+}
+
+static inline void chat_resolve_routing(
+    const HDModel *m,
+    const Config *cfg,
+    const MorphTable *mt,
+    const ThreadCtx *tc,
+    ChatStep *st
+) {
+    (void)mt;
+    uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
+    uint16_t l0 = tc->tok_lag0, l1 = tc->tok_lag1, l2 = tc->tok_lag2, l3 = tc->tok_lag3;
+
+    /* Compute active causal topic anchor across all domains */
+    uint16_t topic = rst;
+    if (tc->chat_role == CHAT_ROLE_ASST && tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
+        topic = (uint16_t)cfg->thought_id;
+    } else if ((tc->chat_role == CHAT_ROLE_ASST || tc->chat_role == CHAT_ROLE_THOUGHT) &&
+               tc->user_top_tok != rst) {
+        topic = tc->user_top_tok;
+    } else if (tc->sal_lag0 != rst && tc->sal_lag0 != l0) {
+        topic = tc->sal_lag0;
+    } else if (tc->sal_lag1 != rst) {
+        topic = tc->sal_lag1;
+    } else {
+        topic = tc->sal_lag0;
+    }
+
+    st->eff_a = l0;
+    st->eff_b = l1;
+    st->eff_c = l2;
+    st->eff_d = l3;
+    st->topic_tok = topic;
+
+    if (!m->topic_route) {
+        st->b0 = (int)m->tok_bucket[l0];
+        st->b1 = (int)m->tok_bucket[l1];
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+        return;
+    }
+
+    /*
+     * v12.2 Clean Low-Entropy Turn-Provenance Routing:
+     *  - Preserves 100% of mid-text (b0, b1) routing (zero punctuation/syntax fragmentation).
+     *  - At <|assistant|> after <|user|>: keeps eff_b = user_id (1-value dense provenance,
+     *    zero sparsity!) and preserves eff_c = l2 ('?'/'!'/'.'), routing Table B to bucket(l2)
+     *    instead of constant <0x0A>.
+     *  - At <|assistant|> after <|thought|>: isolates completely into eff_b = thought_id and
+     *    bucket(thought_id), so synthetic reasoning answers never bleed into normal chat.
+     *  - At reply token 1 (l1 == asst_id / thought_id): replaces constant <0x0A> in eff_c
+     *    with exact turn provenance (thought_id vs user_id).
+     */
+    if ((int)l0 == cfg->asst_id) {
+        if (tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
+            st->eff_b = (uint16_t)cfg->thought_id;
+            st->eff_c = (tc->sal_lag0 != rst) ? tc->sal_lag0 : l2;
+            st->b0 = (int)m->tok_bucket[cfg->thought_id];
+            st->b1 = (int)m->tok_bucket[st->eff_c];
+        } else {
+            st->eff_b = (uint16_t)cfg->user_id;
+            st->eff_c = l2;
+            st->b0 = (int)m->tok_bucket[l0];
+            st->b1 = (int)m->tok_bucket[l2];
+        }
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+    } else if ((int)l0 == cfg->thought_id) {
+        st->eff_b = (uint16_t)cfg->user_id;
+        st->eff_c = l2;
+        st->b0 = (int)m->tok_bucket[l0];
+        st->b1 = (int)m->tok_bucket[l2];
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+    } else if ((int)l1 == cfg->asst_id) {
+        int from_th = (tc->prev_turn_role == CHAT_ROLE_THOUGHT);
+        st->eff_c = from_th ? (uint16_t)cfg->thought_id : (uint16_t)cfg->user_id;
+        st->b0 = (int)m->tok_bucket[l0];
+        st->b1 = from_th ? (int)m->tok_bucket[cfg->thought_id] : (int)m->tok_bucket[l1];
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+    } else if ((int)l1 == cfg->thought_id) {
+        st->eff_c = (uint16_t)cfg->user_id;
+        st->b0 = (int)m->tok_bucket[l0];
+        st->b1 = (int)m->tok_bucket[l1];
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+    } else {
+        st->b0 = (int)m->tok_bucket[l0];
+        st->b1 = (int)m->tok_bucket[l1];
+        st->b_lf = (int)m->tok_leaf_bucket[l0];
+    }
+}
+
+static inline void pkw_lookup_ctx(
+    const ThreadCtx *tc,
+    const HDModel *m,
+    const Config *cfg,
+    const MorphTable *mt,
+    int cand[PKW_HEADS],
+    int *out_cb
+) {
+    for (int h = 0; h < PKW_HEADS; h++) cand[h] = -1;
+    if (tc->chat_role == CHAT_ROLE_NONE) {
+        *out_cb = 7;
+        return;
+    }
+    uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
+    uint16_t l0 = tc->tok_lag0;
+
+    int after_cue = 0;
+    if (mt) {
+        if ((mt->sp[SP_A] >= 0 && (int)l0 == mt->sp[SP_A]) ||
+            (mt->sp[SP_AN] >= 0 && (int)l0 == mt->sp[SP_AN]) ||
+            (mt->sp[SP_THE] >= 0 && (int)l0 == mt->sp[SP_THE]) ||
+            (mt->sp[SP_THE_CAP] >= 0 && (int)l0 == mt->sp[SP_THE_CAP]) ||
+            (mt->sp[SP_TO] >= 0 && (int)l0 == mt->sp[SP_TO]) ||
+            (mt->sp[SP_WITH] >= 0 && (int)l0 == mt->sp[SP_WITH]) ||
+            (mt->sp[SP_NAMED] >= 0 && (int)l0 == mt->sp[SP_NAMED]) ||
+            (mt->sp[SP_CALLED] >= 0 && (int)l0 == mt->sp[SP_CALLED])) {
+            after_cue = 1;
+        } else if ((int)l0 >= 263 && m->tok_rank[l0] >= 4U && m->tok_rank[l0] <= 36U &&
+                   !(mt->flags[l0] & TF_PUNCT)) {
+            after_cue = 1;
+        }
+    }
+
+    /* Domain-isolated cb 0..7 so synthetic <|user|> entity repeats never bleed into edu/story */
+    int cb = 7;
+    if (tc->chat_role == CHAT_ROLE_ASST) {
+        if (tc->prev_turn_role == CHAT_ROLE_THOUGHT) cb = 3;
+        else if (tc->turn_toks < 4U)                 cb = 0;
+        else if (after_cue)                          cb = 1;
+        else                                         cb = 2;
+    } else if (tc->chat_role == CHAT_ROLE_THOUGHT) {
+        cb = 4;
+    } else if (tc->chat_role == CHAT_ROLE_USER) {
+        cb = 5;
+    } else {
+        cb = after_cue ? 6 : 7;
+    }
+    *out_cb = cb;
+
+    int n = (int)tc->pkw_n;
+    if (n <= 0) return;
+
+    /* 6 strictly disjoint heads (zero duplicate-counting!) */
+    if (tc->chat_role == CHAT_ROLE_ASST) {
+        int nu = 0;
+        int first_used = -1;
+        for (int i = 0; i < n; i++) {
+            if (!tc->pkw_used[i]) {
+                if (nu < 4) cand[nu++] = (int)tc->pkw_tok[i];
+            } else if (first_used < 0) {
+                first_used = (int)tc->pkw_tok[i];
+            }
+        }
+        cand[4] = first_used;
+    } else {
+        for (int h = 0; h < 5 && h < n; h++) cand[h] = (int)tc->pkw_tok[h];
+    }
+
+    /* Head 5: Prompt bigram continuation after a matched prompt keyword (else unused slot 5) */
+    int matched_next = -1;
+    for (int i = 0; i < n; i++) {
+        if (tc->pkw_tok[i] == l0 && tc->pkw_next[i] != rst) {
+            matched_next = (int)tc->pkw_next[i];
+            break;
+        }
+    }
+    if (matched_next >= 0) cand[5] = matched_next;
+    else if (n > 5)        cand[5] = (int)tc->pkw_tok[5];
+}
 
 static inline int chat_l1_node_vv(
     const HDModel *m,
@@ -1800,6 +2268,33 @@ static inline int chat_add_bb_l2_vv(
         vv += vv_bb;
     }
 
+    /* v12 Prompt-Keyword Copy & Relevance subtree-gated pointers (all depths d0..D-1) */
+    if (m->prompt_bank) {
+        int vv_pk = 0;
+        int cb = st->pkw_cb;
+        for (int h = 0; h < PKW_HEADS; h++) {
+            int vc = st->pkw_cand[h];
+            if (vc >= 0 && (int)tr->path_nodes[(size_t)vc * (size_t)D_tree + (size_t)d] == node) {
+                int w = (int)m->pkw_wh[h][cb][d];
+                if (w > 0) vv_pk += tr->path_bits[(size_t)vc * (size_t)D_tree + (size_t)d] ? w : -w;
+            }
+        }
+        if (vv_pk < -cfg->pkw_max_vv) vv_pk = -cfg->pkw_max_vv;
+        if (vv_pk >  cfg->pkw_max_vv) vv_pk =  cfg->pkw_max_vv;
+        vv += vv_pk;
+    }
+
+    /* v12.2 Sparse Keyword Tsetlin Layers (w_topic d0..8 + w_turn0 d0..6) */
+    if (m->topic_clauses && st->n_kw_act > 0 && d < 9) {
+        int slot = tree_d08_slot(tr, node);
+        int v_top = sum_topic_row_vote(m->w_topic, TOPIC_ROW_BYTES, slot, st->kw_act, st->n_kw_act);
+        vv += scale_vote(v_top, st->n_kw_act, cfg->topic_vmul, cfg->topic_vreg, cfg->topic_max_vv);
+        if (st->is_user_turn0 && d < 7) {
+            int v_t0 = sum_topic_row_vote(m->w_turn0, TURN0_ROW_BYTES, slot, st->kw_act, st->n_kw_act);
+            vv += scale_vote(v_t0, st->n_kw_act, cfg->turn0_vmul, cfg->turn0_vreg, cfg->turn0_max_vv);
+        }
+    }
+
     /* Layer 2 Crisp Critic additive residual (d0..8) */
     if (m->use_l2 && d < 9) {
         int band = (int)tr->node_band[node];
@@ -1839,37 +2334,63 @@ static inline void chat_eval_step(
     ChatStep *st
 ) {
     const uint16_t *sig_lut = chat_get_sig_lut(cfg->sig_mode);
-    const uint8_t *ch_a = m->hv_bit0 + (size_t)tc->tok_lag0 * ROW_STRIDE;
-    const uint8_t *ch_b = m->hv_bit0 + (size_t)tc->tok_lag1 * ROW_STRIDE + 1;
-    const uint8_t *ch_c = m->hv_bit0 + (size_t)tc->tok_lag2 * ROW_STRIDE + 2;
-    const uint8_t *ch_d = m->hv_bit0 + (size_t)tc->tok_lag3 * ROW_STRIDE + 3;
-    const uint8_t *ch_s = tc->x_slow;
 
-    st->b0 = (int)m->tok_bucket[tc->tok_lag0];
-    st->b1 = (int)m->tok_bucket[tc->tok_lag1];
-    st->b_lf = (int)m->tok_leaf_bucket[tc->tok_lag0];
+    chat_resolve_routing(m, cfg, mt, tc, st);
+
+    st->n_kw_act = 0;
+    st->is_user_turn0 = (tc->chat_role == CHAT_ROLE_ASST &&
+                         tc->prev_turn_role == CHAT_ROLE_USER &&
+                         tc->turn_toks < 4U) ? 1 : 0;
+    if (m->topic_clauses) {
+        uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
+        int nk = 0;
+        int np = (int)tc->pkw_n;
+        for (int i = 0; i < np && nk < PKW_SLOTS; i++) {
+            uint16_t tk = tc->pkw_tok[i];
+            if (tk != rst && (int)tk < m->vocab_size) st->kw_act[nk++] = tk;
+        }
+        if (tc->chat_role == CHAT_ROLE_ASST && tc->prev_turn_role == CHAT_ROLE_USER &&
+            tc->user_intent_tok != rst && (int)tc->user_intent_tok < m->vocab_size) {
+            int dup = 0;
+            for (int i = 0; i < nk; i++) {
+                if (st->kw_act[i] == tc->user_intent_tok) { dup = 1; break; }
+            }
+            if (!dup && nk < MAX_KW_ACT) st->kw_act[nk++] = tc->user_intent_tok;
+        }
+        st->n_kw_act = nk;
+    }
+
+    const uint8_t *ch_a = m->hv_bit0 + (size_t)st->eff_a * ROW_STRIDE;
+    const uint8_t *ch_b = m->hv_bit0 + (size_t)st->eff_b * ROW_STRIDE + 1;
+    const uint8_t *ch_c = m->hv_bit0 + (size_t)st->eff_c * ROW_STRIDE + 2;
+    const uint8_t *ch_d = m->hv_bit0 + (size_t)st->eff_d * ROW_STRIDE + 3;
+    const uint8_t *ch_s = tc->x_slow;
+    const uint8_t *ch_t = m->hv_bit0 + (size_t)st->topic_tok * ROW_STRIDE + 4;
 
     /* 1. Evaluate L1 routed MoE + Shared Trunk + Factored Leaf Pool */
-    eval_pool_bucket(&m->table_a, st->b0, ch_a, ch_b, ch_c, ch_d, ch_s,
+    eval_pool_bucket(&m->table_a, st->b0, ch_a, ch_b, ch_c, ch_d, ch_s, ch_t,
                      st->fired_a, &st->nf_a, &st->nff_a, st->nfb_a);
     st->nf_b = st->nff_b = 0; st->nfb_b[0] = st->nfb_b[1] = st->nfb_b[2] = 0;
     if (m->dual_key) {
-        eval_pool_bucket(&m->table_b, st->b1, ch_a, ch_b, ch_c, ch_d, ch_s,
+        eval_pool_bucket(&m->table_b, st->b1, ch_a, ch_b, ch_c, ch_d, ch_s, ch_t,
                          st->fired_b, &st->nf_b, &st->nff_b, st->nfb_b);
     }
     st->nf_tr = st->nff_tr = 0; st->nfb_tr[0] = st->nfb_tr[1] = st->nfb_tr[2] = 0;
     if (m->shared_trunk) {
-        eval_pool_bucket(&m->trunk, 0, ch_a, ch_b, ch_c, ch_d, ch_s,
+        eval_pool_bucket(&m->trunk, 0, ch_a, ch_b, ch_c, ch_d, ch_s, ch_t,
                          st->fired_tr, &st->nf_tr, &st->nff_tr, st->nfb_tr);
     }
     st->nf_lf = st->nff_lf = 0; st->nfb_lf[0] = st->nfb_lf[1] = st->nfb_lf[2] = 0;
     if (m->has_leaf) {
-        eval_pool_bucket(&m->leaf_pool, st->b_lf, ch_a, ch_b, ch_c, ch_d, ch_s,
+        eval_pool_bucket(&m->leaf_pool, st->b_lf, ch_a, ch_b, ch_c, ch_d, ch_s, ch_t,
                          st->fired_lf, &st->nf_lf, &st->nff_lf, st->nfb_lf);
     }
 
     if (m->induct) ind_lookup_ctx(tc, m, st->ind_cand);
     else           st->ind_cand[0] = st->ind_cand[1] = st->ind_cand[2] = st->ind_cand[3] = -1;
+
+    if (m->prompt_bank) pkw_lookup_ctx(tc, m, cfg, mt, st->pkw_cand, &st->pkw_cb);
+    else { for (int h = 0; h < PKW_HEADS; h++) st->pkw_cand[h] = -1; st->pkw_cb = 0; }
 
     /* 2. Causal full-depth greedy L1 walk -> top-1 v_pred + thermometer bits */
     int node = 0;
@@ -2050,7 +2571,7 @@ static inline void chat_eval_step(
             rm[15] = (uint8_t)(avail >= 256U);
         }
 
-        /* Live EntityBB + Chat-Role Meta Bits (64 bits) + Entity Slot HVs */
+        /* Live EntityBB + Chat-Role + Turn-Provenance Meta Bits (64 bits) + Entity/Topic HVs */
         uint8_t *bm = tc->x_crisp + CRISP_BB_META_OFF;
         memset(bm, 0, CRISP_BB_META_LEN);
         if (m->bb_native) {
@@ -2083,7 +2604,7 @@ static inline void chat_eval_step(
                 memcpy(tc->x_crisp + CRISP_BB_ROLE_OFF, m->hv_bit0 + (size_t)st->bbq.cand[4] * ROW_STRIDE, CRISP_BB_ROLE_LEN);
             else memset(tc->x_crisp + CRISP_BB_ROLE_OFF, 0, CRISP_BB_ROLE_LEN);
         }
-        /* Chat-Role crisp bits [48..55] */
+        /* Chat-Role & v12 Turn-Provenance / PromptBank crisp bits [48..63] */
         bm[48] = (uint8_t)(tc->chat_role == CHAT_ROLE_USER);
         bm[49] = (uint8_t)(tc->chat_role == CHAT_ROLE_THOUGHT);
         bm[50] = (uint8_t)(tc->chat_role == CHAT_ROLE_ASST);
@@ -2092,10 +2613,30 @@ static inline void chat_eval_step(
         bm[53] = (uint8_t)(tc->turn_toks >= 48U);
         bm[54] = tc->prev_is_nl;
         bm[55] = tc->prev_is_qmark;
+        bm[56] = (uint8_t)(tc->prev_turn_role == CHAT_ROLE_THOUGHT);
+        bm[57] = (uint8_t)(tc->prev_turn_role == CHAT_ROLE_USER);
+        bm[58] = (uint8_t)(tc->turn_toks == 0U);
+        bm[59] = (uint8_t)(tc->turn_toks >= 1U && tc->turn_toks <= 3U);
+        bm[60] = (uint8_t)(tc->pkw_n >= 1U);
+        bm[61] = (uint8_t)(tc->pkw_n >= 3U);
+        bm[62] = (uint8_t)(st->pkw_cand[4] >= 0);
+        {
+            uint8_t vp_in_pkw = 0U;
+            for (int i = 0; i < (int)tc->pkw_n; i++) {
+                if ((int)tc->pkw_tok[i] == v_pred) { vp_in_pkw = 1U; break; }
+            }
+            bm[63] = vp_in_pkw;
+        }
+        /* Active crisp Topic HV (256 bits) */
+        if (m->topic_route && (int)st->topic_tok != cfg->eos_id) {
+            memcpy(tc->x_crisp + CRISP_TOPIC_OFF, m->hv_bit0 + (size_t)st->topic_tok * ROW_STRIDE, CRISP_TOPIC_LEN);
+        } else {
+            memset(tc->x_crisp + CRISP_TOPIC_OFF, 0, CRISP_TOPIC_LEN);
+        }
         tc->x_crisp[CRISP_SENTINEL] = 0U;
 
         /* Evaluate Layer 2 crisp clauses (exact-AND tol=0) */
-        eval_pool_bucket(&m->layer2, 0, tc->x_crisp, tc->x_crisp, tc->x_crisp, tc->x_crisp, tc->x_crisp,
+        eval_pool_bucket(&m->layer2, 0, tc->x_crisp, tc->x_crisp, tc->x_crisp, tc->x_crisp, tc->x_crisp, tc->x_crisp,
                          st->fired_l2, &st->nf_l2, &st->nff_l2, st->nfb_l2);
     }
 }
@@ -2181,6 +2722,152 @@ static inline uint16_t chat_sample_token(
     if (out_nll_q32) *out_nll_q32 = nll;
     int tok = (node < 0) ? (-(node + 1)) : 0;
     return (uint16_t)((tok >= 0 && tok < m->vocab_size) ? tok : 0);
+}
+
+/*
+ * Exact Pure-Integer Top-K Tree Beam Search over all V=8192 leaves (0 FP):
+ * Tracks exact Q32 NLL (ascending) and Q32 probability mass p = (p * pq) >> 12
+ * down all tree depths, returning the true top-K tokens sorted by highest P(v).
+ * Eliminates the depth-by-depth greedy/ancestral trap into rare-subword subtrees.
+ */
+#define BEAM_MAX_K 24
+
+static inline int chat_topk_beam(
+    const HDModel *m, const DynTree *tr, const Config *cfg, const ChatStep *st,
+    int K, uint16_t *out_tok, uint64_t *out_nll, uint64_t *out_prob
+) {
+    if (K < 1) K = 1;
+    if (K > BEAM_MAX_K) K = BEAM_MAX_K;
+    const uint16_t *sig_lut = chat_get_sig_lut(cfg->sig_mode);
+
+    int32_t  cur_nd[BEAM_MAX_K];
+    uint64_t cur_nll[BEAM_MAX_K];
+    uint64_t cur_pr[BEAM_MAX_K];
+    int cur_n = 1;
+    cur_nd[0]  = 0;
+    cur_nll[0] = 0ULL;
+    cur_pr[0]  = (1ULL << 32);
+
+    int32_t  nxt_nd[BEAM_MAX_K * 2];
+    uint64_t nxt_nll[BEAM_MAX_K * 2];
+    uint64_t nxt_pr[BEAM_MAX_K * 2];
+
+    int D_tree = tr->depth;
+    for (int d = 0; d < D_tree; d++) {
+        int nn = 0;
+        for (int i = 0; i < cur_n; i++) {
+            int nd = cur_nd[i];
+            if (nd < 0) {
+                nxt_nd[nn]  = nd;
+                nxt_nll[nn] = cur_nll[i];
+                nxt_pr[nn]  = cur_pr[i];
+                nn++;
+                continue;
+            }
+            int vv = chat_full_node_vv(m, tr, cfg, st, nd, d);
+            int q = (int)sig_lut[vv + 64];
+            int pql = 4096 - q;
+            int pqr = q;
+
+            nxt_nd[nn]  = tr->child_l[nd];
+            nxt_nll[nn] = cur_nll[i] + (uint64_t)NLL_Q32_LUT[pql];
+            nxt_pr[nn]  = (cur_pr[i] * (uint64_t)pql) >> 12;
+            nn++;
+
+            nxt_nd[nn]  = tr->child_r[nd];
+            nxt_nll[nn] = cur_nll[i] + (uint64_t)NLL_Q32_LUT[pqr];
+            nxt_pr[nn]  = (cur_pr[i] * (uint64_t)pqr) >> 12;
+            nn++;
+        }
+        /* Partial selection sort of smallest K NLLs (highest exact probabilities) */
+        int keep = (nn < K) ? nn : K;
+        for (int a = 0; a < keep; a++) {
+            int best = a;
+            uint64_t bn = nxt_nll[a];
+            for (int b = a + 1; b < nn; b++) {
+                if (nxt_nll[b] < bn) { bn = nxt_nll[b]; best = b; }
+            }
+            if (best != a) {
+                int32_t  tn = nxt_nd[a];  nxt_nd[a]  = nxt_nd[best];  nxt_nd[best]  = tn;
+                uint64_t tl = nxt_nll[a]; nxt_nll[a] = nxt_nll[best]; nxt_nll[best] = tl;
+                uint64_t tp = nxt_pr[a];  nxt_pr[a]  = nxt_pr[best];  nxt_pr[best]  = tp;
+            }
+            cur_nd[a]  = nxt_nd[a];
+            cur_nll[a] = nxt_nll[a];
+            cur_pr[a]  = nxt_pr[a];
+        }
+        cur_n = keep;
+    }
+
+    int out_n = 0;
+    for (int i = 0; i < cur_n; i++) {
+        int tok = (cur_nd[i] < 0) ? (-(cur_nd[i] + 1)) : 0;
+        if (tok < 0 || tok >= m->vocab_size) tok = 0;
+        out_tok[out_n]  = (uint16_t)tok;
+        out_nll[out_n]  = cur_nll[i];
+        out_prob[out_n] = cur_pr[i];
+        out_n++;
+    }
+    return out_n;
+}
+
+static inline uint16_t chat_beam_greedy_token(
+    const HDModel *m, const DynTree *tr, const Config *cfg, const ChatStep *st,
+    int beam_k, uint64_t *out_nll_q32
+) {
+    uint16_t toks[BEAM_MAX_K];
+    uint64_t nlls[BEAM_MAX_K], probs[BEAM_MAX_K];
+    int n = chat_topk_beam(m, tr, cfg, st, beam_k, toks, nlls, probs);
+    if (n <= 0) { if (out_nll_q32) *out_nll_q32 = 0ULL; return 0U; }
+    if (out_nll_q32) *out_nll_q32 = nlls[0];
+    return toks[0];
+}
+
+/*
+ * Pure-integer Top-K + Min-P sampling over exact Q32 beam probabilities (0 FP):
+ *  - minp_sh = 4 keeps tokens with P(v) >= P_max / 16 (min-p = 0.0625).
+ *  - sharp_sq = 1 squares probabilities (exact T = 0.5); 0 uses raw P (T = 1.0).
+ */
+static inline uint16_t chat_beam_sample_token(
+    const HDModel *m, const DynTree *tr, const Config *cfg, const ChatStep *st,
+    int beam_k, int minp_sh, int sharp_sq, uint64_t *rng, uint64_t *out_nll_q32
+) {
+    uint16_t toks[BEAM_MAX_K];
+    uint64_t nlls[BEAM_MAX_K], probs[BEAM_MAX_K];
+    int n = chat_topk_beam(m, tr, cfg, st, beam_k, toks, nlls, probs);
+    if (n <= 0) { if (out_nll_q32) *out_nll_q32 = 0ULL; return 0U; }
+
+    uint64_t p_thresh = (minp_sh > 0) ? (probs[0] >> minp_sh) : 0ULL;
+    uint64_t w[BEAM_MAX_K];
+    uint64_t sum_w = 0ULL;
+    int k_use = 0;
+    for (int i = 0; i < n; i++) {
+        if (i > 0 && probs[i] < p_thresh) break;
+        uint64_t p = probs[i];
+        uint64_t wi;
+        if (sharp_sq) {
+            uint64_t ps = p >> 1;
+            wi = (ps * ps) >> 30;
+        } else {
+            wi = p;
+        }
+        if (wi == 0ULL) wi = 1ULL;
+        w[k_use++] = wi;
+        sum_w += wi;
+    }
+    if (k_use <= 1 || sum_w == 0ULL) {
+        if (out_nll_q32) *out_nll_q32 = nlls[0];
+        return toks[0];
+    }
+    uint64_t r = xorshift64star(rng) % sum_w;
+    uint64_t acc = 0ULL;
+    int pick = 0;
+    for (int i = 0; i < k_use; i++) {
+        acc += w[i];
+        if (r < acc) { pick = i; break; }
+    }
+    if (out_nll_q32) *out_nll_q32 = nlls[pick];
+    return toks[pick];
 }
 
 /* ---------- Pure-Integer Tsetlin TA Updates (Exact v9 Branchless Rule) ---------- */
@@ -2407,6 +3094,32 @@ static void lfq_free(LeafQueue *q) {
 }
 
 typedef struct {
+    uint16_t tgt;
+    uint8_t  n_kw;
+    uint8_t  is_turn0;
+    uint16_t kw[MAX_KW_ACT];
+    uint16_t p_upd[9];
+    uint64_t ev_rng;
+} TopicEvent;
+
+typedef struct {
+    TopicEvent *ev;
+    int         n_ev;
+    int         cap_ev;
+} TopicQueue;
+
+static void topq_init(TopicQueue *q, int cap_ev) {
+    q->cap_ev = cap_ev;
+    q->ev = (TopicEvent *)chat_alloc_aligned_zero(64, (size_t)cap_ev * sizeof(TopicEvent));
+    q->n_ev = 0;
+}
+
+static void topq_free(TopicQueue *q) {
+    free(q->ev);
+    memset(q, 0, sizeof(*q));
+}
+
+typedef struct {
     HDModel         *m;
     const DynTree   *tr;
     const MorphTable *mt;
@@ -2431,19 +3144,22 @@ typedef struct {
     uint64_t         umod_l2[3];
     uint64_t         gmask_lf, tmask_lf, umod_lf, lbias_gmask;
     int              ush_lf;
-    uint64_t         ind_gmask, bb_gmask;
+    uint64_t         ind_gmask, bb_gmask, pkw_gmask;
+    uint64_t         topic_gmask, turn0_gmask;
 
     /* Per-owner bucket queues Q[owner][producer_shard] for table_a & table_b */
     L1Queue          q_a[MAX_THREADS][MAX_THREADS];
     L1Queue          q_b[MAX_THREADS][MAX_THREADS];
-    /* Per-producer queues for slice-owned shared pools (trunk, leaf, l2) */
+    /* Per-producer queues for slice-owned shared pools (trunk, leaf, l2, topic) */
     L1Queue          q_tr[MAX_THREADS];
     LeafQueue        q_leaf[MAX_THREADS];
     L1Queue          q_l2[MAX_THREADS];
+    TopicQueue       q_top[MAX_THREADS];
 
     /* Tiny per-shard pointer delta accumulators merged by thread 0 in fixed shard order */
     int16_t          d_wh[MAX_THREADS][IND_HEADS][MAX_DEPTH];
     int16_t          d_bb_wh[MAX_THREADS][DBB_HEADS][DBB_CTX_BUCKETS][MAX_DEPTH];
+    int16_t          d_pkw_wh[MAX_THREADS][PKW_HEADS][PKW_CTX][MAX_DEPTH];
 
     pthread_barrier_t bar1;
     pthread_barrier_t bar2;
@@ -2724,6 +3440,48 @@ static inline void apply_leaf_event_slice(
     }
 }
 
+static inline void apply_topic_event_owner(
+    HDModel *m, const DynTree *tr, const EpochSync *es,
+    const TopicEvent *ev, int tid, int n_threads
+) {
+    int n_kw = (int)ev->n_kw;
+    int any = 0;
+    for (int k = 0; k < n_kw; k++) {
+        if (((int)ev->kw[k] % n_threads) == tid) { any = 1; break; }
+    }
+    if (!any) return;
+
+    int D_tree = tr->depth;
+    const uint16_t *pnodes = tr->path_nodes + (size_t)ev->tgt * (size_t)D_tree;
+    const uint8_t  *pbits  = tr->path_bits  + (size_t)ev->tgt * (size_t)D_tree;
+    uint64_t rng = splitmix64_mix(ev->ev_rng ^ ((uint64_t)(tid + 1) * 0x94D049BB133111EBULL));
+    uint64_t tgmask = es->topic_gmask;
+    uint64_t t0mask = es->turn0_gmask;
+    int is_t0 = (int)ev->is_turn0;
+
+    for (int d = 0; d < 9; d++) {
+        int p_upd = (int)ev->p_upd[d];
+        if (p_upd <= 0) continue;
+        int node = (int)pnodes[d];
+        int slot = tree_d08_slot(tr, node);
+        int dir  = pbits[d] ? 1 : -1;
+        for (int k = 0; k < n_kw; k++) {
+            uint16_t u = ev->kw[k];
+            if (((int)u % n_threads) != tid) continue;
+            uint64_t rg = xorshift64star(&rng);
+            if ((rg & tgmask) < (uint64_t)p_upd) {
+                step_w_i4_row(m->w_topic + (size_t)u * TOPIC_ROW_BYTES, slot, dir);
+            }
+            if (is_t0 && d < 7) {
+                uint64_t r0 = xorshift64star(&rng);
+                if ((r0 & t0mask) < (uint64_t)p_upd) {
+                    step_w_i4_row(m->w_turn0 + (size_t)u * TURN0_ROW_BYTES, slot, dir);
+                }
+            }
+        }
+    }
+}
+
 static void run_phase1_shard(EpochSync *es, int sh) {
     const HDModel *m = es->m;
     const DynTree *tr = es->tr;
@@ -2737,11 +3495,13 @@ static void run_phase1_shard(EpochSync *es, int sh) {
         es->q_a[own][sh].n_ev = 0; es->q_a[own][sh].n_fire = 0U;
         if (m->dual_key) { es->q_b[own][sh].n_ev = 0; es->q_b[own][sh].n_fire = 0U; }
     }
-    if (m->shared_trunk) { es->q_tr[sh].n_ev = 0;   es->q_tr[sh].n_fire = 0U; }
-    if (m->has_leaf)     { es->q_leaf[sh].n_ev = 0; es->q_leaf[sh].n_fire = 0U; }
-    if (m->use_l2)       { es->q_l2[sh].n_ev = 0;   es->q_l2[sh].n_fire = 0U; }
-    memset(es->d_wh[sh],    0, sizeof(es->d_wh[sh]));
-    memset(es->d_bb_wh[sh], 0, sizeof(es->d_bb_wh[sh]));
+    if (m->shared_trunk)  { es->q_tr[sh].n_ev = 0;   es->q_tr[sh].n_fire = 0U; }
+    if (m->has_leaf)      { es->q_leaf[sh].n_ev = 0; es->q_leaf[sh].n_fire = 0U; }
+    if (m->use_l2)        { es->q_l2[sh].n_ev = 0;   es->q_l2[sh].n_fire = 0U; }
+    if (m->topic_clauses) { es->q_top[sh].n_ev = 0; }
+    memset(es->d_wh[sh],     0, sizeof(es->d_wh[sh]));
+    memset(es->d_bb_wh[sh],  0, sizeof(es->d_bb_wh[sh]));
+    memset(es->d_pkw_wh[sh], 0, sizeof(es->d_pkw_wh[sh]));
 
     size_t pos = es->sh_cur[sh];
     size_t end = es->sh_end[sh];
@@ -2764,7 +3524,7 @@ static void run_phase1_shard(EpochSync *es, int sh) {
         for (int d = 0; d < D_tree; d++) {
             int node = (int)pnodes[d];
             int y = (int)pbits[d];
-            /* L1 (+ trunk + induct + BB) probability for L1/trunk/leaf updates (independent L1 target!) */
+            /* L1 (+ trunk + induct + BB + PromptBank) probability */
             int vv_l1 = chat_l1_node_vv(m, tr, cfg, &st, node, d);
             int vv_tot = chat_add_bb_l2_vv(m, tr, cfg, &st, node, d, vv_l1);
             int q1 = (int)sig_lut[vv_l1 + 64];
@@ -2801,6 +3561,20 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                     }
                 }
             }
+            if (m->prompt_bank && put > 0) {
+                int cb = st.pkw_cb;
+                for (int h = 0; h < PKW_HEADS; h++) {
+                    int vc = st.pkw_cand[h];
+                    if (vc >= 0 && (int)tr->path_nodes[(size_t)vc * (size_t)D_tree + (size_t)d] == node) {
+                        uint64_t rp = xorshift64star(&tc->rng);
+                        if ((rp & es->pkw_gmask) < (uint64_t)put) {
+                            int cdir = tr->path_bits[(size_t)vc * (size_t)D_tree + (size_t)d] ? 1 : -1;
+                            int agree = (cdir == dir) ? 1 : -1;
+                            es->d_pkw_wh[sh][h][cb][d] = (int16_t)(es->d_pkw_wh[sh][h][cb][d] + agree);
+                        }
+                    }
+                }
+            }
         }
 
         /* Enqueue table_a -> owner (b0 % T) */
@@ -2819,7 +3593,7 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                 for (int i = 0; i < st.nf_a; i++) {
                     uint16_t c = st.fired_a[i];
                     q->fire_c[q->n_fire] = c;
-                    q->fire_cbits[q->n_fire] = gather_cbits_ctx(m, tc, &m->table_a, base + (size_t)c);
+                    q->fire_cbits[q->n_fire] = gather_cbits_step(m, tc, &st, &m->table_a, base + (size_t)c);
                     q->n_fire++;
                 }
             }
@@ -2841,7 +3615,7 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                 for (int i = 0; i < st.nf_b; i++) {
                     uint16_t c = st.fired_b[i];
                     q->fire_c[q->n_fire] = c;
-                    q->fire_cbits[q->n_fire] = gather_cbits_ctx(m, tc, &m->table_b, base + (size_t)c);
+                    q->fire_cbits[q->n_fire] = gather_cbits_step(m, tc, &st, &m->table_b, base + (size_t)c);
                     q->n_fire++;
                 }
             }
@@ -2862,7 +3636,7 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                 for (int i = 0; i < st.nf_tr; i++) {
                     uint16_t c = st.fired_tr[i];
                     q->fire_c[q->n_fire] = c;
-                    q->fire_cbits[q->n_fire] = gather_cbits_ctx(m, tc, &m->trunk, (size_t)c);
+                    q->fire_cbits[q->n_fire] = gather_cbits_step(m, tc, &st, &m->trunk, (size_t)c);
                     q->n_fire++;
                 }
             }
@@ -2884,7 +3658,7 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                 for (int i = 0; i < st.nf_lf; i++) {
                     uint16_t c = st.fired_lf[i];
                     q->fire_c[q->n_fire] = c;
-                    q->fire_cbits[q->n_fire] = gather_cbits_ctx(m, tc, &m->leaf_pool, base + (size_t)c);
+                    q->fire_cbits[q->n_fire] = gather_cbits_step(m, tc, &st, &m->leaf_pool, base + (size_t)c);
                     q->n_fire++;
                 }
             }
@@ -2908,6 +3682,20 @@ static void run_phase1_shard(EpochSync *es, int sh) {
                     q->fire_cbits[q->n_fire] = gather_crisp_cbits(tc->x_crisp, &m->layer2, (size_t)c);
                     q->n_fire++;
                 }
+            }
+        }
+
+        /* Enqueue Sparse Keyword Tsetlin events -> tid-owned queue q_top[sh] (joint residual p_upd_l2!) */
+        if (m->topic_clauses && st.n_kw_act > 0) {
+            TopicQueue *q = &es->q_top[sh];
+            if (q->n_ev < q->cap_ev) {
+                TopicEvent *ev = &q->ev[q->n_ev++];
+                ev->tgt = tgt;
+                ev->n_kw = (uint8_t)st.n_kw_act;
+                ev->is_turn0 = (uint8_t)st.is_user_turn0;
+                for (int k = 0; k < st.n_kw_act; k++) ev->kw[k] = st.kw_act[k];
+                for (int d = 0; d < 9; d++) ev->p_upd[d] = p_upd_l2[d];
+                ev->ev_rng = xorshift64star(&tc->rng) | 1ULL;
             }
         }
 
@@ -2960,6 +3748,13 @@ static void run_phase2_owner(EpochSync *es, int tid, uint8_t is_fired[C_FULL]) {
                                        tid, T, is_fired);
         }
     }
+    if (m->topic_clauses) {
+        for (int sh = 0; sh < S; sh++) {
+            const TopicQueue *q = &es->q_top[sh];
+            for (int i = 0; i < q->n_ev; i++)
+                apply_topic_event_owner(m, tr, es, &q->ev[i], tid, T);
+        }
+    }
 
     if (tid == 0) {
         int D_tree = tr->depth;
@@ -2993,6 +3788,22 @@ static void run_phase2_owner(EpochSync *es, int tid, uint8_t is_fired[C_FULL]) {
                                 if (nw > 64) nw = 64;
                             }
                             m->bb_wh[h][c][d] = (int8_t)nw;
+                        }
+                    }
+                }
+            }
+        }
+        if (m->prompt_bank) {
+            for (int sh = 0; sh < S; sh++) {
+                for (int h = 0; h < PKW_HEADS; h++) {
+                    for (int c = 0; c < PKW_CTX; c++) {
+                        for (int d = 0; d < D_tree; d++) {
+                            int delta = (int)es->d_pkw_wh[sh][h][c][d];
+                            if (delta == 0) continue;
+                            int nw = (int)m->pkw_wh[h][c][d] + delta;
+                            if (nw < -6) nw = -6;
+                            if (nw > 16) nw = 16;
+                            m->pkw_wh[h][c][d] = (int8_t)nw;
                         }
                     }
                 }
@@ -3067,6 +3878,14 @@ static __attribute__((unused)) void train_epoch_sharded(
 
     es->ind_gmask   = (1ULL << (12 + cfg->ind_shift)) - 1ULL;
     es->bb_gmask    = (1ULL << (12 + cfg->bb_shift))  - 1ULL;
+    es->pkw_gmask   = (1ULL << (12 + cfg->pkw_shift)) - 1ULL;
+
+    int top_ws = ws_base + cfg->topic_w_shift_d;
+    if (top_ws < 0) top_ws = 0;
+    int t0_ws = ws_base + cfg->turn0_w_shift_d;
+    if (t0_ws < 0) t0_ws = 0;
+    es->topic_gmask = (1ULL << (12 + top_ws)) - 1ULL;
+    es->turn0_gmask = (1ULL << (12 + t0_ws))  - 1ULL;
 
     /* Partition corpus into S doc-aligned shards */
     es->sh_ctx = (ThreadCtx *)chat_alloc_aligned_zero(64, (size_t)S * sizeof(ThreadCtx));
@@ -3108,9 +3927,10 @@ static __attribute__((unused)) void train_epoch_sharded(
         }
     }
     for (int sh = 0; sh < S; sh++) {
-        if (m->shared_trunk) l1q_init(&es->q_tr[sh], bt);
-        if (m->has_leaf)     lfq_init(&es->q_leaf[sh], bt);
-        if (m->use_l2)       l1q_init(&es->q_l2[sh], bt);
+        if (m->shared_trunk)  l1q_init(&es->q_tr[sh], bt);
+        if (m->has_leaf)      lfq_init(&es->q_leaf[sh], bt);
+        if (m->use_l2)        l1q_init(&es->q_l2[sh], bt);
+        if (m->topic_clauses) topq_init(&es->q_top[sh], bt);
     }
 
     if (T == 1) {
@@ -3137,9 +3957,10 @@ static __attribute__((unused)) void train_epoch_sharded(
         }
     }
     for (int sh = 0; sh < S; sh++) {
-        if (m->shared_trunk) l1q_free(&es->q_tr[sh]);
-        if (m->has_leaf)     lfq_free(&es->q_leaf[sh]);
-        if (m->use_l2)       l1q_free(&es->q_l2[sh]);
+        if (m->shared_trunk)  l1q_free(&es->q_tr[sh]);
+        if (m->has_leaf)      lfq_free(&es->q_leaf[sh]);
+        if (m->use_l2)        l1q_free(&es->q_l2[sh]);
+        if (m->topic_clauses) topq_free(&es->q_top[sh]);
     }
     free(es->sh_ctx);
     free(es);
@@ -3154,6 +3975,8 @@ typedef struct {
     uint64_t mid_loss_q32;
     uint64_t fine_loss_q32;
     uint64_t leaf_loss_q32;
+    uint64_t turn0_loss_q32;
+    uint64_t turn0_tokens;
     uint64_t pred_tokens;
     uint64_t fire_l1_sum;
     uint64_t fire_tr_sum;
@@ -3180,6 +4003,9 @@ static __attribute__((unused)) EvalResult eval_stream(
     uint64_t t0 = chat_now_ns();
     for (size_t t = 1; t < n_toks; t++) {
         uint16_t tgt = tokens[t];
+        int is_turn0 = (tc->chat_role == CHAT_ROLE_ASST &&
+                        tc->prev_turn_role == CHAT_ROLE_USER &&
+                        tc->turn_toks < 8U);
         chat_eval_step(m, tr, cfg, mt, tc, &st);
         res.fire_l1_sum   += (uint64_t)(st.nf_a + st.nf_b);
         res.fire_tr_sum   += (uint64_t)st.nf_tr;
@@ -3188,6 +4014,7 @@ static __attribute__((unused)) EvalResult eval_stream(
 
         const uint16_t *pn = tr->path_nodes + (size_t)tgt * (size_t)D_tree;
         const uint8_t  *pb = tr->path_bits  + (size_t)tgt * (size_t)D_tree;
+        uint64_t tok_nll = 0ULL;
         for (int d = 0; d < D_tree; d++) {
             int node = (int)pn[d];
             int y = (int)pb[d];
@@ -3201,10 +4028,15 @@ static __attribute__((unused)) EvalResult eval_stream(
             int pq = (y == 1) ? q : (4096 - q);
             uint64_t nll = (uint64_t)NLL_Q32_LUT[pq];
             res.loss_q32 += nll;
+            tok_nll += nll;
             if (d <= 4)      res.top_loss_q32  += nll;
             else if (d <= 6) res.mid_loss_q32  += nll;
             else if (d <= 8) res.fine_loss_q32 += nll;
             else             res.leaf_loss_q32 += nll;
+        }
+        if (is_turn0) {
+            res.turn0_loss_q32 += tok_nll;
+            res.turn0_tokens++;
         }
         ctx_advance(tc, m, cfg, mt, tgt);
     }
@@ -3262,6 +4094,13 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--induct") == 0 && i + 1 < argc) cfg.induct = atoi(argv[++i]);
         else if (strcmp(argv[i], "--bb-native") == 0 && i + 1 < argc) cfg.bb_native = atoi(argv[++i]);
         else if (strcmp(argv[i], "--bb-shift") == 0 && i + 1 < argc) cfg.bb_shift = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-route") == 0 && i + 1 < argc) cfg.topic_route = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-bank2") == 0 && i + 1 < argc) cfg.topic_bank2 = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--prompt-bank") == 0 && i + 1 < argc) cfg.prompt_bank = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--pkw-shift") == 0 && i + 1 < argc) cfg.pkw_shift = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-clauses") == 0 && i + 1 < argc) cfg.topic_clauses = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--topic-w-shift-d") == 0 && i + 1 < argc) cfg.topic_w_shift_d = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--turn0-w-shift-d") == 0 && i + 1 < argc) cfg.turn0_w_shift_d = atoi(argv[++i]);
         else if (strcmp(argv[i], "--w-shift") == 0 && i + 1 < argc) cfg.w_shift = atoi(argv[++i]);
         else if (strcmp(argv[i], "--ta-shift") == 0 && i + 1 < argc) cfg.ta_shift = atoi(argv[++i]);
         else if (strcmp(argv[i], "--w-anneal") == 0 && i + 1 < argc) cfg.w_anneal = atoi(argv[++i]);
@@ -3296,7 +4135,7 @@ int main(int argc, char **argv) {
 
     MorphTable mt;
     int have_mt = 0;
-    if (cfg.bb_native) {
+    if (cfg.bb_native || cfg.topic_route || cfg.prompt_bank || cfg.topic_clauses) {
         if (load_morph_table(morph_path, tree.vocab_size, &mt) != 0) return 1;
         have_mt = 1;
     }
@@ -3374,6 +4213,10 @@ int main(int argc, char **argv) {
     printf("USE_L2=%d\n", cfg.use_l2);
     printf("POPCNT=%d\n", model->popcnt_ret);
     printf("BB_NATIVE=%d\n", cfg.bb_native);
+    printf("TOPIC_ROUTE=%d\n", cfg.topic_route);
+    printf("TOPIC_BANK2=%d\n", cfg.topic_bank2);
+    printf("PROMPT_BANK=%d\n", cfg.prompt_bank);
+    printf("TOPIC_CLAUSES=%d\n", cfg.topic_clauses);
     printf("THREADS=%d\n", cfg.threads);
     printf("TRAIN_TOKENS=%llu\n", (unsigned long long)n_train);
     printf("EPOCHS=%d\n", cfg.epochs);
@@ -3383,6 +4226,8 @@ int main(int argc, char **argv) {
     printf("L2_BYTES=%llu\n", (unsigned long long)model_l2_bytes(model));
     printf("IND_BYTES=%llu\n", (unsigned long long)model_induct_bytes(model));
     printf("BB_BYTES=%llu\n", (unsigned long long)model_bb_bytes(model));
+    printf("PKW_BYTES=%llu\n", (unsigned long long)model_pkw_bytes(model));
+    printf("TOPIC_BYTES=%llu\n", (unsigned long long)model_topic_bytes(model));
     printf("MODEL_BYTES=%llu\n", (unsigned long long)model_total_bytes(model));
     printf("LOSS_Q32=%llu\n", (unsigned long long)ev.loss_q32);
     printf("L1_ONLY_LOSS_Q32=%llu\n", (unsigned long long)ev.l1_only_loss_q32);
@@ -3390,6 +4235,8 @@ int main(int argc, char **argv) {
     printf("MID_LOSS_Q32=%llu\n", (unsigned long long)ev.mid_loss_q32);
     printf("FINE_LOSS_Q32=%llu\n", (unsigned long long)ev.fine_loss_q32);
     printf("LEAF_LOSS_Q32=%llu\n", (unsigned long long)ev.leaf_loss_q32);
+    printf("TURN0_LOSS_Q32=%llu\n", (unsigned long long)ev.turn0_loss_q32);
+    printf("TURN0_TOKENS=%llu\n", (unsigned long long)ev.turn0_tokens);
     printf("VAL_PRED_TOKENS=%llu\n", (unsigned long long)ev.pred_tokens);
     printf("VAL_BYTES=%llu\n", (unsigned long long)val_bytes);
     printf("FIRE_L1_SUM=%llu\n", (unsigned long long)ev.fire_l1_sum);
