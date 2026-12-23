@@ -1,0 +1,721 @@
+{
+  "gate": "Gate 3 \u2014 Open-Entity Defeasible NL Reasoning & Retraction Planning",
+  "verdict": "GO",
+  "criteria": {
+    "ood_qa_gt_95pct": {
+      "target": "> 95.0%",
+      "achieved": 99.25,
+      "pass": true
+    },
+    "ood_retract_opt_plan_gt_90pct": {
+      "target": "> 90.0%",
+      "achieved": 97.5,
+      "pass": true
+    },
+    "all_horn_luts_16_of_16": true,
+    "fp0_pass": true,
+    "determinism_pass": true
+  },
+  "fp0_audit": {
+    "src_hits": 0,
+    "asm_hits": 0,
+    "src_details": [],
+    "asm_details": []
+  },
+  "footprint": {
+    "binder_bytes": 67584,
+    "logic_bytes": 512,
+    "veto_bytes": 1024,
+    "total_bytes": 69120,
+    "total_kib": 67.5
+  },
+  "eval_scale": {
+    "n_seeds": 5,
+    "seeds": [
+      42,
+      137,
+      999,
+      2026,
+      7777
+    ],
+    "total_ood_qa_episodes": 1500,
+    "total_ood_qa_queries": 6000,
+    "total_ood_plan_puzzles": 1000,
+    "opt_plan_len_range": [
+      10,
+      11
+    ],
+    "opt_plan_len_avg": 10.5,
+    "zero_leakage_guarantees": [
+      "100% disjoint train vs OOD entity/room/item vocabularies (0 overlap)",
+      "Zero hardcoded entity dictionary \u2014 anonymous Slot_0..Slot_15 FNV-1a binding",
+      "Zero OOD verbs in parser or cue tables",
+      "Zero distractor-word cue list \u2014 tested with 5 brand-new 100% unseen OOD distractor templates",
+      "3 simultaneous mid-story defeasible retractions per puzzle (give+drop 'it', unlock->re-lock, corridor collapse)"
+    ]
+  },
+  "binder_mean": {
+    "ood_story_pct": 99.68,
+    "zero_shot_unseen_verb_pct": 98.31,
+    "train_ms_mean": 386.2
+  },
+  "bench3a_qa_5seed_mean": {
+    "Surface_Token_TM": {
+      "q1_pct": 51.26,
+      "q2_pct": 51.73,
+      "q3_pct": 48.46,
+      "q4_pct": 50.0,
+      "all_pct": 50.36,
+      "min_seed_all_pct": 48.33,
+      "max_seed_all_pct": 55.33
+    },
+    "Alien_NoRetract_K8": {
+      "q1_pct": 49.47,
+      "q2_pct": 100.0,
+      "q3_pct": 38.06,
+      "q4_pct": 79.06,
+      "all_pct": 66.65,
+      "min_seed_all_pct": 66.16,
+      "max_seed_all_pct": 67.75
+    },
+    "Alien_K1_Defeasible": {
+      "q1_pct": 99.47,
+      "q2_pct": 50.0,
+      "q3_pct": 63.0,
+      "q4_pct": 33.93,
+      "all_pct": 61.6,
+      "min_seed_all_pct": 60.33,
+      "max_seed_all_pct": 62.33
+    },
+    "Alien_K8_Defeasible": {
+      "q1_pct": 99.47,
+      "q2_pct": 100.0,
+      "q3_pct": 99.27,
+      "q4_pct": 98.27,
+      "all_pct": 99.25,
+      "min_seed_all_pct": 96.25,
+      "max_seed_all_pct": 100.0,
+      "us_per_ep": 157.8,
+      "avg_ticks": 5.83
+    }
+  },
+  "bench3b_plan_5seed_mean": {
+    "Greedy_1Step(M=1)": {
+      "legal_pct": 10.5,
+      "solved_pct": 10.5,
+      "optimal_pct": 2.6,
+      "min_seed_optimal_pct": 1.0,
+      "max_seed_optimal_pct": 3.5,
+      "us_per_puz": 5.2
+    },
+    "Alien_NoRetract_Guided(M=64)": {
+      "legal_pct": 0.0,
+      "solved_pct": 0.0,
+      "optimal_pct": 0.0,
+      "min_seed_optimal_pct": 0.0,
+      "max_seed_optimal_pct": 0.0,
+      "us_per_puz": 11.0
+    },
+    "Alien_Blind_VetoBFS(0_Heur)": {
+      "legal_pct": 97.5,
+      "solved_pct": 97.5,
+      "optimal_pct": 97.5,
+      "min_seed_optimal_pct": 87.5,
+      "max_seed_optimal_pct": 100.0,
+      "us_per_puz": 11.4
+    },
+    "Alien_Guided_VetoRollout(M=64)": {
+      "legal_pct": 97.5,
+      "solved_pct": 97.5,
+      "optimal_pct": 97.5,
+      "min_seed_optimal_pct": 87.5,
+      "max_seed_optimal_pct": 100.0,
+      "us_per_puz": 11.0
+    }
+  },
+  "seed42_decompiled_horn": [
+    "[ObjLoc(I,R)] (ItemAt)  OR  (CarriedHere)",
+    "[Passable(X,Y)] (Door AND NOT R2Locked)  OR  (Door AND NOT R2Locked AND R1Locked)  OR  (NOT R2Locked AND NOT R1Locked)  OR  (Door AND NOT R2Locked AND NOT R1Locked)",
+    "[North(X,Z)] (NorthBase)  OR  (NorthTrans)  OR  (NorthRev)",
+    "[Reach(A,R)] (AtR AND NOT AgentDead)  OR  (StepPassable AND NOT AgentDead)  OR  (AtR AND NOT StepPassable AND NOT AgentDead)"
+  ],
+  "seed42_decompiled_veto": [
+    "[2x SLOT_VETO] :- ActPickup AND ItemRemote",
+    "[1x SLOT_VETO] :- AgentDead AND ItemHere",
+    "[1x SLOT_VETO] :- ActMove AND NoDoor AND RoomUnlocked AND NoReqKey",
+    "[1x SLOT_VETO] :- ActPickup AND AgentDead AND ItemHere",
+    "[2x SLOT_VETO] :- ActPickup AND ItemHere AND AlreadyHas",
+    "[2x SLOT_VETO] :- ActMove AND NoDoor AND RoomLocked AND HasReqKey",
+    "[2x SLOT_VETO] :- ActMove AND NoLoc",
+    "[1x SLOT_VETO] :- ActUnlock AND NoDoor AND RoomLocked AND NoReqKey",
+    "[1x SLOT_VETO] :- NoDoor",
+    "[1x SLOT_VETO] :- ActUnlock AND NoDoor AND RoomUnlocked AND NoReqKey",
+    "[1x SLOT_VETO] :- ActUnlock AND HasDoor AND NoReqKey",
+    "[1x SLOT_VETO] :- ActUnlock AND NoDoor AND RoomLocked AND HasReqKey",
+    "[2x SLOT_VETO] :- ActMove AND AgentDead AND HasDoor AND RoomUnlocked AND NoReqKey",
+    "[1x SLOT_VETO] :- ActUnlock AND HasDoor AND RoomUnlocked AND NoReqKey",
+    "[2x SLOT_VETO] :- ActMove AND HasDoor AND RoomLocked AND HasReqKey",
+    "[2x SLOT_VETO] :- ActMove AND HasDoor AND RoomLocked AND NoReqKey",
+    "[1x SLOT_VETO] :- ActUnlock AND HasDoor AND RoomLocked AND NoReqKey",
+    "[1x SLOT_VETO] :- AgentDead AND HasReqKey",
+    "[2x SLOT_VETO] :- ActUnlock AND NoLoc",
+    "[1x SLOT_VETO] :- ActUnlock AND AgentDead AND HasDoor AND RoomLocked AND HasReqKey",
+    "[1x SLOT_VETO] :- ActUnlock AND NoDoor",
+    "[1x SLOT_VETO] :- ActMove AND NoDoor AND RoomLocked AND NoReqKey",
+    "[2x SLOT_VETO] :- ActPickup AND NoLoc"
+  ],
+  "seed42_sample_puzzles": [
+    [
+      "=== SAMPLE OOD RETRACTION PUZZLE #0 (opt_len=10, solved=1, legal=1, plan_len=10) ===",
+      "  Goal: Elena must retrieve the relic.",
+      "  Key Retractions in Prose:",
+      "    - Liam admired a dusty painting while a distant bell rang.",
+      "    - Elena wondered about the weather and sighed quietly.",
+      "    - Elena went into the crypt.",
+      "    - Nadia is at the crypt.",
+      "    - the scroll lies in the crypt.",
+      "    - the brass_key lies in the observatory.",
+      "    - the relic rests in the belfry.",
+      "    - Elena picked up the scroll.",
+      "    - Elena passed the scroll to Nadia, then Nadia dropped it in the armory.",
+      "    - silver moonlight spilled over cold flagstones.",
+      "    - Nadia locked the observatory with the scroll.",
+      "    - Nadia opened the observatory.",
+      "    - the observatory is locked with the scroll.",
+      "    - the belfry is locked with the brass_key.",
+      "    - the door from the sanctum to the observatory collapsed.",
+      "    - distant footsteps faded somewhere far away.",
+      "    - soft chimes echoed throughout empty halls.",
+      "  Emitted Optimal English Plan (10 steps, 0 FP, Anonymous Slot Execution):",
+      "     1. Elena walked to the cloister.",
+      "     2. Elena walked to the armory.",
+      "     3. Elena picked up the scroll.",
+      "     4. Elena walked to the cloister.",
+      "     5. Elena unlocked the observatory.",
+      "     6. Elena walked to the observatory.",
+      "     7. Elena picked up the brass_key.",
+      "     8. Elena unlocked the belfry.",
+      "     9. Elena walked to the belfry.",
+      "    10. Elena picked up the relic.",
+      ""
+    ],
+    [
+      "=== SAMPLE OOD RETRACTION PUZZLE #1 (opt_len=11, solved=1, legal=1, plan_len=11) ===",
+      "  Goal: Elena must retrieve the jade_key.",
+      "  Key Retractions in Prose:",
+      "    - the cloister connects to the crypt.",
+      "    - Victor thought about the old journey and smiled.",
+      "    - Freya shivered slightly before moving onward.",
+      "    - Elena went into the courtyard.",
+      "    - Nadia went into the courtyard.",
+      "    - the scroll rests in the courtyard.",
+      "    - the compass rests in the cistern.",
+      "    - the jade_key lies in the crypt.",
+      "    - Elena lifted up the scroll.",
+      "    - Elena passed the scroll to Nadia, then Nadia dropped it in the sanctum.",
+      "    - silver moonlight spilled over cold flagstones.",
+      "    - Nadia relocked the cistern with the scroll.",
+      "    - Nadia opened the cistern.",
+      "    - a guard locked the cistern with the scroll.",
+      "    - Nadia bolted the cloister with the compass.",
+      "    - the door from the gallery to the cistern collapsed.",
+      "    - Marcus listened patiently as evening mist settled.",
+      "    - Tariq wondered about the weather and sighed quietly.",
+      "  Emitted Optimal English Plan (11 steps, 0 FP, Anonymous Slot Execution):",
+      "     1. Elena walked to the observatory.",
+      "     2. Elena walked to the sanctum.",
+      "     3. Elena picked up the scroll.",
+      "     4. Elena walked to the observatory.",
+      "     5. Elena unlocked the cistern.",
+      "     6. Elena walked to the cistern.",
+      "     7. Elena picked up the compass.",
+      "     8. Elena unlocked the cloister.",
+      "     9. Elena walked to the cloister.",
+      "    10. Elena walked to the crypt.",
+      "    11. Elena picked up the jade_key."
+    ]
+  ],
+  "per_seed_runs": [
+    {
+      "seed": 42,
+      "train_ms": 386,
+      "weight_hash": "0x522d901d74ba1f66",
+      "logic_lut_acc": {
+        "OBJ": "16/16",
+        "PASS": "16/16",
+        "NORTH": "16/16",
+        "REACH": "16/16"
+      },
+      "binder": {
+        "ood_story_pct": 100.0,
+        "zero_shot_unseen_verb_pct": 98.63,
+        "ood_story_bp": 10000,
+        "zero_shot_unseen_verb_bp": 9863
+      },
+      "unseen_verb_by_op": {
+        "op0": "40/40",
+        "op1": "34/40",
+        "op2": "40/40",
+        "op3": "40/40",
+        "op4": "40/40",
+        "op5": "40/40",
+        "op6": "40/40",
+        "op7": "40/40",
+        "op8": "40/40",
+        "op9": "40/40",
+        "op10": "40/40"
+      },
+      "qa": {
+        "Surface_Token_TM": {
+          "q1_pct": 52.0,
+          "q2_pct": 52.0,
+          "q3_pct": 49.0,
+          "q4_pct": 40.66,
+          "all_pct": 48.41,
+          "all_bp": 4841
+        },
+        "Alien_NoRetract_K8": {
+          "q1_pct": 50.0,
+          "q2_pct": 100.0,
+          "q3_pct": 36.33,
+          "q4_pct": 78.33,
+          "all_pct": 66.16,
+          "all_bp": 6616
+        },
+        "Alien_K1_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 50.0,
+          "q3_pct": 63.66,
+          "q4_pct": 35.33,
+          "all_pct": 62.25,
+          "all_bp": 6225
+        },
+        "Alien_K8_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 100.0,
+          "q3_pct": 100.0,
+          "q4_pct": 100.0,
+          "all_pct": 100.0,
+          "all_bp": 10000,
+          "us_per_ep": 156,
+          "avg_ticks": 5.88
+        }
+      },
+      "plan": {
+        "Greedy_1Step(M=1)": {
+          "legal_pct": 9.0,
+          "solved_pct": 9.0,
+          "optimal_pct": 1.0,
+          "optimal_bp": 100,
+          "us_per_puz": 5
+        },
+        "Alien_NoRetract_Guided(M=64)": {
+          "legal_pct": 0.0,
+          "solved_pct": 0.0,
+          "optimal_pct": 0.0,
+          "optimal_bp": 0,
+          "us_per_puz": 12
+        },
+        "Alien_Blind_VetoBFS(0_Heur)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        },
+        "Alien_Guided_VetoRollout(M=64)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        }
+      }
+    },
+    {
+      "seed": 137,
+      "train_ms": 384,
+      "weight_hash": "0x0f00f34ef17043d3",
+      "logic_lut_acc": {
+        "OBJ": "16/16",
+        "PASS": "16/16",
+        "NORTH": "16/16",
+        "REACH": "16/16"
+      },
+      "binder": {
+        "ood_story_pct": 98.41,
+        "zero_shot_unseen_verb_pct": 97.5,
+        "ood_story_bp": 9841,
+        "zero_shot_unseen_verb_bp": 9750
+      },
+      "unseen_verb_by_op": {
+        "op0": "40/40",
+        "op1": "29/40",
+        "op2": "40/40",
+        "op3": "40/40",
+        "op4": "40/40",
+        "op5": "40/40",
+        "op6": "40/40",
+        "op7": "40/40",
+        "op8": "40/40",
+        "op9": "40/40",
+        "op10": "40/40"
+      },
+      "qa": {
+        "Surface_Token_TM": {
+          "q1_pct": 48.0,
+          "q2_pct": 49.33,
+          "q3_pct": 44.0,
+          "q4_pct": 52.0,
+          "all_pct": 48.33,
+          "all_bp": 4833
+        },
+        "Alien_NoRetract_K8": {
+          "q1_pct": 47.33,
+          "q2_pct": 100.0,
+          "q3_pct": 40.66,
+          "q4_pct": 77.33,
+          "all_pct": 66.33,
+          "all_bp": 6633
+        },
+        "Alien_K1_Defeasible": {
+          "q1_pct": 97.33,
+          "q2_pct": 50.0,
+          "q3_pct": 64.66,
+          "q4_pct": 37.33,
+          "all_pct": 62.33,
+          "all_bp": 6233
+        },
+        "Alien_K8_Defeasible": {
+          "q1_pct": 97.33,
+          "q2_pct": 100.0,
+          "q3_pct": 96.33,
+          "q4_pct": 91.33,
+          "all_pct": 96.25,
+          "all_bp": 9625,
+          "us_per_ep": 153,
+          "avg_ticks": 5.63
+        }
+      },
+      "plan": {
+        "Greedy_1Step(M=1)": {
+          "legal_pct": 13.0,
+          "solved_pct": 13.0,
+          "optimal_pct": 3.5,
+          "optimal_bp": 350,
+          "us_per_puz": 5
+        },
+        "Alien_NoRetract_Guided(M=64)": {
+          "legal_pct": 0.0,
+          "solved_pct": 0.0,
+          "optimal_pct": 0.0,
+          "optimal_bp": 0,
+          "us_per_puz": 9
+        },
+        "Alien_Blind_VetoBFS(0_Heur)": {
+          "legal_pct": 87.5,
+          "solved_pct": 87.5,
+          "optimal_pct": 87.5,
+          "optimal_bp": 8750,
+          "us_per_puz": 11
+        },
+        "Alien_Guided_VetoRollout(M=64)": {
+          "legal_pct": 87.5,
+          "solved_pct": 87.5,
+          "optimal_pct": 87.5,
+          "optimal_bp": 8750,
+          "us_per_puz": 11
+        }
+      }
+    },
+    {
+      "seed": 999,
+      "train_ms": 372,
+      "weight_hash": "0x5e110f5199aa4eb7",
+      "logic_lut_acc": {
+        "OBJ": "16/16",
+        "PASS": "16/16",
+        "NORTH": "16/16",
+        "REACH": "16/16"
+      },
+      "binder": {
+        "ood_story_pct": 100.0,
+        "zero_shot_unseen_verb_pct": 100.0,
+        "ood_story_bp": 10000,
+        "zero_shot_unseen_verb_bp": 10000
+      },
+      "unseen_verb_by_op": {
+        "op0": "40/40",
+        "op1": "40/40",
+        "op2": "40/40",
+        "op3": "40/40",
+        "op4": "40/40",
+        "op5": "40/40",
+        "op6": "40/40",
+        "op7": "40/40",
+        "op8": "40/40",
+        "op9": "40/40",
+        "op10": "40/40"
+      },
+      "qa": {
+        "Surface_Token_TM": {
+          "q1_pct": 55.66,
+          "q2_pct": 56.33,
+          "q3_pct": 54.66,
+          "q4_pct": 54.66,
+          "all_pct": 55.33,
+          "all_bp": 5533
+        },
+        "Alien_NoRetract_K8": {
+          "q1_pct": 50.0,
+          "q2_pct": 100.0,
+          "q3_pct": 37.66,
+          "q4_pct": 83.33,
+          "all_pct": 67.75,
+          "all_bp": 6775
+        },
+        "Alien_K1_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 50.0,
+          "q3_pct": 62.33,
+          "q4_pct": 29.0,
+          "all_pct": 60.33,
+          "all_bp": 6033
+        },
+        "Alien_K8_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 100.0,
+          "q3_pct": 100.0,
+          "q4_pct": 100.0,
+          "all_pct": 100.0,
+          "all_bp": 10000,
+          "us_per_ep": 154,
+          "avg_ticks": 5.92
+        }
+      },
+      "plan": {
+        "Greedy_1Step(M=1)": {
+          "legal_pct": 10.5,
+          "solved_pct": 10.5,
+          "optimal_pct": 3.0,
+          "optimal_bp": 300,
+          "us_per_puz": 5
+        },
+        "Alien_NoRetract_Guided(M=64)": {
+          "legal_pct": 0.0,
+          "solved_pct": 0.0,
+          "optimal_pct": 0.0,
+          "optimal_bp": 0,
+          "us_per_puz": 11
+        },
+        "Alien_Blind_VetoBFS(0_Heur)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 12
+        },
+        "Alien_Guided_VetoRollout(M=64)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        }
+      }
+    },
+    {
+      "seed": 2026,
+      "train_ms": 400,
+      "weight_hash": "0xa0b3c8ed4c46ac7e",
+      "logic_lut_acc": {
+        "OBJ": "16/16",
+        "PASS": "16/16",
+        "NORTH": "16/16",
+        "REACH": "16/16"
+      },
+      "binder": {
+        "ood_story_pct": 100.0,
+        "zero_shot_unseen_verb_pct": 97.72,
+        "ood_story_bp": 10000,
+        "zero_shot_unseen_verb_bp": 9772
+      },
+      "unseen_verb_by_op": {
+        "op0": "40/40",
+        "op1": "30/40",
+        "op2": "40/40",
+        "op3": "40/40",
+        "op4": "40/40",
+        "op5": "40/40",
+        "op6": "40/40",
+        "op7": "40/40",
+        "op8": "40/40",
+        "op9": "40/40",
+        "op10": "40/40"
+      },
+      "qa": {
+        "Surface_Token_TM": {
+          "q1_pct": 49.33,
+          "q2_pct": 49.0,
+          "q3_pct": 45.0,
+          "q4_pct": 54.0,
+          "all_pct": 49.33,
+          "all_bp": 4933
+        },
+        "Alien_NoRetract_K8": {
+          "q1_pct": 50.0,
+          "q2_pct": 100.0,
+          "q3_pct": 38.0,
+          "q4_pct": 77.0,
+          "all_pct": 66.25,
+          "all_bp": 6625
+        },
+        "Alien_K1_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 50.0,
+          "q3_pct": 62.0,
+          "q4_pct": 35.0,
+          "all_pct": 61.75,
+          "all_bp": 6175
+        },
+        "Alien_K8_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 100.0,
+          "q3_pct": 100.0,
+          "q4_pct": 100.0,
+          "all_pct": 100.0,
+          "all_bp": 10000,
+          "us_per_ep": 157,
+          "avg_ticks": 5.89
+        }
+      },
+      "plan": {
+        "Greedy_1Step(M=1)": {
+          "legal_pct": 9.5,
+          "solved_pct": 9.5,
+          "optimal_pct": 3.0,
+          "optimal_bp": 300,
+          "us_per_puz": 6
+        },
+        "Alien_NoRetract_Guided(M=64)": {
+          "legal_pct": 0.0,
+          "solved_pct": 0.0,
+          "optimal_pct": 0.0,
+          "optimal_bp": 0,
+          "us_per_puz": 11
+        },
+        "Alien_Blind_VetoBFS(0_Heur)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        },
+        "Alien_Guided_VetoRollout(M=64)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        }
+      }
+    },
+    {
+      "seed": 7777,
+      "train_ms": 389,
+      "weight_hash": "0xd38cbc219c84793e",
+      "logic_lut_acc": {
+        "OBJ": "16/16",
+        "PASS": "16/16",
+        "NORTH": "16/16",
+        "REACH": "16/16"
+      },
+      "binder": {
+        "ood_story_pct": 100.0,
+        "zero_shot_unseen_verb_pct": 97.72,
+        "ood_story_bp": 10000,
+        "zero_shot_unseen_verb_bp": 9772
+      },
+      "unseen_verb_by_op": {
+        "op0": "40/40",
+        "op1": "30/40",
+        "op2": "40/40",
+        "op3": "40/40",
+        "op4": "40/40",
+        "op5": "40/40",
+        "op6": "40/40",
+        "op7": "40/40",
+        "op8": "40/40",
+        "op9": "40/40",
+        "op10": "40/40"
+      },
+      "qa": {
+        "Surface_Token_TM": {
+          "q1_pct": 51.33,
+          "q2_pct": 52.0,
+          "q3_pct": 49.66,
+          "q4_pct": 48.66,
+          "all_pct": 50.41,
+          "all_bp": 5041
+        },
+        "Alien_NoRetract_K8": {
+          "q1_pct": 50.0,
+          "q2_pct": 100.0,
+          "q3_pct": 37.66,
+          "q4_pct": 79.33,
+          "all_pct": 66.75,
+          "all_bp": 6675
+        },
+        "Alien_K1_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 50.0,
+          "q3_pct": 62.33,
+          "q4_pct": 33.0,
+          "all_pct": 61.33,
+          "all_bp": 6133
+        },
+        "Alien_K8_Defeasible": {
+          "q1_pct": 100.0,
+          "q2_pct": 100.0,
+          "q3_pct": 100.0,
+          "q4_pct": 100.0,
+          "all_pct": 100.0,
+          "all_bp": 10000,
+          "us_per_ep": 169,
+          "avg_ticks": 5.81
+        }
+      },
+      "plan": {
+        "Greedy_1Step(M=1)": {
+          "legal_pct": 10.5,
+          "solved_pct": 10.5,
+          "optimal_pct": 2.5,
+          "optimal_bp": 250,
+          "us_per_puz": 5
+        },
+        "Alien_NoRetract_Guided(M=64)": {
+          "legal_pct": 0.0,
+          "solved_pct": 0.0,
+          "optimal_pct": 0.0,
+          "optimal_bp": 0,
+          "us_per_puz": 12
+        },
+        "Alien_Blind_VetoBFS(0_Heur)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 12
+        },
+        "Alien_Guided_VetoRollout(M=64)": {
+          "legal_pct": 100.0,
+          "solved_pct": 100.0,
+          "optimal_pct": 100.0,
+          "optimal_bp": 10000,
+          "us_per_puz": 11
+        }
+      }
+    }
+  ],
+  "wall_s": 9.88
+}

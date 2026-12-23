@@ -2,6 +2,9 @@
 bb_logic
 alien_world_lm
 alien_ts_search
+bench_scale
+alien_unified
+alien_nl_reason
 *_dbg
 *.o
 __pycache__/
