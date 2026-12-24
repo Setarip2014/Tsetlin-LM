@@ -109,9 +109,9 @@ Even with turn-0 routing isolated, mid-turn 4-gram continuation (`turn_toks >= 2
 git clone https://github.com/Setarip2014/Tsetlin-LM.git
 cd Tsetlin-LM/alien-chat
 
-# 1. Download the pre-trained 41.96 MiB checkpoint from GitHub Releases (v12.2)
-curl -L -o ckpt_alien_chat_v12_B128_42M.bin \
-  https://github.com/Setarip2014/Tsetlin-LM/releases/download/v12.2/ckpt_alien_chat_v12_B128_42M.bin
+# 1. Download & decompress the pre-trained 41.96 MiB checkpoint (~29 MiB gzipped)
+curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/ckpt_alien_chat_v12_B128_42M.bin.gz \
+  | gunzip > ckpt_alien_chat_v12_B128_42M.bin
 
 # 2. Compile the 0-FP pure-C99 REPL (Linux / macOS / Windows MSYS2 MinGW64)
 #    On Windows MSYS2 MinGW64, ensure /c/msys64/mingw64/bin is on PATH and output alien_chat.exe
