@@ -494,7 +494,7 @@ static int generate_reply_tokens(
         }
     }
 
-    free(scratch_ctx);
+    chat_free_aligned(scratch_ctx);
     if (out_sum_nll_q32) *out_sum_nll_q32 = total_nll;
     return gen;
 }
@@ -579,7 +579,7 @@ static void run_bench_suite(
                    kn_pct / 10, kn_pct % 10, tot_knam, n_named_stories,
                    (unsigned long long)tps);
         }
-        free(tc);
+        chat_free_aligned(tc);
         free(vs);
     }
 
@@ -678,7 +678,7 @@ static void run_bench_suite(
         bpe_decode(bc, g_ids, ng, dec, sizeof(dec), 1);
         printf("  Assistant (%d toks, %llu ms): %s\n", ng, (unsigned long long)dt_ms, dec);
     }
-    free(tc);
+    chat_free_aligned(tc);
 }
 
 /* ---------- Main Entry Point (Interactive REPL / Single Prompt / Benchmark Suite) ---------- */
@@ -798,7 +798,7 @@ int main(int argc, char **argv) {
             char dec[2048];
             bpe_decode(&bc, g_ids, ng, dec, sizeof(dec), 1);
             printf("Assistant: %s\n", dec);
-            free(tc);
+            chat_free_aligned(tc);
         }
     } else {
         /* Interactive Multi-Turn Pure-Integer Chat REPL */
@@ -898,11 +898,11 @@ int main(int argc, char **argv) {
             printf("Alien-TM> %s\n  [%d toks | %llu ms | %llu tok/s]\n",
                    dec, ng, (unsigned long long)(dt_ns / 1000000ULL), (unsigned long long)tps);
         }
-        free(tc);
+        chat_free_aligned(tc);
     }
 
-    free(g3);
-    model_free(model); free(model);
+    chat_free_aligned(g3);
+    model_free(model); chat_free_aligned(model);
     free(tok_rank);
     free_morph_table(&mt);
     free_dyn_tree(&tree);

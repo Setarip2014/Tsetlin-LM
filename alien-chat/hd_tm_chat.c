@@ -175,22 +175,93 @@ static inline void chat_unpack16_to_bytes(uint32_t mask, uint8_t out[16]) {
     memcpy(out + 8, &w1, 8);
 }
 
+#ifdef _WIN32
+#include <malloc.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 static void *chat_alloc_aligned_zero(size_t align, size_t bytes) {
     void *p = NULL;
     if (bytes == 0) bytes = align;
+#ifdef _WIN32
+    p = _aligned_malloc(bytes, align);
+    if (!p) {
+        fprintf(stderr, "ERROR: OOM allocating %zu bytes\n", bytes);
+        exit(1);
+    }
+#else
     if (posix_memalign(&p, align, bytes) != 0 || !p) {
         fprintf(stderr, "ERROR: OOM allocating %zu bytes\n", bytes);
         exit(1);
     }
+#endif
     memset(p, 0, bytes);
     return p;
 }
 
+static void chat_free_aligned(void *p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+
 static uint64_t chat_now_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    uint64_t t = (uint64_t)q.QuadPart;
+    uint64_t d = (uint64_t)(f.QuadPart ? f.QuadPart : 1);
+    return (t / d) * 1000000000ULL + ((t % d) * 1000000000ULL) / d;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
 }
+
+#ifdef __APPLE__
+typedef struct {
+    pthread_mutex_t mtx;
+    pthread_cond_t  cv;
+    unsigned        count;
+    unsigned        target;
+    unsigned        epoch;
+} chat_barrier_t;
+
+static inline int chat_barrier_init(chat_barrier_t *b, unsigned n) {
+    pthread_mutex_init(&b->mtx, NULL);
+    pthread_cond_init(&b->cv, NULL);
+    b->count = 0U; b->target = n; b->epoch = 0U;
+    return 0;
+}
+static inline void chat_barrier_wait(chat_barrier_t *b) {
+    pthread_mutex_lock(&b->mtx);
+    unsigned ep = b->epoch;
+    if (++b->count >= b->target) {
+        b->count = 0U;
+        b->epoch++;
+        pthread_cond_broadcast(&b->cv);
+    } else {
+        while (ep == b->epoch) pthread_cond_wait(&b->cv, &b->mtx);
+    }
+    pthread_mutex_unlock(&b->mtx);
+}
+static inline void chat_barrier_destroy(chat_barrier_t *b) {
+    pthread_mutex_destroy(&b->mtx);
+    pthread_cond_destroy(&b->cv);
+}
+#else
+typedef pthread_barrier_t chat_barrier_t;
+static inline int  chat_barrier_init(chat_barrier_t *b, unsigned n) { return pthread_barrier_init(b, NULL, n); }
+static inline void chat_barrier_wait(chat_barrier_t *b) { pthread_barrier_wait(b); }
+static inline void chat_barrier_destroy(chat_barrier_t *b) { pthread_barrier_destroy(b); }
+#endif
 
 /* ---------- Dynamic SemFreq Binary Tree (V in {512, 4096, 8192}) ---------- */
 
@@ -872,12 +943,12 @@ static void pool_init(
 }
 
 static void pool_free(PoolTable *pt) {
-    free(pt->clause_idx); free(pt->clause_bank); free(pt->crisp_mask);
-    free(pt->ta_pos); free(pt->ta_neg);
-    free(pt->inc_pos); free(pt->inc_neg);
-    free(pt->pre4); free(pt->act);
-    free(pt->w_top); free(pt->w_mid); free(pt->w_coarse); free(pt->w_fine);
-    free(pt->w_leaf); free(pt->leaf_bias);
+    chat_free_aligned(pt->clause_idx); chat_free_aligned(pt->clause_bank); chat_free_aligned(pt->crisp_mask);
+    chat_free_aligned(pt->ta_pos); chat_free_aligned(pt->ta_neg);
+    chat_free_aligned(pt->inc_pos); chat_free_aligned(pt->inc_neg);
+    chat_free_aligned(pt->pre4); chat_free_aligned(pt->act);
+    chat_free_aligned(pt->w_top); chat_free_aligned(pt->w_mid); chat_free_aligned(pt->w_coarse); chat_free_aligned(pt->w_fine);
+    chat_free_aligned(pt->w_leaf); chat_free_aligned(pt->leaf_bias);
     memset(pt, 0, sizeof(*pt));
 }
 
@@ -1166,14 +1237,14 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
 }
 
 static void model_free(HDModel *m) {
-    free(m->tok_rank); free(m->tok_bucket); free(m->tok_leaf_bucket);
-    free(m->hv_bit0); free(m->hv_sgn); free(m->hv_lo32);
+    chat_free_aligned(m->tok_rank); chat_free_aligned(m->tok_bucket); chat_free_aligned(m->tok_leaf_bucket);
+    chat_free_aligned(m->hv_bit0); chat_free_aligned(m->hv_sgn); chat_free_aligned(m->hv_lo32);
     pool_free(&m->table_a);
     if (m->dual_key)     pool_free(&m->table_b);
     if (m->shared_trunk) pool_free(&m->trunk);
     if (m->has_leaf)     pool_free(&m->leaf_pool);
     if (m->use_l2)       pool_free(&m->layer2);
-    free(m->w_topic); free(m->w_turn0);
+    chat_free_aligned(m->w_topic); chat_free_aligned(m->w_turn0);
     memset(m, 0, sizeof(*m));
 }
 
@@ -3051,8 +3122,8 @@ static void l1q_init(L1Queue *q, int cap_ev) {
     q->cap_ev   = cap_ev;
     q->cap_fire = (uint32_t)cap_ev * MAX_EV_FIRES;
     q->ev         = (L1Event  *)chat_alloc_aligned_zero(64, (size_t)cap_ev * sizeof(L1Event));
-    q->fire_c     = (uint16_t *)chat_alloc_aligned_zero(64, (size_t)q->cap_fire * sizeof(uint16_t));
-    q->fire_cbits = (uint16_t *)chat_alloc_aligned_zero(64, (size_t)q->cap_fire * sizeof(uint16_t));
+    q->fire_c     = (uint16_t *)calloc((size_t)q->cap_fire, sizeof(uint16_t));
+    q->fire_cbits = (uint16_t *)calloc((size_t)q->cap_fire, sizeof(uint16_t));
     q->n_ev = 0; q->n_fire = 0U;
 }
 
@@ -3066,7 +3137,7 @@ static inline void l1q_ensure_fire(L1Queue *q, uint32_t add) {
 }
 
 static void l1q_free(L1Queue *q) {
-    free(q->ev); free(q->fire_c); free(q->fire_cbits);
+    chat_free_aligned(q->ev); free(q->fire_c); free(q->fire_cbits);
     memset(q, 0, sizeof(*q));
 }
 
@@ -3074,8 +3145,8 @@ static void lfq_init(LeafQueue *q, int cap_ev) {
     q->cap_ev   = cap_ev;
     q->cap_fire = (uint32_t)cap_ev * MAX_EV_FIRES;
     q->ev         = (LeafEvent *)chat_alloc_aligned_zero(64, (size_t)cap_ev * sizeof(LeafEvent));
-    q->fire_c     = (uint16_t  *)chat_alloc_aligned_zero(64, (size_t)q->cap_fire * sizeof(uint16_t));
-    q->fire_cbits = (uint16_t  *)chat_alloc_aligned_zero(64, (size_t)q->cap_fire * sizeof(uint16_t));
+    q->fire_c     = (uint16_t  *)calloc((size_t)q->cap_fire, sizeof(uint16_t));
+    q->fire_cbits = (uint16_t  *)calloc((size_t)q->cap_fire, sizeof(uint16_t));
     q->n_ev = 0; q->n_fire = 0U;
 }
 
@@ -3089,7 +3160,7 @@ static inline void lfq_ensure_fire(LeafQueue *q, uint32_t add) {
 }
 
 static void lfq_free(LeafQueue *q) {
-    free(q->ev); free(q->fire_c); free(q->fire_cbits);
+    chat_free_aligned(q->ev); free(q->fire_c); free(q->fire_cbits);
     memset(q, 0, sizeof(*q));
 }
 
@@ -3115,7 +3186,7 @@ static void topq_init(TopicQueue *q, int cap_ev) {
 }
 
 static void topq_free(TopicQueue *q) {
-    free(q->ev);
+    chat_free_aligned(q->ev);
     memset(q, 0, sizeof(*q));
 }
 
@@ -3161,8 +3232,8 @@ typedef struct {
     int16_t          d_bb_wh[MAX_THREADS][DBB_HEADS][DBB_CTX_BUCKETS][MAX_DEPTH];
     int16_t          d_pkw_wh[MAX_THREADS][PKW_HEADS][PKW_CTX][MAX_DEPTH];
 
-    pthread_barrier_t bar1;
-    pthread_barrier_t bar2;
+    chat_barrier_t   bar1;
+    chat_barrier_t   bar2;
 } EpochSync;
 
 typedef struct {
@@ -3823,9 +3894,9 @@ static void *worker_thread_fn(void *arg) {
 
     for (int r = 0; r < es->max_rounds; r++) {
         for (int sh = tid; sh < S; sh += T) run_phase1_shard(es, sh);
-        if (T > 1) pthread_barrier_wait(&es->bar1);
+        if (T > 1) chat_barrier_wait(&es->bar1);
         run_phase2_owner(es, tid, is_fired);
-        if (T > 1) pthread_barrier_wait(&es->bar2);
+        if (T > 1) chat_barrier_wait(&es->bar2);
     }
     return NULL;
 }
@@ -3937,8 +4008,8 @@ static __attribute__((unused)) void train_epoch_sharded(
         WorkerArg wa = {es, 0};
         worker_thread_fn(&wa);
     } else {
-        pthread_barrier_init(&es->bar1, NULL, (unsigned)T);
-        pthread_barrier_init(&es->bar2, NULL, (unsigned)T);
+        chat_barrier_init(&es->bar1, (unsigned)T);
+        chat_barrier_init(&es->bar2, (unsigned)T);
         pthread_t threads[MAX_THREADS];
         WorkerArg args[MAX_THREADS];
         for (int t = 0; t < T; t++) {
@@ -3946,8 +4017,8 @@ static __attribute__((unused)) void train_epoch_sharded(
             pthread_create(&threads[t], NULL, worker_thread_fn, &args[t]);
         }
         for (int t = 0; t < T; t++) pthread_join(threads[t], NULL);
-        pthread_barrier_destroy(&es->bar1);
-        pthread_barrier_destroy(&es->bar2);
+        chat_barrier_destroy(&es->bar1);
+        chat_barrier_destroy(&es->bar2);
     }
 
     for (int own = 0; own < T; own++) {
@@ -3962,8 +4033,8 @@ static __attribute__((unused)) void train_epoch_sharded(
         if (m->use_l2)        l1q_free(&es->q_l2[sh]);
         if (m->topic_clauses) topq_free(&es->q_top[sh]);
     }
-    free(es->sh_ctx);
-    free(es);
+    chat_free_aligned(es->sh_ctx);
+    chat_free_aligned(es);
 }
 
 /* ---------- Exact Cross-Entropy Evaluation (pq = (y == 1) ? q : (4096 - q)) ---------- */
@@ -4042,7 +4113,7 @@ static __attribute__((unused)) EvalResult eval_stream(
     }
     res.decode_ns = chat_now_ns() - t0;
     res.pred_tokens = (uint64_t)(n_toks - 1);
-    free(tc);
+    chat_free_aligned(tc);
     return res;
 }
 
@@ -4259,7 +4330,7 @@ int main(int argc, char **argv) {
     printf("TRAIN_PURE_MS=%llu\n", (unsigned long long)(train_ns_pure / 1000000ULL));
     printf("WEIGHT_HASH=0x%016llx\n", (unsigned long long)whash);
 
-    model_free(model); free(model);
+    model_free(model); chat_free_aligned(model);
     free(val_toks); free(train_toks); free(tok_rank);
     if (have_mt) free_morph_table(&mt);
     free_dyn_tree(&tree);

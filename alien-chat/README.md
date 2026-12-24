@@ -103,7 +103,26 @@ Even with turn-0 routing isolated, mid-turn 4-gram continuation (`turn_toks >= 2
 1. **Clean Corpus Separation:** Remove repetitive synthetic puzzle prose from the generative LM stream (or gate L1 routing by `chat_role` throughout the turn) so the `42 MiB` LM devotes 100% of its capacity to natural English chat, knowledge, and stories while Gate-3 handles symbolic reasoning.
 2. **Scale to 200M–1B Clean English Tokens:** On a 16-core CPU (`~200 ktok/s` linear scaling from `50.2 ktok/s` on 4 cores), a clean `B = 256..512` natural-language model trains in ~20–90 minutes.
 
-## Build, Train & Chat Reproduction
+## Quick Desktop Setup & Chat (Linux, macOS, Windows MSYS2)
+
+```bash
+git clone https://github.com/Setarip2014/Tsetlin-LM.git
+cd Tsetlin-LM/alien-chat
+
+# 1. Download the pre-trained 41.96 MiB checkpoint from GitHub Releases (v12.2)
+curl -L -o ckpt_alien_chat_v12_B128_42M.bin \
+  https://github.com/Setarip2014/Tsetlin-LM/releases/download/v12.2/ckpt_alien_chat_v12_B128_42M.bin
+
+# 2. Compile the 0-FP pure-C99 REPL (Linux / macOS / Windows MSYS2 MinGW64)
+#    On Windows MSYS2 MinGW64, ensure /c/msys64/mingw64/bin is on PATH and output alien_chat.exe
+gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
+
+# 3. Launch interactive pure-C REPL (or run the full benchmark suite)
+./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --M 16
+./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --bench-suite --M 16
+```
+
+## Full From-Scratch Training Reproduction
 
 ```bash
 cd alien-chat
@@ -122,8 +141,4 @@ gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alie
   --buckets 128 --shared-trunk 1 --l2 1 --popcnt 1 --bb-native 1 \
   --topic-route 1 --topic-bank2 1 --prompt-bank 1 --topic-clauses 0 --pkw-shift 7 \
   --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_v12_B128_42M.bin
-
-# 4. Launch interactive pure-C REPL or run full benchmark suite
-./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --M 16
-./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --bench-suite --M 16
 ```

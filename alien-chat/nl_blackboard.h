@@ -61,10 +61,26 @@ static inline uint64_t g3_rng_next(uint64_t *st) {
     return x * 2685821657736338717ULL;
 }
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 static inline uint64_t g3_now_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    uint64_t t = (uint64_t)q.QuadPart;
+    uint64_t d = (uint64_t)(f.QuadPart ? f.QuadPart : 1);
+    return (t / d) * 1000000000ULL + ((t % d) * 1000000000ULL) / d;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
 }
 
 static inline uint64_t g3_fnv1a_lower(const char *s) {
