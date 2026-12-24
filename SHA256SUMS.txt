@@ -1,0 +1,1 @@
+2b19b1a067e7195130e28a25a4a3d892781d5b2ac3cb2881e7429ba9dd39b144  ckpt_alien_chat_v12_B128_42M.bin.gz
