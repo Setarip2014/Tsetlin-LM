@@ -1,0 +1,70 @@
+{
+  "version": "v14a_pure_chat",
+  "vocab_size": 8192,
+  "depth": 13,
+  "train_path": "data/train_chat25m_v14.u16",
+  "train_tokens": 25000000,
+  "val_chat_tokens": 50000,
+  "val_chat_bytes": 190483,
+  "val_chat_clean_tokens": 50000,
+  "val_chat_clean_bytes": 204221,
+  "assoc_seed_rows": 8658,
+  "special_token_counts": {
+    "user": 174510,
+    "thought": 0,
+    "assistant": 174510,
+    "end": 174509
+  },
+  "buckets": {
+    "everyday": {
+      "unique_docs_avail": 2234,
+      "train_docs_used": 13746,
+      "reuse_factor": 6.15,
+      "train_tokens_approx": 2500046,
+      "train_bytes_approx": 10392267
+    },
+    "dolly": {
+      "unique_docs_avail": 10692,
+      "train_docs_used": 40319,
+      "reuse_factor": 3.77,
+      "train_tokens_approx": 5000185,
+      "train_bytes_approx": 17527045
+    },
+    "oasst1": {
+      "unique_docs_avail": 1664,
+      "train_docs_used": 7366,
+      "reuse_factor": 4.43,
+      "train_tokens_approx": 2000240,
+      "train_bytes_approx": 7651320
+    },
+    "magpie": {
+      "unique_docs_avail": 49845,
+      "train_docs_used": 20344,
+      "reuse_factor": 0.41,
+      "train_tokens_approx": 14750544,
+      "train_bytes_approx": 61569987
+    },
+    "ident": {
+      "unique_docs_avail": 149,
+      "train_docs_used": 23964,
+      "reuse_factor": 160.83,
+      "train_tokens_approx": 750008,
+      "train_bytes_approx": 2851516
+    }
+  },
+  "baselines": {
+    "val_chat": {
+      "uniform_13bit_bpb": 3.4123,
+      "unigram_bpb": 2.6202,
+      "bigram_dirichlet_bpb": 1.7414,
+      "avg_bytes_per_token": 3.81
+    },
+    "val_chat_clean": {
+      "uniform_13bit_bpb": 3.1828,
+      "unigram_bpb": 2.4373,
+      "bigram_dirichlet_bpb": 1.6341,
+      "avg_bytes_per_token": 4.084
+    }
+  },
+  "build_seconds": 131.6
+}

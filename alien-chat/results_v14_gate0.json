@@ -1,0 +1,67 @@
+{
+  "untrained_val_clean": {
+    "bpb": 3.1828,
+    "l1_only_bpb": 3.1828,
+    "turn0_bpt": 13.0,
+    "turn0_tokens": 1982,
+    "decode_us_tok": 95.19,
+    "fire_l1_pct": 100.0,
+    "polar_l1": 1.0,
+    "model_bytes": 23157628,
+    "loss_q32": "2791672907825152",
+    "turn0_loss_q32": "110664127348736",
+    "weight_hash": "0xc4aee05bbbcbdd55",
+    "train_pure_ms": 0
+  },
+  "det_a": {
+    "bpb": 2.2557,
+    "l1_only_bpb": 2.2634,
+    "turn0_bpt": 7.7514,
+    "turn0_tokens": 1982,
+    "decode_us_tok": 59.3,
+    "fire_l1_pct": 0.356,
+    "polar_l1": 3.7,
+    "model_bytes": 23157628,
+    "loss_q32": "1978544172566675",
+    "turn0_loss_q32": "65984828004375",
+    "weight_hash": "0x404c45f743a22b9d",
+    "train_pure_ms": 7881
+  },
+  "det_b": {
+    "bpb": 2.2557,
+    "l1_only_bpb": 2.2634,
+    "turn0_bpt": 7.7514,
+    "turn0_tokens": 1982,
+    "decode_us_tok": 60.93,
+    "fire_l1_pct": 0.356,
+    "polar_l1": 3.7,
+    "model_bytes": 23157628,
+    "loss_q32": "1978544172566675",
+    "turn0_loss_q32": "65984828004375",
+    "weight_hash": "0x404c45f743a22b9d",
+    "train_pure_ms": 7826
+  },
+  "reload": {
+    "bpb": 2.2557,
+    "l1_only_bpb": 2.2634,
+    "turn0_bpt": 7.7514,
+    "turn0_tokens": 1982,
+    "decode_us_tok": 59.85,
+    "fire_l1_pct": 0.356,
+    "polar_l1": 3.7,
+    "model_bytes": 23157628,
+    "loss_q32": "1978544172566675",
+    "turn0_loss_q32": "65984828004375",
+    "weight_hash": "0x404c45f743a22b9d",
+    "train_pure_ms": 0
+  },
+  "canonical_bb": {
+    "hi": "v14 intent='hi' top='hi'",
+    "Hi!": "v14 intent='hi' top='hi'",
+    "hello": "v14 intent='Hello' top='Hello'",
+    "Hello!": "v14 intent='Hello' top='Hello'",
+    "Hello! Who are you?": "v14 intent='who' top='Hello'",
+    "explain sky": "v14 intent='explain' top='looks'"
+  },
+  "pass": true
+}

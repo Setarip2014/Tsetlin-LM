@@ -1,0 +1,71 @@
+Alien-Chat v14 ready (0 FP, 0 backprop): model=43998076 B (ep=6, load=125ms), Gate-3 Reasoner=35592 B (init=104ms), VetoCritics=3840 B, hash=0x08b861c7879e7b00
+
+=== BENCHMARK A: 40 HELD-OUT V=8192 STORIES (48 TOKS, SOLO CORE) ===
+  ARM_A=Greedy(M=1) | NLL=0.966 | Rep3=74.94% | AnyDrift=0/40 | Ungr=0 | PClash=0 | KeepNam=20.5% (7/34) | tok_s=13113
+  ARM_A=Sample_T08(M=1) | NLL=1.279 | Rep3=63.80% | AnyDrift=1/40 | Ungr=0 | PClash=1 | KeepNam=20.5% (7/34) | tok_s=12688
+  ARM_A=Rollout_FluOnly | NLL=1.894 | Rep3=0.36% | AnyDrift=2/40 | Ungr=0 | PClash=2 | KeepNam=2.9% (1/34) | tok_s=182
+  ARM_A=Rollout_Unified_BB | NLL=1.783 | Rep3=0.83% | AnyDrift=0/40 | Ungr=0 | PClash=0 | KeepNam=2.9% (1/34) | tok_s=180
+
+=== BENCHMARK B: GATE-3 OPEN-SLOT DEFEASIBLE REASONING IN LIVE CHAT ===
+  G3VetoTM_Exhaustive: 1024/1024 exact (TP=912 FP=0 FN=0 TN=112)
+  LOGIC_0 [PASS, 178 us]: The citadel is north of the observatory. The observatory is north of the cloister. The cloister is north of the sanctum. Is the citadel north of the sanctum?
+    Thought: Blackboard K=8 NorthOf(citadel, sanctum) = 1 (slots=4, facts=3).
+    Answer : Yes, the citadel is north of the sanctum.
+  LOGIC_1 [PASS, 75 us]: The citadel is north of the observatory. The observatory is north of the cloister. Is the cloister north of the citadel?
+    Thought: Blackboard K=8 NorthOf(cloister, citadel) = 0 (slots=3, facts=2).
+    Answer : No, the cloister is not north of the citadel; the citadel is north of the cloister.
+  LOGIC_2 [PASS, 304 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena went to the conservatory and dropped it there. Where is the silver key?
+    Thought: Defeasible ObjLoc(silver_key) -> conservatory (holder=none, slots=6).
+    Answer : The silver_key is in the conservatory.
+  LOGIC_3 [PASS, 189 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Who has the silver key?
+    Thought: Defeasible Carries(?, silver_key) -> elena (room=belfry).
+    Answer : elena currently has the silver_key in the belfry.
+  LOGIC_4 [PASS, 236 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena dropped it in the belfry. Who has the silver key?
+    Thought: Defeasible Carries(?, silver_key) -> nobody (room=belfry).
+    Answer : Nobody is carrying the silver_key; it is loose in the belfry.
+  LOGIC_5 [PASS, 238 us]: Tariq is in the atrium. There is a door from the atrium to the gallery. There is a door from the gallery to the crypt. The corridor between the gallery and the crypt collapsed. Can Tariq reach the crypt?
+    Thought: Defeasible Reachable(tariq@atrium, crypt) = 0 after K=8 ticks.
+    Answer : No, tariq cannot currently reach the crypt (a door is locked or collapsed).
+  LOGIC_6 [PASS, 324 us]: Nadia is in the pavilion. There is a door from the pavilion to the terrace. There is a door from the terrace to the sanctum. The amber key is in the pavilion. The relic is inside the sanctum. The door between the terrace and the sanctum is locked and requires the amber key. How can Nadia get the relic?
+    Thought: Veto-BFS Planner(nadia -> relic): SOLVED.
+    Answer : Yes. Plan for nadia to get the relic: pick up the amber_key, then go to the terrace, then unlock the sanctum, then go to the sanctum, then pick up the relic.
+  LOGIC_7 [PASS, 320 us]: Victor is in the rotunda. There is a door from the rotunda to the cloister. There is a door from the cloister to the belfry. The jade key is in the cloister. The sapphire is inside the belfry. The door between the cloister and the belfry is locked and requires the jade key. How can Victor get the sapphire?
+    Thought: Veto-BFS Planner(victor -> sapphire): SOLVED.
+    Answer : Yes. Plan for victor to get the sapphire: go to the cloister, then pick up the jade_key, then unlock the belfry, then go to the belfry, then pick up the sapphire.
+  LOGIC_SUMMARY: 8/8 PASS (avg 233 us/query)
+
+=== BENCHMARK C: LIVE CONVERSATIONAL & STORY TRANSCRIPTS (ROLLOUT-VETO M=16) ===
+
+  [Prompt 1] User: Hello! Who are you?
+  Assistant (41 toks, 211 ms): Hello! I am Alien-TM, a pure-integer Tsetlin language model running on a single CPU core with zero floating-point instructions and zero backpropagation.
+
+  [Prompt 2] User: How do you work?
+  Assistant (75 toks, 432 ms): Instead of floating-point matrix multiplications and backpropagation, you can create a sense of community, so it's essential to strike a balance between are and for the community.
+
+Imagine your protagonist, but that's a possible approach:
+
+Another approach is to a 13-level frequency tree.
+
+  [Prompt 3] User: Hi there! What are some fun things to do on a rainy weekend?
+  Assistant (66 toks, 365 ms): I am Alien-TM, a pure-integer Tsetlin language model. Unlike neural Transformers, and the Louv list in 2007.
+
+It's also crucial to create a sense of unease. For example, in 1964.
+
+  [Prompt 4] User: Explain why the sky looks blue during the day.
+  Assistant (80 toks, 465 ms): The main difference is that the story.
+
+One approach is to create a sense of disconnection.
+
+Another approach is to develop a comprehensive business family.
+
+It's a possible approach:
+
+As the day, you're not alone, and it's essential to strike a balance between the two is, the character's a great start.
+
+  [Prompt 5] User: Tell me a short story about a curious girl named Clara and her little dog.
+  Assistant (7 toks, 44 ms): make the most of your trip.
+
+  [Prompt 6] User: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena went to the conservatory and dropped it there. Where is the silver key?
+  [Blackboard Co-Processor, 309 us]
+  Thought  : Defeasible ObjLoc(silver_key) -> conservatory (holder=none, slots=6).
+  Assistant: The silver_key is in the conservatory.

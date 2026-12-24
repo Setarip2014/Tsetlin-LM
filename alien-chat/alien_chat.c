@@ -17,6 +17,7 @@
 #include "hd_tm_chat.c"
 #include "bpe_codec.h"
 #include "nl_blackboard.h"
+#include "assoc_mem.h"
 
 /* ---------- Modular Pure-Tsetlin Veto Critics (Fluency 1.5 KiB + BB 0.75 KiB) ---------- */
 
@@ -164,12 +165,12 @@ static void analyze_rollout(
 ) {
     memset(st, 0, sizeof(*st));
     st->n_toks = c_len;
-    uint16_t seq[512];
-    int keep = (h_len > 128) ? 128 : h_len;
+    uint16_t seq[1024];
+    int keep = (h_len > 768) ? 768 : h_len;
     if (keep > 0) memcpy(seq, hist + (h_len - keep), (size_t)keep * sizeof(uint16_t));
-    for (int i = 0; i < c_len && keep + i < 512; i++) seq[keep + i] = cand[i];
+    for (int i = 0; i < c_len && keep + i < 1024; i++) seq[keep + i] = cand[i];
     int total = keep + c_len;
-    if (total > 512) total = 512;
+    if (total > 1024) total = 1024;
 
     int only_fem  = ((bb_base->gender_mask & 3U) == 1U) ? 1 : 0;
     int only_masc = ((bb_base->gender_mask & 3U) == 2U) ? 1 : 0;
@@ -200,19 +201,19 @@ static void analyze_rollout(
         }
 
         int pos = keep + i;
-        /* Repetition checks against recent window */
+        /* Repetition checks: rep2 local (64 toks), rep3/rep4 full REPL history (up to 768 toks!) */
         if (pos >= 3) {
             for (int j = (pos > 64 ? pos - 64 : 0); j <= pos - 2; j++) {
                 if (seq[j] == seq[pos - 1] && seq[j + 1] == seq[pos]) { st->rep2++; break; }
             }
         }
         if (pos >= 5) {
-            for (int j = (pos > 96 ? pos - 96 : 0); j <= pos - 3; j++) {
+            for (int j = 0; j <= pos - 3; j++) {
                 if (seq[j] == seq[pos - 2] && seq[j + 1] == seq[pos - 1] && seq[j + 2] == seq[pos]) { st->rep3++; break; }
             }
         }
         if (pos >= 7) {
-            for (int j = (pos > 120 ? pos - 120 : 0); j <= pos - 4; j++) {
+            for (int j = 0; j <= pos - 4; j++) {
                 if (seq[j] == seq[pos - 3] && seq[j + 1] == seq[pos - 2] &&
                     seq[j + 2] == seq[pos - 1] && seq[j + 3] == seq[pos]) { st->rep4++; break; }
             }
@@ -441,19 +442,19 @@ static int generate_reply_tokens(
                 analyze_rollout(hist, *p_hlen, r_seq, r_len, r_nll, bb_ref, tc, mt, cfg, stop_on_end, &rs);
                 uint32_t fx = extract_flu_bits(&rs);
                 uint16_t bx = extract_bbv_bits(&rs, bb_ref);
-                int vetoed = flu_veto_eval(flu, fx) || (use_bb_veto && bbv_veto_eval(bbv, bx));
+                int bbv_en = use_bb_veto && !(stop_on_end && tc->assoc.active);
+                int vetoed = flu_veto_eval(flu, fx) || (bbv_en && bbv_veto_eval(bbv, bx));
                 if (stop_on_end && hit_end && gen + r_len < 4) vetoed = 1;
 
                 /*
                  * Pure-integer rollout objective:
-                 *  - Story mode (!stop_on_end): mean NLL_q12 + veto-aligned penalties + EntityBB grounding.
-                 *  - Chat mode (stop_on_end): Typical-set excess NLL above 1.2 b/tok (4915 Q12) so
-                 *    rollout search still rewards crisp fluency over word salad while avoiding <1.2 loops,
-                 *    with capped prompt-keyword grounding bonus so keywords never break grammar.
+                 *  - Story mode (!stop_on_end) or active POPCNT memory: mean NLL_q12 + veto penalties.
+                 *  - Free chat (stop_on_end && !assoc): Typical-set excess NLL above 1.2 b/tok (4915 Q12)
+                 *    with capped prompt-keyword grounding bonus.
                  */
                 int64_t mean_nll_q12 = (int64_t)((rs.sum_nll_q32 / (uint64_t)r_len) >> 20);
                 int64_t nll_term = mean_nll_q12;
-                if (stop_on_end) {
+                if (stop_on_end && !tc->assoc.active) {
                     nll_term = (mean_nll_q12 > 4915) ? (mean_nll_q12 - 4915) : 0;
                 }
                 int64_t sc = nll_term + (int64_t)rs.rep2 * 640 + (int64_t)rs.rep3 * 4096 + (int64_t)rs.rep4 * 8192 + (int64_t)rs.bad_tag * 32768;
@@ -463,7 +464,10 @@ static int generate_reply_tokens(
                         int capped_pkw = (rs.pkw_hits > 2) ? 2 : rs.pkw_hits;
                         sc -= (int64_t)capped_pkw * 900;
                     }
-                    sc += (int64_t)rs.ungr_name * 24000 + (int64_t)rs.pron_clash * 24000 + (int64_t)rs.restart_once * 24000;
+                    if (!(stop_on_end && tc->assoc.active)) {
+                        sc += (int64_t)rs.ungr_name * 24000 + (int64_t)rs.pron_clash * 24000;
+                    }
+                    sc += (int64_t)rs.restart_once * 24000;
                 }
                 if (!vetoed && sc < best_score) {
                     best_score = sc; best_found = 1; best_len = r_len;
@@ -695,13 +699,16 @@ int main(int argc, char **argv) {
     Config cfg;
     chat_config_defaults(&cfg);
 
-    const char *ckpt_path  = "ckpt_alien_chat_v13_B128_42M.bin";
+    const char *ckpt_path  = "ckpt_alien_chat_v14_B128_42M.bin";
     const char *codec_path = "data/bpe8192_codec.bin";
     const char *tree_path  = "data/semfreq_tree_chat8192.bin";
     const char *rank_path  = "data/tok_rank_chat8192.u16";
     const char *morph_path = "data/morph_chat8192.bin";
     const char *val_story  = "data/val_story.u16";
+    const char *assoc_bank_path    = "data/assoc_bank_v14.bin";
+    const char *assoc_learned_path = "assoc_learned.bin";
     const char *single_prompt = NULL;
+    int use_assoc = 1;
     int mode = MODE_ROLLOUT;
     int M_roll = 16;
     int max_gen = 96;
@@ -714,6 +721,9 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--rank") == 0 && i + 1 < argc) rank_path = argv[++i];
         else if (strcmp(argv[i], "--morph") == 0 && i + 1 < argc) morph_path = argv[++i];
         else if (strcmp(argv[i], "--val-story") == 0 && i + 1 < argc) val_story = argv[++i];
+        else if (strcmp(argv[i], "--assoc") == 0 && i + 1 < argc) use_assoc = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--assoc-bank") == 0 && i + 1 < argc) assoc_bank_path = argv[++i];
+        else if (strcmp(argv[i], "--assoc-learned") == 0 && i + 1 < argc) assoc_learned_path = argv[++i];
         else if (strcmp(argv[i], "--buckets") == 0 && i + 1 < argc) cfg.buckets = atoi(argv[++i]);
         else if (strcmp(argv[i], "--shared-trunk") == 0 && i + 1 < argc) cfg.shared_trunk = atoi(argv[++i]);
         else if (strcmp(argv[i], "--l2") == 0 && i + 1 < argc) cfg.use_l2 = atoi(argv[++i]);
@@ -754,8 +764,14 @@ int main(int argc, char **argv) {
     MorphTable mt;
     if (load_morph_table(morph_path, tree.vocab_size, &mt) != 0) return 1;
 
+    uint64_t ck_hdr_flags = 0ULL;
+    if (peek_chat_ckpt_flags(ckpt_path, &ck_hdr_flags) == 0) {
+        cfg.chat_v14 = (int)((ck_hdr_flags >> 7) & 1ULL);
+    }
+
     HDModel *model = (HDModel *)chat_alloc_aligned_zero(64, sizeof(HDModel));
     model_init(model, &cfg, &tree, tok_rank);
+    model->bc = &bc;
 
     uint64_t t_ld = chat_now_ns();
     uint64_t ck_rng = 42ULL;
@@ -770,8 +786,14 @@ int main(int argc, char **argv) {
     G3Engine *g3 = (G3Engine *)chat_alloc_aligned_zero(64, sizeof(G3Engine));
     g3_engine_init(g3, 2026ULL);
 
-    fprintf(stderr, "Alien-Chat v13 ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), Gate-3 Reasoner=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
+    AssocMem am;
+    assoc_mem_init(&am, assoc_bank_path, assoc_learned_path);
+
+    fprintf(stderr, "Alien-Chat %s ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), AssocMem=%u entries (%zu KiB, learned=%u, %s), Gate-3=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
+            cfg.chat_v14 ? (use_assoc ? "v14b" : "v14a") : "v13",
             model_total_bytes(model), ck_ep, (unsigned long long)ld_ms,
+            am.count, ((size_t)am.count * sizeof(AssocEntry)) >> 10, am.n_learned,
+            use_assoc ? "ON" : "OFF",
             sizeof(G3Engine), g3->train_ms, sizeof(flu) + sizeof(bbv),
             (unsigned long long)compute_weight_hash(model));
 
@@ -796,6 +818,10 @@ int main(int argc, char **argv) {
                 if (hlen < 512) hist[hlen++] = p_ids[k];
                 ctx_advance(tc, model, &cfg, &mt, p_ids[k]);
             }
+            uint64_t assoc_us = 0ULL;
+            if (use_assoc && am.count > 0U) {
+                assoc_mem_query(&am, &bc, tok_rank, tree.vocab_size, single_prompt, &tc->assoc, &assoc_us);
+            }
             uint64_t rng = 20260401ULL, snll = 0ULL;
             int ng = generate_reply_tokens(
                 model, &tree, &cfg, &mt, &flu, &bbv, tc, hist, &hlen, 512,
@@ -803,21 +829,30 @@ int main(int argc, char **argv) {
             );
             char dec[2048];
             bpe_decode(&bc, g_ids, ng, dec, sizeof(dec), 1);
+            if (tc->assoc.active) {
+                printf("[%s sim=%u/255, %llu us]\n",
+                       tc->assoc.is_learned ? "/learn POPCNT" : "POPCNT Mem",
+                       tc->assoc.best_sim, (unsigned long long)assoc_us);
+            }
             printf("Assistant: %s\n", dec);
             chat_free_aligned(tc);
         }
     } else {
         /* Interactive Multi-Turn Pure-Integer Chat REPL */
-        printf("====================================================================\n");
-        printf("  Alien-Chat v13 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)\n");
-        printf("  Commands: /reset  /mode rollout|sample|greedy  /M <N>  /bb  /quit\n");
-        printf("====================================================================\n");
+        printf("===========================================================================\n");
+        printf("  Alien-Chat v14b (V=8192, Pure-Integer Tsetlin LM + POPCNT Memory, 0 FP)\n");
+        printf("  Commands: /learn <fact or Q => A>  /assoc on|off  /mem  /bb  /reset\n");
+        printf("            /mode rollout|sample|greedy  /M <N>  /quit\n");
+        printf("===========================================================================\n");
         ThreadCtx *tc = (ThreadCtx *)chat_alloc_aligned_zero(64, sizeof(ThreadCtx));
         ctx_init(tc, model, &cfg, 1ULL);
         ctx_advance(tc, model, &cfg, &mt, (uint16_t)cfg.bos_id);
         uint16_t hist[2048];
         int hlen = 0;
         uint64_t rng = 20260401ULL;
+        AssocContext last_assoc;
+        memset(&last_assoc, 0, sizeof(last_assoc));
+        uint64_t last_assoc_us = 0ULL;
         char line[1024];
 
         for (;;) {
@@ -831,8 +866,40 @@ int main(int argc, char **argv) {
             if (strcmp(line, "/reset") == 0) {
                 ctx_init(tc, model, &cfg, 1ULL);
                 ctx_advance(tc, model, &cfg, &mt, (uint16_t)cfg.bos_id);
+                memset(&last_assoc, 0, sizeof(last_assoc));
+                last_assoc_us = 0ULL;
                 hlen = 0;
                 printf("[Context & Entity Blackboard reset]\n");
+                continue;
+            }
+            if (strncmp(line, "/learn ", 7) == 0) {
+                int nkw = 0, ntok = 0;
+                int rc = assoc_mem_learn(&am, &bc, tok_rank, tree.vocab_size, line + 7, &nkw, &ntok);
+                if (rc == 0) {
+                    printf("[Learned into POPCNT Associative Memory: %d key words, %d reply toks | total=%u (learned=%u)]\n",
+                           nkw, ntok, am.count, am.n_learned);
+                } else {
+                    printf("[/learn error %d: usage '/learn <fact>' or '/learn <question> => <answer>']\n", rc);
+                }
+                continue;
+            }
+            if (strncmp(line, "/assoc ", 7) == 0) {
+                if (strcmp(line + 7, "off") == 0 || strcmp(line + 7, "0") == 0) use_assoc = 0;
+                else use_assoc = 1;
+                printf("[POPCNT Associative Memory: %s (%u entries, %u learned)]\n",
+                       use_assoc ? "ON (v14b)" : "OFF (v14a)", am.count, am.n_learned);
+                continue;
+            }
+            if (strcmp(line, "/mem") == 0) {
+                printf("[AssocMem: %s | total=%u (base=%u, learned=%u) | last: active=%u hits=%u sim=%u/255 learned=%u query=%llu us pop_pass=%u]\n",
+                       use_assoc ? "ON" : "OFF", am.count, am.n_base, am.n_learned,
+                       last_assoc.active, last_assoc.n_hits, last_assoc.best_sim, last_assoc.is_learned,
+                       (unsigned long long)last_assoc_us, am.last_pop_pass);
+                for (int k = 0; k < (int)last_assoc.n_hits; k++) {
+                    char mdec[512];
+                    bpe_decode(&bc, last_assoc.hit_toks[k], (int)last_assoc.hit_len[k], mdec, sizeof(mdec), 1);
+                    printf("  Hit_%d (sim=%u/255): %s\n", k, last_assoc.hit_sim[k], mdec);
+                }
                 continue;
             }
             if (strncmp(line, "/mode ", 6) == 0) {
@@ -849,8 +916,12 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (strcmp(line, "/bb") == 0) {
-                printf("[EntityBB: slots=%d named=%d role=%d gender_mask=0x%x pos=%u | PromptBank=%u]\n",
-                       tc->sbb.n_slots, tc->sbb.n_named, tc->sbb.n_role, tc->sbb.gender_mask, tc->sbb.pos, tc->pkw_n);
+                char idec[64] = "", tdec[64] = "";
+                if (tc->user_intent_canon < bc.V) bpe_decode(&bc, &tc->user_intent_canon, 1, idec, sizeof(idec), 1);
+                if (tc->user_top_canon < bc.V)    bpe_decode(&bc, &tc->user_top_canon, 1, tdec, sizeof(tdec), 1);
+                printf("[EntityBB: slots=%d named=%d role=%d gender_mask=0x%x pos=%u | PromptBank=%u | v14 intent='%s' top='%s' assoc=%u]\n",
+                       tc->sbb.n_slots, tc->sbb.n_named, tc->sbb.n_role, tc->sbb.gender_mask, tc->sbb.pos, tc->pkw_n,
+                       idec, tdec, last_assoc.n_hits);
                 for (int s = 0; s < tc->sbb.n_slots; s++) {
                     char sdec[128];
                     bpe_decode(&bc, tc->sbb.slots[s].toks, tc->sbb.slots[s].len, sdec, sizeof(sdec), 1);
@@ -877,13 +948,18 @@ int main(int argc, char **argv) {
                 uint16_t tids[512];
                 int nt = bpe_encode(&bc, turn_buf, (int)strlen(turn_buf), tids, 512);
                 for (int k = 0; k < nt; k++) {
-                    if (hlen < 2048) hist[hlen++] = tids[k];
+                    if (hlen >= 1900) { memmove(hist, hist + 512, (size_t)(hlen - 512) * sizeof(uint16_t)); hlen -= 512; }
+                    hist[hlen++] = tids[k];
                     ctx_advance(tc, model, &cfg, &mt, tids[k]);
                 }
                 continue;
             }
 
-            /* 2. Feed user prompt into 42 MiB Blackboard-Native LM + Rollout-Veto */
+            /* 2. Feed user prompt into 42 MiB Blackboard-Native LM + v14b POPCNT Associative Memory */
+            if (hlen >= 1600) {
+                memmove(hist, hist + 512, (size_t)(hlen - 512) * sizeof(uint16_t));
+                hlen -= 512;
+            }
             char fmt[1200];
             snprintf(fmt, sizeof(fmt), "<|user|>%s\n<|assistant|>", line);
             uint16_t p_ids[512], g_ids[256];
@@ -892,21 +968,50 @@ int main(int argc, char **argv) {
                 if (hlen < 2048) hist[hlen++] = p_ids[k];
                 ctx_advance(tc, model, &cfg, &mt, p_ids[k]);
             }
+
+            uint64_t assoc_us = 0ULL;
+            if (use_assoc && am.count > 0U) {
+                assoc_mem_query(&am, &bc, tok_rank, tree.vocab_size, line, &tc->assoc, &assoc_us);
+            } else {
+                memset(&tc->assoc, 0, sizeof(tc->assoc));
+            }
+            last_assoc = tc->assoc;
+            last_assoc_us = assoc_us;
+
             uint64_t t0 = chat_now_ns(), snll = 0ULL;
             int ng = generate_reply_tokens(
                 model, &tree, &cfg, &mt, &flu, &bbv, tc, hist, &hlen, 2048,
                 g_ids, max_gen > 256 ? 256 : max_gen, mode, M_roll, 8, 20, 1, 1, 1, &rng, &snll
             );
+            /* Always terminate assistant turn cleanly with <|end|>\n so next <|user|> turn has clean boundary */
+            if (tc->chat_role == CHAT_ROLE_ASST) {
+                uint16_t end_t = (uint16_t)cfg.end_id;
+                if (hlen < 2048) hist[hlen++] = end_t;
+                ctx_advance(tc, model, &cfg, &mt, end_t);
+            }
+            {
+                uint16_t nl_t = (uint16_t)cfg.nl_id;
+                if (hlen < 2048) hist[hlen++] = nl_t;
+                ctx_advance(tc, model, &cfg, &mt, nl_t);
+            }
             uint64_t dt_ns = chat_now_ns() - t0;
             uint64_t tps = (dt_ns > 0) ? ((uint64_t)ng * 1000000000ULL / dt_ns) : 0ULL;
             char dec[2048];
             bpe_decode(&bc, g_ids, ng, dec, sizeof(dec), 1);
-            printf("Alien-TM> %s\n  [%d toks | %llu ms | %llu tok/s]\n",
-                   dec, ng, (unsigned long long)(dt_ns / 1000000ULL), (unsigned long long)tps);
+            if (last_assoc.active) {
+                printf("Alien-TM> %s\n  [%d toks | %llu ms | %llu tok/s | %s sim=%u/255 (%llu us)]\n",
+                       dec, ng, (unsigned long long)(dt_ns / 1000000ULL), (unsigned long long)tps,
+                       last_assoc.is_learned ? "/learn" : "POPCNT",
+                       last_assoc.best_sim, (unsigned long long)last_assoc_us);
+            } else {
+                printf("Alien-TM> %s\n  [%d toks | %llu ms | %llu tok/s]\n",
+                       dec, ng, (unsigned long long)(dt_ns / 1000000ULL), (unsigned long long)tps);
+            }
         }
         chat_free_aligned(tc);
     }
 
+    assoc_mem_free(&am);
     chat_free_aligned(g3);
     model_free(model); chat_free_aligned(model);
     free(tok_rank);

@@ -14,12 +14,17 @@ ckpt_*.bin
 data/raw/
 data/train_chat50m.u16
 data/train_chat50m_v13.u16
+data/train_chat25m_v14.u16
 data/val_chat.u16
+data/val_chat_clean.u16
 data/val_edu.u16
 data/val_story.u16
 data/val_reason.u16
 data/val_mix.u16
 data/val_clean_mix.u16
+data/assoc_seed_v14.jsonl
+data/assoc_bank_v14.bin
+assoc_learned.bin
 
 # Python caches & scratch logs
 __pycache__/

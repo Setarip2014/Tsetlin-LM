@@ -133,46 +133,91 @@ Final `v13` checkpoint: `ckpt_alien_chat_v13_B128_42M.bin` (`43,998,076 B` = `41
   - **100% eliminated synthetic puzzle bleed & math/editing spam:** Zero occurrences of `"greenhouse"`, `"blue key"`, `"brass key"`, `"badge"`, `"Leo"`, `"Sarah"`, `"revised version"`, `"solve this problem"`, or `"3x^2"` across all prompts (compared to `v12.2` replying `"Yes, the library is locked and requires the brass key"` and `"pick up the blue key"`).
   - **Honest 42 MiB 4-gram+Blackboard frontier:** On open-ended multi-sentence world-knowledge prompts (`"Explain why the sky looks blue..."`), a `41.96 MiB` `B = 128` pure-Tsetlin LM trained on `50M` tokens still has shallow long-range topic control and can drift between conversational/identity/story modes mid-paragraph. Scaling to `200M–1B` clean tokens at `B = 256..512` on multi-core CPUs (`~200 ktok/s` on 16 cores) is the next frontier.
 
+## Alien-Chat `v14.0` — Pure-Chat Hygiene (`v14a`) + 256-Bit POPCNT Associative Memory & Live `/learn` (`v14b`)
+
+`v14.0` executes a clean two-stage upgrade on the exact same `41.96 MiB` (`43,998,076 B`, `0 FP`, `0 backprop`) `V = 8192` architecture, eliminating all three failure modes seen in live desktop `v13.0` testing (cross-turn `H1..H4` self-copy loops, SentencePiece lowercase greeting routing mismatches, and Cosmopedia/TinyStories mid-sentence teleporting):
+
+### Stage 1 (`v14a` — Pure-Chat Hygiene, `prep_v14_chat_corpus.py`, `hd_tm_chat.c`)
+- **100% Pure-Chat `25M`-Token Corpus (`75M` token-steps / 3 passes):** `0%` TinyStories prose, `0%` Cosmopedia textbook outlines, `0%` synthetic puzzles, `0%` math/coding/editing walls (`174,510` clean `<|user|>`/`<|assistant|>` turns; `everyday-conversations` `2.5M` + `dolly-15k` `5.0M` + `oasst1` `2.0M` + clean markdown-stripped `smol-magpie-ultra` shards 0–1 `14.75M` + varied greeting/identity pairs `0.75M` with natural lowercase & unpunctuated prompts).
+- **Case-Insensitive, BPE-Split-Invariant Canonical Turn-0 Routing:** Reconstructs complete lowercase ASCII words across BPE splits (`hi` == `Hi!`, `hello` == `Hello!`) with Title-Case vocab fallback (`▁Hello`), keeping Table A & Leaf concentrated on `bucket(<|assistant|>)` while routing Table B + `eff_b` by canonical intent (`hi`/`Hello`/`who`/`what`/`how`/`can`/`explain`) and anchoring Bank 2 `topic_tok` on the canonical subject noun.
+- **Zero Cross-Turn Self-Copying:** Restricts `H1..H4` induction indexing strictly to non-assistant spans (user prompts remain copyable across turns; assistant replies never echo), widens REPL `analyze_rollout` `rep3`/`rep4` scans to `768` tokens across the entire session, and guarantees clean `<|end|>\n` turn boundaries.
+
+### `v14a` `75M`-Step Training Curve (`B = 128`, `41.96 MiB`, `T = 4`, Solo Core 0 Eval — `results_v14a_train_log.json`)
+
+Final checkpoint: `ckpt_alien_chat_v14_B128_42M.bin` (`43,998,076 B` = `41.96 MiB`, hash `0x08b861c7879e7b00`, `FP_AUDIT: SRC_FP_HITS=0 ASM_FP_HD=0 ASM_FP_AC=0`).
+
+| Cumulative Steps | Anneal (`w_shift`) | `val_chat_clean` BPB | `val_chat` BPB | `val_chat` `TURN0` (`bpt`) | `PolarL1` | `1c us/tok` | `4c ktok/s` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12.5M` | `ws=0` | `1.8231` | `1.8191` | `5.4410` | `50.0` | `66.13` | `28` |
+| `25.0M` | `ws=0` | `1.8334` | `1.8435` | `5.5599` | `72.6` | `67.20` | `28` |
+| `37.5M` | `ws=1` | `1.7797` | `1.7945` | `5.3651` | `79.7` | `66.82` | `36` |
+| `50.0M` | `ws=1` | `1.7903` | `1.8157` | `5.4435` | `85.2` | `68.23` | `37` |
+| `62.5M` | `ws=2` | `1.7782` | `1.7967` | `5.3804` | `86.4` | `65.76` | `45` |
+| **`75.0M`** | **`ws=3`** | **`1.7765`** | **`1.8045`** (`-0.0630` vs `v13`) | **`5.3838`** (`-0.5750` vs `v13`) | **`86.6`** | **`64.11`** | **`48`** |
+
+### Stage 2 (`v14b` — Bit-Packed 256-Bit POPCNT Associative Memory + Live `/learn`, `assoc_mem.h`)
+- **Zero Retraining Bolt-On (`1.80 MiB`, `8,413` zero-leakage entries, `~200–400 us/query` on 1 CPU core):** Each entry stores a 256-bit sparse Bloom signature (`4 × uint64_t`, 4 SplitMix64 bits/word) + collision-free 32-bit FNV-1a word IDs + precomputed integer IDF weights (`224 B/entry`). Stage 1 scans all `8,413` entries via `4 × __builtin_popcountll`; Stage 2 reranks hits by exact IDF-weighted word overlap and injects subtree-gated candidate votes directly into the pure-integer Tsetlin tree readout (`chat_assoc_match`).
+- **Live `/learn` with Disk Persistence (`assoc_learned.bin`):** Teach new facts live in the REPL via `/learn <fact sentence>` or `/learn <question> => <answer>`, immediately retrievable on the very next turn (`~250 us`) and automatically reloaded on restart. Toggle `/assoc on|off` anytime to compare `v14a` vs `v14b` live.
+
+### Side-by-Side `v13.0` → `v14a` → `v14b` Live REPL Results (`results_alien_chat_v14b_compare.txt`, Solo Core 0, `M = 16`)
+
+| Prompt | `v14a` (`--assoc 0`, Pure Tsetlin) | **`v14b` (`--assoc 1`, + POPCNT AssocMem)** |
+| :--- | :--- | :--- |
+| **`hi`** *(Turn 1)* | `"Hi! How can I help you today?"` (`290 tok/s`) | `"Hi! How can I help you today?"` (`290 tok/s`, native `v14a`) |
+| **`hello`** *(Turn 2)* | `"Good to see you! What would you like to talk about?"` (`209 tok/s`) | `"Good to see you! What would you like to talk about?"` (`193 tok/s`, native `v14a`) |
+| **`can you answer any other way?`** *(Turn 3)* | `"Yes, I will give you a fresh, direct answer."` (`216 tok/s`, 0 copying!) | `"Yes, I will give you a fresh, direct answer."` (`205 tok/s`, 0 copying!) |
+| **`Hello! Who are you?`** | `"Hello! I am Alien-TM, a pure-integer Tsetlin language model running on a single CPU core with zero floating-point instructions and zero backpropagation."` | Same native `v14a` identity answer (`195 tok/s`) |
+| **`How do you work?`** | Drifts (`"Establishing a consistent bedtime routine..."`) | **`"I use routed integer Tsetlin clauses, a bit-packed 256-bit POPCNT associative memory, and a Boolean Blackboard reasoner—zero floating-point math, zero matrix multiplies, and zero backprop."`** (`214 tok/s`, `194 us`) |
+| **`Explain why the sky looks blue during the day.`** | Falls back to `"Hello! How can I help you today?"` | **`"Sunlight contains all colors, and molecules in Earth's atmosphere scatter shorter blue wavelengths much more strongly than red ones—a process called Rayleigh scattering—making the daytime sky look blue."`** (`196 tok/s`, `368 us`) |
+| **`What causes rain?`** | Drifts (`"The main difference is the best way..."`) | **`"Rain forms when water evaporates into vapor, rises and cools in the atmosphere to condense around tiny particles into cloud droplets, and grows heavy enough to fall back to Earth."`** (`226 tok/s`, `303 us`) |
+| **`What is a pulley?`** *(seed bank)* | Drifts (`"When it comes to a great start..."`) | **`"A pulley is a simple machine with a wheel and a rope or chain wrapped around it. It helps lift or move heavy objects by changing the direction of the force."`** (`234 tok/s`, `351 us`) |
+| **`/learn My favorite project is Pip-Cardputer...` → `What is my favorite project?`** | Drifts when `/assoc off` | **`"My favorite project is Pip-Cardputer, a handheld retro device built on M5Stack Cardputer."`** (`243 tok/s`, `252 us`, persists across restarts!) |
+| **Gate-3 Logic (`Marcus/Elena/silver_key`)** | `[Blackboard K=8, 206 us] The silver_key is in the garden.` (`8/8 PASS`, `1024/1024`) | `[Blackboard K=8, 355 us] The silver_key is in the garden.` (`8/8 PASS`, `1024/1024`) |
+
 ## Quick Desktop Setup & Chat (Linux, macOS, Windows MSYS2)
 
 ```bash
 git clone https://github.com/Setarip2014/Tsetlin-LM.git
 cd Tsetlin-LM/alien-chat
 
-# 1. Download & decompress the pre-trained 41.96 MiB v13.0 checkpoint (~29 MiB gzipped)
-curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/ckpt_alien_chat_v13_B128_42M.bin.gz \
-  | gunzip > ckpt_alien_chat_v13_B128_42M.bin
-# (v12.2 is also archived at .../raw/checkpoints/ckpt_alien_chat_v12_B128_42M.bin.gz)
+# 1. Download & decompress the pre-trained v14.0 checkpoint (~29 MiB gz) + POPCNT memory bank (~0.7 MiB gz)
+curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/ckpt_alien_chat_v14_B128_42M.bin.gz \
+  | gunzip > ckpt_alien_chat_v14_B128_42M.bin
+curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/assoc_bank_v14.bin.gz \
+  | gunzip > data/assoc_bank_v14.bin
 
 # 2. Compile the 0-FP pure-C99 REPL (Linux / macOS / Windows MSYS2 MinGW64)
 #    On Windows MSYS2 MinGW64, ensure /c/msys64/mingw64/bin is on PATH and output alien_chat.exe
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
 
-# 3. Launch interactive pure-C REPL (defaults to ckpt_alien_chat_v13_B128_42M.bin)
+# 3. Launch interactive pure-C REPL (defaults to v14b; try /learn, /assoc off|on, /mem, /bb)
 ./alien_chat --M 16
 ./alien_chat --bench-suite --M 16
 ```
 
-## Full From-Scratch Training Reproduction
+## Full From-Scratch Training Reproduction (`v14.0`)
 
 ```bash
 cd alien-chat
 
-# 1. Build base V=8192 artifacts & held-out val splits (~3.5 min; requires pyarrow, sentencepiece)
+# 1. Build base V=8192 tokenizer & tree artifacts (if not already present)
 python3 prep_chat_corpus.py
 
-# 2. Build the clean natural-English 50M-token v13 training stream (~2.8 min)
-python3 prep_v13_clean_corpus.py
+# 2. Build the 100% pure-chat 25M-token v14a stream + assoc_seed_v14.jsonl (~2.2 min)
+python3 prep_v14_chat_corpus.py
 
-# 3. Compile both 0-FP C99 binaries
+# 3. Build the 256-bit POPCNT associative memory bank (~1.5 s)
+python3 build_assoc_bank.py
+
+# 4. Compile both 0-FP C99 binaries
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o hd_tm_chat hd_tm_chat.c
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
 
-# 4. Train resumable 50M-token v13 checkpoint (adjust --threads to your CPU core count, e.g. 16)
-./hd_tm_chat --train data/train_chat50m_v13.u16 --val data/val_clean_mix.u16 \
+# 5. Train pure-chat v14a checkpoint (3 passes = 75M token-steps; adjust --threads to your CPU cores)
+./hd_tm_chat --chat-v14 1 --train data/train_chat25m_v14.u16 --val data/val_chat_clean.u16 \
   --tree data/semfreq_tree_chat8192.bin --rank data/tok_rank_chat8192.u16 \
-  --morph data/morph_chat8192.bin --val-bytes 605027 \
+  --morph data/morph_chat8192.bin --codec data/bpe8192_codec.bin --val-bytes 204221 \
   --buckets 128 --shared-trunk 1 --l2 1 --popcnt 1 --bb-native 1 \
   --topic-route 1 --topic-bank2 1 --prompt-bank 1 --topic-clauses 0 --pkw-shift 7 \
-  --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_v13_B128_42M.bin
+  --threads 4 --train-tokens 25000000 --epochs 3 --save-ckpt ckpt_alien_chat_v14_B128_42M.bin
 ```

@@ -29,6 +29,7 @@
 
 #include "../hd-tm/hd_luts.h"
 #include "../hd-tm/stream_bb_dyn.h"
+#include "bpe_codec.h"
 
 #define MAX_VOCAB         8192
 #define MAX_DEPTH         13
@@ -426,6 +427,7 @@ typedef struct {
     int turn0_vmul, turn0_vreg, turn0_max_vv;
     int topic_w_shift_d;
     int turn0_w_shift_d;
+    int chat_v14;
 
     /* Chat special token IDs */
     int bos_id;
@@ -518,6 +520,7 @@ static void chat_config_defaults(Config *cfg) {
     cfg->turn0_vmul = 10; cfg->turn0_vreg = 4; cfg->turn0_max_vv = 28;
     cfg->topic_w_shift_d = 1;
     cfg->turn0_w_shift_d = 0;
+    cfg->chat_v14 = 0;
 
     cfg->bos_id = 1;
     cfg->eos_id = 2;
@@ -627,6 +630,8 @@ typedef struct {
     int        topic_bank2;
     int        prompt_bank;
     int        topic_clauses;
+    int        chat_v14;
+    const BPECodec *bc;   /* non-owning codec ref for case-insensitive word tracking */
 
     uint16_t  *tok_rank;
     uint16_t  *tok_bucket;
@@ -651,6 +656,23 @@ typedef struct {
     int8_t     pkw_wh[PKW_HEADS][PKW_CTX][MAX_DEPTH];
 } HDModel;
 
+/* Clean flat hook for v14b Bit-Packed POPCNT Associative Memory (0 pointers -> O(1) memcpy) */
+#define USER_MAX_WORDS 32
+#define ASSOC_TOPK     3
+#define ASSOC_MAX_TOK  64
+#define ASSOC_HEADS    4
+
+typedef struct {
+    uint8_t  active;
+    uint8_t  n_hits;
+    uint8_t  best_sim;    /* 0..255 POPCNT overlap score */
+    uint8_t  is_learned;  /* 1 if top hit came from live /learn */
+    uint8_t  boost_max;   /* integer vote ceiling (default 28, learned 48) */
+    uint16_t hit_len[ASSOC_TOPK];
+    uint16_t hit_sim[ASSOC_TOPK];
+    uint16_t hit_toks[ASSOC_TOPK][ASSOC_MAX_TOK];
+} AssocContext;
+
 /*
  * Completely self-contained per-stream / per-thread runtime context.
  * Zero pointers inside -> O(1) cloning via plain memcpy for rollout tree search!
@@ -659,7 +681,7 @@ typedef struct {
     uint16_t tok_lag0, tok_lag1, tok_lag2, tok_lag3;
     DynEntityBB sbb;
 
-    /* Chat turn / role & v12 causal content/topic registers (0 learned bytes) */
+    /* Chat turn / role & v12/v14 causal content/topic registers (0 learned bytes) */
     uint8_t  chat_role;       /* 0=none, 1=user, 2=thought, 3=assistant */
     uint8_t  prev_turn_role;  /* role immediately preceding current turn (USER vs THOUGHT!) */
     uint16_t turn_toks;
@@ -672,6 +694,21 @@ typedef struct {
     uint16_t user_top2_rank;
     uint16_t sal_lag0;        /* most recent salient word anywhere in doc */
     uint16_t sal_lag1;        /* 2nd most recent salient word anywhere in doc */
+
+    /* v14a Case-Insensitive BPE-Split-Invariant User Word Reconstructor (0 learned bytes) */
+    char     cur_word[32];
+    uint8_t  cur_word_len;
+    uint8_t  user_nwords;
+    uint8_t  user_w0_is_greet;
+    uint16_t user_words[USER_MAX_WORDS];
+    uint16_t user_intent_canon;
+    uint16_t user_top_canon;
+    uint16_t user_top_canon_rank;
+    uint16_t user_top2_canon;
+    uint16_t user_top2_canon_rank;
+
+    /* v14b POPCNT Associative Memory Hook (inactive when assoc.active == 0) */
+    AssocContext assoc;
 
     /* v12 Prompt-Keyword Bank (top-8 highest-IDF unique salient words from user turn / doc) */
     uint16_t pkw_tok[PKW_SLOTS];
@@ -1023,6 +1060,7 @@ static void model_init(HDModel *m, const Config *cfg, const DynTree *tr, const u
     m->topic_bank2   = cfg->topic_bank2;
     m->prompt_bank   = cfg->prompt_bank;
     m->topic_clauses = cfg->topic_clauses;
+    m->chat_v14      = cfg->chat_v14;
 
     int l1_bkind[3];
     if (cfg->ctx_mode == CTX_2LAG) {
@@ -1349,7 +1387,19 @@ static inline uint64_t chat_ckpt_flags(const HDModel *m) {
          | ((m->topic_route & 1) << 3)
          | ((m->topic_bank2 & 1) << 4)
          | ((m->prompt_bank & 1) << 5)
-         | ((m->topic_clauses & 1) << 6));
+         | ((m->topic_clauses & 1) << 6)
+         | ((m->chat_v14 & 1) << 7));
+}
+
+static __attribute__((unused)) int peek_chat_ckpt_flags(const char *path, uint64_t *out_flags) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint64_t hdr[16];
+    size_t got = fread(hdr, sizeof(uint64_t), 16, f);
+    fclose(f);
+    if (got != 16 || hdr[0] != (uint64_t)CKPT_MAGIC) return -1;
+    if (out_flags) *out_flags = hdr[12];
+    return 0;
 }
 
 static __attribute__((unused)) int save_chat_ckpt(const char *path, const HDModel *m, uint64_t rng_seed, int last_ep) {
@@ -1530,6 +1580,148 @@ static inline void pkw_insert_tok(ThreadCtx *tc, uint16_t tok, uint16_t rank, ui
     }
 }
 
+static inline void chat_v14_reset_user_words(ThreadCtx *tc, uint16_t rst) {
+    tc->cur_word_len = 0U;
+    tc->user_nwords = 0U;
+    tc->user_w0_is_greet = 0U;
+    tc->user_intent_canon = rst;
+    tc->user_top_canon = rst;
+    tc->user_top_canon_rank = 0U;
+    tc->user_top2_canon = rst;
+    tc->user_top2_canon_rank = 0U;
+    tc->assoc.active = 0U;
+    tc->assoc.n_hits = 0U;
+    tc->assoc.best_sim = 0U;
+    tc->assoc.is_learned = 0U;
+}
+
+static inline int chat_v14_word_eq(const char *w, int len, const char *lit) {
+    int i = 0;
+    while (i < len && lit[i] != '\0') {
+        if (w[i] != lit[i]) return 0;
+        i++;
+    }
+    return (i == len && lit[i] == '\0');
+}
+
+static inline void chat_v14_commit_word(ThreadCtx *tc, const HDModel *m, const Config *cfg) {
+    int len = (int)tc->cur_word_len;
+    tc->cur_word_len = 0U;
+    if (len <= 0 || !m->bc) return;
+    uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
+
+    uint8_t buf[40];
+    buf[0] = 0xE2U; buf[1] = 0x96U; buf[2] = 0x81U;
+    for (int i = 0; i < len; i++) buf[3 + i] = (uint8_t)tc->cur_word[i];
+    int tid = bpe_lookup(m->bc, buf, len + 3);
+    if (tid < 0 && buf[3] >= 'a' && buf[3] <= 'z') {
+        buf[3] = (uint8_t)(buf[3] & ~0x20U);
+        tid = bpe_lookup(m->bc, buf, len + 3);
+        buf[3] = (uint8_t)tc->cur_word[0];
+    }
+    if (tid < 0) tid = bpe_lookup(m->bc, buf + 3, len);
+    if (tid < 0 && buf[3] >= 'a' && buf[3] <= 'z') {
+        buf[3] = (uint8_t)(buf[3] & ~0x20U);
+        tid = bpe_lookup(m->bc, buf + 3, len);
+        buf[3] = (uint8_t)tc->cur_word[0];
+    }
+    uint16_t cid;
+    if (tid >= 0 && tid < m->vocab_size) {
+        cid = (uint16_t)tid;
+    } else {
+        uint64_t h = bpe_fnv1a_bytes(buf + 3, len);
+        int span = m->vocab_size - 263;
+        cid = (uint16_t)(263 + (int)(h % (uint64_t)(span > 1 ? span : 1)));
+    }
+
+    if (tc->user_nwords < USER_MAX_WORDS) {
+        tc->user_words[tc->user_nwords++] = cid;
+    }
+
+    int is_greet = (chat_v14_word_eq(tc->cur_word, len, "hi") ||
+                    chat_v14_word_eq(tc->cur_word, len, "hello") ||
+                    chat_v14_word_eq(tc->cur_word, len, "hey") ||
+                    chat_v14_word_eq(tc->cur_word, len, "howdy"));
+    int is_act = (chat_v14_word_eq(tc->cur_word, len, "who") ||
+                  chat_v14_word_eq(tc->cur_word, len, "what") ||
+                  chat_v14_word_eq(tc->cur_word, len, "how") ||
+                  chat_v14_word_eq(tc->cur_word, len, "why") ||
+                  chat_v14_word_eq(tc->cur_word, len, "where") ||
+                  chat_v14_word_eq(tc->cur_word, len, "when") ||
+                  chat_v14_word_eq(tc->cur_word, len, "can") ||
+                  chat_v14_word_eq(tc->cur_word, len, "could") ||
+                  chat_v14_word_eq(tc->cur_word, len, "explain") ||
+                  chat_v14_word_eq(tc->cur_word, len, "tell") ||
+                  chat_v14_word_eq(tc->cur_word, len, "write") ||
+                  chat_v14_word_eq(tc->cur_word, len, "do") ||
+                  chat_v14_word_eq(tc->cur_word, len, "are"));
+
+    if (tc->user_nwords == 1U) {
+        tc->user_intent_canon = cid;
+        tc->user_w0_is_greet = (uint8_t)is_greet;
+    } else if (tc->user_w0_is_greet && tc->user_nwords <= 4U && is_act) {
+        tc->user_intent_canon = cid;
+        tc->user_w0_is_greet = 0U;
+    }
+
+    uint16_t rk = m->tok_rank[cid];
+    if (len >= 2 && (rk >= 55U || tc->user_top_canon == rst)) {
+        uint16_t eff_rk = (is_greet || is_act) ? (uint16_t)(rk < 60U ? rk : 60U) : rk;
+        if (tc->user_top_canon == rst || eff_rk > tc->user_top_canon_rank) {
+            if (tc->user_top_canon != rst && tc->user_top_canon != cid) {
+                tc->user_top2_canon      = tc->user_top_canon;
+                tc->user_top2_canon_rank = tc->user_top_canon_rank;
+            }
+            tc->user_top_canon      = cid;
+            tc->user_top_canon_rank = eff_rk;
+        } else if (cid != tc->user_top_canon && eff_rk > tc->user_top2_canon_rank) {
+            tc->user_top2_canon      = cid;
+            tc->user_top2_canon_rank = eff_rk;
+        }
+        if (len >= 3 && rk >= 55U && tid >= 0 && tid < m->vocab_size) {
+            pkw_insert_tok(tc, cid, rk, rst);
+        }
+    }
+}
+
+static inline void chat_v14_feed_tok(ThreadCtx *tc, const HDModel *m, const Config *cfg, uint16_t tok) {
+    if (!m->bc || (int)tok >= (int)m->bc->V) return;
+    uint8_t pt = m->bc->piece_type[tok];
+    if (pt == 3U) {
+        uint8_t b = (uint8_t)(tok - m->bc->byte_base_id);
+        if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) {
+            if (tc->cur_word_len < 31U) {
+                tc->cur_word[tc->cur_word_len++] = (char)((b >= 'A' && b <= 'Z') ? (b | 0x20U) : b);
+            }
+        } else {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
+        }
+        return;
+    }
+    if (pt != 0U) {
+        if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
+        return;
+    }
+    const uint8_t *p = m->bc->pool + m->bc->piece_off[tok];
+    int plen = (int)m->bc->piece_len[tok];
+    int i = 0;
+    while (i < plen) {
+        if (i + 2 < plen && p[i] == 0xE2U && p[i + 1] == 0x96U && p[i + 2] == 0x81U) {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
+            i += 3;
+            continue;
+        }
+        uint8_t c = p[i++];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            if (tc->cur_word_len < 31U) {
+                tc->cur_word[tc->cur_word_len++] = (char)((c >= 'A' && c <= 'Z') ? (c | 0x20U) : c);
+            }
+        } else {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
+        }
+    }
+}
+
 static inline void ctx_reset_story(ThreadCtx *tc, const HDModel *m, const Config *cfg) {
     uint16_t rst = (uint16_t)(cfg->eos_id >= 0 ? cfg->eos_id : 0);
     tc->tok_lag0 = tc->tok_lag1 = tc->tok_lag2 = tc->tok_lag3 = rst;
@@ -1545,6 +1737,7 @@ static inline void ctx_reset_story(ThreadCtx *tc, const HDModel *m, const Config
     tc->user_top2_rank  = 0U;
     tc->sal_lag0 = rst;
     tc->sal_lag1 = rst;
+    chat_v14_reset_user_words(tc, rst);
     tc->pkw_n = 0U;
     for (int i = 0; i < PKW_SLOTS; i++) {
         tc->pkw_tok[i]  = rst;
@@ -1669,7 +1862,8 @@ static inline void ctx_advance(
     if (cfg->eos_id >= 0 && (int)tok == cfg->eos_id) {
         ctx_reset_story(tc, m, cfg);
     } else {
-        /* Track chat turn role, provenance (USER vs THOUGHT!), & v12 topic/prompt registers */
+        uint8_t old_role = tc->chat_role;
+        /* Track chat turn role, provenance (USER vs THOUGHT!), & v12/v14 topic/prompt registers */
         if ((int)tok == cfg->user_id) {
             tc->prev_turn_role  = tc->chat_role;
             tc->chat_role       = CHAT_ROLE_USER;
@@ -1680,21 +1874,31 @@ static inline void ctx_advance(
             tc->user_top2_tok   = rst;
             tc->user_top2_rank  = 0U;
             tc->pkw_n           = 0U;
+            chat_v14_reset_user_words(tc, rst);
         } else if ((int)tok == cfg->thought_id) {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
             tc->prev_turn_role = tc->chat_role;
             tc->chat_role      = CHAT_ROLE_THOUGHT;
             tc->turn_toks      = 0U;
         } else if ((int)tok == cfg->asst_id) {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
+            if (tc->user_top_canon == rst) tc->user_top_canon = tc->user_intent_canon;
             tc->prev_turn_role = tc->chat_role;
             tc->chat_role      = CHAT_ROLE_ASST;
             tc->turn_toks      = 0U;
             for (int i = 0; i < (int)tc->pkw_n; i++) tc->pkw_used[i] = 0U;
         } else if ((int)tok == cfg->end_id) {
+            if (tc->cur_word_len > 0U) chat_v14_commit_word(tc, m, cfg);
             tc->prev_turn_role = tc->chat_role;
             tc->chat_role      = CHAT_ROLE_NONE;
             tc->turn_toks      = 0U;
+            tc->assoc.active   = 0U;
         } else {
             if (tc->turn_toks < 65000U) tc->turn_toks++;
+
+            if (tc->chat_role == CHAT_ROLE_USER && m->bc) {
+                chat_v14_feed_tok(tc, m, cfg, tok);
+            }
 
             /* Record continuation after any tracked prompt/doc keyword */
             if ((int)tok >= 7 && (int)tok != cfg->nl_id &&
@@ -1759,12 +1963,16 @@ static inline void ctx_advance(
         tc->prev_is_qmark = (mt && mt->sp[SP_QMARK] >= 0 && (int)tok == mt->sp[SP_QMARK]) ? 1U : 0U;
 
         if (m->induct) {
+            /* v14a Hygiene: restrict H1..H4 indexing strictly to non-assistant spans (user prompts persist across turns, assistant replies never echo) */
+            int allow_index = (!m->chat_v14 || (old_role != CHAT_ROLE_ASST && tc->chat_role != CHAT_ROLE_ASST));
             uint32_t slen = tc->story_len;
             uint32_t gen  = tc->story_gen;
-            if (slen >= 1U) { tc->h1_pos[tc->tok_lag0] = slen; tc->h1_gen[tc->tok_lag0] = gen; }
-            if (slen >= 2U) { uint32_t s2 = ind_hash2(tc->tok_lag1, tc->tok_lag0); tc->h2_pos[s2] = slen; tc->h2_gen[s2] = gen; }
-            if (slen >= 3U) { uint32_t s3 = ind_hash3(tc->tok_lag2, tc->tok_lag1, tc->tok_lag0); tc->h3_pos[s3] = slen; tc->h3_gen[s3] = gen; }
-            if (slen >= 4U) { uint32_t s4 = ind_hash4(tc->tok_lag3, tc->tok_lag2, tc->tok_lag1, tc->tok_lag0); tc->h4_pos[s4] = slen; tc->h4_gen[s4] = gen; }
+            if (allow_index) {
+                if (slen >= 1U) { tc->h1_pos[tc->tok_lag0] = slen; tc->h1_gen[tc->tok_lag0] = gen; }
+                if (slen >= 2U) { uint32_t s2 = ind_hash2(tc->tok_lag1, tc->tok_lag0); tc->h2_pos[s2] = slen; tc->h2_gen[s2] = gen; }
+                if (slen >= 3U) { uint32_t s3 = ind_hash3(tc->tok_lag2, tc->tok_lag1, tc->tok_lag0); tc->h3_pos[s3] = slen; tc->h3_gen[s3] = gen; }
+                if (slen >= 4U) { uint32_t s4 = ind_hash4(tc->tok_lag3, tc->tok_lag2, tc->tok_lag1, tc->tok_lag0); tc->h4_pos[s4] = slen; tc->h4_gen[s4] = gen; }
+            }
             tc->ind_hist[slen & m->ind_wmask] = tok;
             tc->story_len = slen + 1U;
         }
@@ -2043,6 +2251,9 @@ typedef struct {
     int ind_cand[IND_HEADS];
     int pkw_cand[PKW_HEADS];
     int pkw_cb;
+    int assoc_cand[ASSOC_HEADS];
+    int assoc_wt[ASSOC_HEADS];
+    int assoc_n;
     DynBBQuery bbq;
     int v_pred;
 } ChatStep;
@@ -2101,6 +2312,8 @@ static inline void chat_resolve_routing(
     uint16_t topic = rst;
     if (tc->chat_role == CHAT_ROLE_ASST && tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
         topic = (uint16_t)cfg->thought_id;
+    } else if (m->chat_v14 && tc->chat_role == CHAT_ROLE_ASST && tc->user_top_canon != rst) {
+        topic = tc->user_top_canon;
     } else if ((tc->chat_role == CHAT_ROLE_ASST || tc->chat_role == CHAT_ROLE_THOUGHT) &&
                tc->user_top_tok != rst) {
         topic = tc->user_top_tok;
@@ -2126,16 +2339,58 @@ static inline void chat_resolve_routing(
     }
 
     /*
-     * v12.2 Clean Low-Entropy Turn-Provenance Routing:
-     *  - Preserves 100% of mid-text (b0, b1) routing (zero punctuation/syntax fragmentation).
-     *  - At <|assistant|> after <|user|>: keeps eff_b = user_id (1-value dense provenance,
-     *    zero sparsity!) and preserves eff_c = l2 ('?'/'!'/'.'), routing Table B to bucket(l2)
-     *    instead of constant <0x0A>.
-     *  - At <|assistant|> after <|thought|>: isolates completely into eff_b = thought_id and
-     *    bucket(thought_id), so synthetic reasoning answers never bleed into normal chat.
-     *  - At reply token 1 (l1 == asst_id / thought_id): replaces constant <0x0A> in eff_c
-     *    with exact turn provenance (thought_id vs user_id).
+     * v14a Zero-Starvation Case-Insensitive Turn-0/Turn-1 Routing:
+     *  - At <|assistant|> after <|user|>: keeps Table A and Leaf concentrated on
+     *    bucket(<|assistant|>) (100% of chat turns share fluent opening clauses!),
+     *    while routing Table B + eff_b by canonical lowercase intent word (hi/Hello/
+     *    who/what/how/why/can/explain...) and anchoring Bank 2 topic_tok on canonical
+     *    highest-IDF subject word. Makes "hi" == "Hi!" and "hello" == "Hello!" identical
+     *    without scattering Turn-0 into 128x128 starved bucket pairs!
+     *  - At Turn 1 (l1 == <|assistant|>): keeps Table B concentrated on <|assistant|>
+     *    while feeding canonical intent into eff_c and canonical topic into topic_tok.
      */
+    if (m->chat_v14) {
+        if ((int)l0 == cfg->asst_id) {
+            if (tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
+                st->eff_b = (uint16_t)cfg->thought_id;
+                st->eff_c = (tc->sal_lag0 != rst) ? tc->sal_lag0 : l2;
+                st->b0 = (int)m->tok_bucket[cfg->thought_id];
+                st->b1 = (int)m->tok_bucket[st->eff_c];
+                st->b_lf = (int)m->tok_leaf_bucket[l0];
+            } else {
+                uint16_t u_int  = (tc->user_intent_canon != rst) ? tc->user_intent_canon : (uint16_t)cfg->user_id;
+                uint16_t u_top  = (tc->user_top_canon    != rst) ? tc->user_top_canon    : u_int;
+                st->eff_b = u_int;
+                st->eff_c = u_top;
+                st->eff_d = (uint16_t)cfg->user_id;
+                st->topic_tok = u_top;
+                st->b0 = (int)m->tok_bucket[l0];
+                st->b1 = (int)m->tok_bucket[u_int];
+                st->b_lf = (int)m->tok_leaf_bucket[l0];
+            }
+            return;
+        }
+        if ((int)l1 == cfg->asst_id) {
+            if (tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
+                st->eff_c = (uint16_t)cfg->thought_id;
+                st->b0 = (int)m->tok_bucket[l0];
+                st->b1 = (int)m->tok_bucket[cfg->thought_id];
+                st->b_lf = (int)m->tok_leaf_bucket[l0];
+            } else {
+                uint16_t u_int = (tc->user_intent_canon != rst) ? tc->user_intent_canon : (uint16_t)cfg->user_id;
+                uint16_t u_top = (tc->user_top_canon    != rst) ? tc->user_top_canon    : u_int;
+                st->eff_c = u_int;
+                st->eff_d = u_top;
+                st->topic_tok = u_top;
+                st->b0 = (int)m->tok_bucket[l0];
+                st->b1 = (int)m->tok_bucket[l1];
+                st->b_lf = (int)m->tok_leaf_bucket[l0];
+            }
+            return;
+        }
+    }
+
+    /* v12.2 / v13 Clean Low-Entropy Turn-Provenance Routing (legacy compatibility) */
     if ((int)l0 == cfg->asst_id) {
         if (tc->prev_turn_role == CHAT_ROLE_THOUGHT) {
             st->eff_b = (uint16_t)cfg->thought_id;
@@ -2379,9 +2634,102 @@ static inline int chat_add_bb_l2_vv(
         }
     }
 
+    /* v14b Bit-Packed POPCNT Associative Memory subtree-gated pointers (0 overhead in v14a!) */
+    if (st->assoc_n > 0) {
+        int vv_as = 0;
+        for (int h = 0; h < st->assoc_n; h++) {
+            int vc = st->assoc_cand[h];
+            if (vc >= 0 && (int)tr->path_nodes[(size_t)vc * (size_t)D_tree + (size_t)d] == node) {
+                int w = st->assoc_wt[h];
+                vv_as += tr->path_bits[(size_t)vc * (size_t)D_tree + (size_t)d] ? w : -w;
+            }
+        }
+        if (vv_as < -96) vv_as = -96;
+        if (vv_as >  96) vv_as =  96;
+        vv += vv_as;
+    }
+
     if (vv < -THRESH_T) vv = -THRESH_T;
     if (vv >  THRESH_T) vv =  THRESH_T;
     return vv;
+}
+
+static inline void chat_assoc_match(
+    const ThreadCtx *tc,
+    const Config *cfg,
+    ChatStep *st
+) {
+    st->assoc_n = 0;
+    if (!tc->assoc.active || tc->assoc.n_hits == 0U || tc->chat_role != CHAT_ROLE_ASST) return;
+
+    int nh = (int)tc->assoc.n_hits;
+    if (nh > ASSOC_TOPK) nh = ASSOC_TOPK;
+    int bmax = (int)tc->assoc.boost_max;
+    if (bmax <= 0) bmax = 36;
+
+    uint16_t l0 = tc->tok_lag0, l1 = tc->tok_lag1, l2 = tc->tok_lag2;
+    int ttok = (int)tc->turn_toks;
+
+    for (int k = 0; k < nh; k++) {
+        int hlen = (int)tc->assoc.hit_len[k];
+        if (hlen <= 0) continue;
+        int sim = (int)tc->assoc.hit_sim[k];
+        int base_w = (bmax * sim) / 255;
+        if (base_w <= 2) continue;
+
+        int cand = -1;
+        int wt = 0;
+        if (ttok == 0) {
+            cand = (int)tc->assoc.hit_toks[k][0];
+            wt = base_w;
+        } else {
+            /* Longest exact suffix match (exact prefix -> 3-gram -> 2-gram -> 1-gram at ttok<=2) */
+            const uint16_t *ht = tc->assoc.hit_toks[k];
+            int best_ord = 0;
+            int best_pref = 0;
+            for (int j = 0; j < hlen; j++) {
+                if (ht[j] != l0) continue;
+                int ord = 1;
+                if (ttok >= 2 && j >= 1 && ht[j - 1] == l1) {
+                    ord = 2;
+                    if (ttok >= 3 && j >= 2 && ht[j - 2] == l2) ord = 3;
+                }
+                if (ord == 1 && ttok > 2) continue;
+                int is_pref = (j == ttok - 1) ? 1 : 0;
+                if (ord > best_ord || (ord == best_ord && is_pref >= best_pref)) {
+                    best_ord = ord;
+                    best_pref = is_pref;
+                    if (j + 1 < hlen) {
+                        cand = (int)ht[j + 1];
+                    } else if ((ord >= 2 || (is_pref && ttok == hlen)) && (tc->assoc.is_learned || k == 0)) {
+                        cand = cfg->end_id;
+                    }
+                }
+            }
+            if (cand >= 0) {
+                if (best_ord >= 3 || (best_pref && best_ord >= 2)) wt = base_w;
+                else if (best_pref && ttok == 1)                   wt = (base_w * 7) >> 3;
+                else if (best_ord == 2)                            wt = (base_w * 3) >> 2;
+                else                                               wt = base_w >> 1;
+            }
+        }
+
+        if (cand >= 0 && wt > 0) {
+            int found = 0;
+            for (int i = 0; i < st->assoc_n; i++) {
+                if (st->assoc_cand[i] == cand) {
+                    if (wt > st->assoc_wt[i]) st->assoc_wt[i] = wt;
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found && st->assoc_n < ASSOC_HEADS) {
+                st->assoc_cand[st->assoc_n] = cand;
+                st->assoc_wt[st->assoc_n]   = wt;
+                st->assoc_n++;
+            }
+        }
+    }
 }
 
 static inline int chat_full_node_vv(
@@ -2407,6 +2755,7 @@ static inline void chat_eval_step(
     const uint16_t *sig_lut = chat_get_sig_lut(cfg->sig_mode);
 
     chat_resolve_routing(m, cfg, mt, tc, st);
+    chat_assoc_match(tc, cfg, st);
 
     st->n_kw_act = 0;
     st->is_user_turn0 = (tc->chat_role == CHAT_ROLE_ASST &&
@@ -4145,6 +4494,7 @@ int main(int argc, char **argv) {
     const char *tree_path  = "data/semfreq_tree_chat8192.bin";
     const char *rank_path  = "data/tok_rank_chat8192.u16";
     const char *morph_path = "data/morph_chat8192.bin";
+    const char *codec_path = "data/bpe8192_codec.bin";
     const char *load_ckpt  = NULL;
     const char *save_ckpt  = NULL;
     const char *arm_name   = "chat_run";
@@ -4170,6 +4520,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--prompt-bank") == 0 && i + 1 < argc) cfg.prompt_bank = atoi(argv[++i]);
         else if (strcmp(argv[i], "--pkw-shift") == 0 && i + 1 < argc) cfg.pkw_shift = atoi(argv[++i]);
         else if (strcmp(argv[i], "--topic-clauses") == 0 && i + 1 < argc) cfg.topic_clauses = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--chat-v14") == 0 && i + 1 < argc) cfg.chat_v14 = atoi(argv[++i]);
         else if (strcmp(argv[i], "--topic-w-shift-d") == 0 && i + 1 < argc) cfg.topic_w_shift_d = atoi(argv[++i]);
         else if (strcmp(argv[i], "--turn0-w-shift-d") == 0 && i + 1 < argc) cfg.turn0_w_shift_d = atoi(argv[++i]);
         else if (strcmp(argv[i], "--w-shift") == 0 && i + 1 < argc) cfg.w_shift = atoi(argv[++i]);
@@ -4188,6 +4539,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--tree") == 0 && i + 1 < argc) tree_path = argv[++i];
         else if (strcmp(argv[i], "--rank") == 0 && i + 1 < argc) rank_path = argv[++i];
         else if (strcmp(argv[i], "--morph") == 0 && i + 1 < argc) morph_path = argv[++i];
+        else if (strcmp(argv[i], "--codec") == 0 && i + 1 < argc) codec_path = argv[++i];
         else if (strcmp(argv[i], "--val-bytes") == 0 && i + 1 < argc) val_bytes = strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--nl-id") == 0 && i + 1 < argc) cfg.nl_id = atoi(argv[++i]);
         else if (strcmp(argv[i], "--load-ckpt") == 0 && i + 1 < argc) load_ckpt = argv[++i];
@@ -4211,6 +4563,16 @@ int main(int argc, char **argv) {
         have_mt = 1;
     }
 
+    BPECodec bc;
+    int have_bc = 0;
+    if (cfg.chat_v14) {
+        if (bpe_codec_load(&bc, codec_path) != 0) {
+            fprintf(stderr, "ERROR: cannot load BPE codec %s for --chat-v14\n", codec_path);
+            return 1;
+        }
+        have_bc = 1;
+    }
+
     size_t n_val = 0;
     uint16_t *val_toks = load_u16_slice(val_path, 0, 0, &n_val);
     if (!val_toks) return 1;
@@ -4224,6 +4586,7 @@ int main(int argc, char **argv) {
 
     HDModel *model = (HDModel *)chat_alloc_aligned_zero(64, sizeof(HDModel));
     model_init(model, &cfg, &tree, tok_rank);
+    if (have_bc) model->bc = &bc;
 
     uint64_t rng_seed = cfg.seed ? cfg.seed : 1ULL;
     int last_ep = cfg.start_epoch - 1;
@@ -4288,6 +4651,7 @@ int main(int argc, char **argv) {
     printf("TOPIC_BANK2=%d\n", cfg.topic_bank2);
     printf("PROMPT_BANK=%d\n", cfg.prompt_bank);
     printf("TOPIC_CLAUSES=%d\n", cfg.topic_clauses);
+    printf("CHAT_V14=%d\n", cfg.chat_v14);
     printf("THREADS=%d\n", cfg.threads);
     printf("TRAIN_TOKENS=%llu\n", (unsigned long long)n_train);
     printf("EPOCHS=%d\n", cfg.epochs);
@@ -4332,6 +4696,7 @@ int main(int argc, char **argv) {
 
     model_free(model); chat_free_aligned(model);
     free(val_toks); free(train_toks); free(tok_rank);
+    if (have_bc) bpe_codec_free(&bc);
     if (have_mt) free_morph_table(&mt);
     free_dyn_tree(&tree);
     return 0;

@@ -1,0 +1,69 @@
+Alien-Chat v14 ready (0 FP, 0 backprop): model=43998076 B (ep=6, load=125ms), Gate-3 Reasoner=35592 B (init=105ms), VetoCritics=3840 B, hash=0x08b861c7879e7b00
+
+====================================================================
+  Alien-Chat v13 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)
+  Commands: /reset  /mode rollout|sample|greedy  /M <N>  /bb  /quit
+====================================================================
+
+You> Alien-TM> Hi! How can I help you today?
+  [9 toks | 31 ms | 290 tok/s]
+
+You> Alien-TM> Good to see you! What would you like to talk about?
+  [13 toks | 62 ms | 209 tok/s]
+
+You> Alien-TM> Yes, I will give you a fresh, direct answer.
+  [12 toks | 55 ms | 216 tok/s]
+
+You> [EntityBB: slots=1 named=0 role=1 gender_mask=0x0 pos=65 | PromptBank=4 | v14 intent='can' top='answer' assoc=0]
+  Slot_0: 'fresh' (kind=2 gender=0 mentions=1)
+  Pkw_0: 'answer' (rank=1552 used=1)
+  Pkw_1: 'way' (rank=365 used=0)
+  Pkw_2: 'any' (rank=243 used=0)
+  Pkw_3: 'other' (rank=173 used=0)
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> Hello! I am Alien-TM, a pure-integer Tsetlin language model. Unlike neural Transformers, I'll need to consider:
+
+Another approach is to create aed in the 19th century.
+  [55 toks | 293 ms | 187 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> Approaching data.
+
+One of the most important thing is to create a sense of unease. For example, instead of saying " your work. I've got a reputation for that, I'd like to write a story that like to talk about?
+  [58 toks | 318 ms | 182 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> Hello! How can I help you today?
+  [9 toks | 34 ms | 257 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> The main difference is the key to unlocking the secrets of the world you're, but I'm not sure what to expect.
+  [28 toks | 151 ms | 185 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> Here's a possible direction to consider:
+
+Another approach is to create a sense of self, but it's essential to have a wide variety of fruits, vegetables, and the pace of the most important thing to focus on the self-compassD throughC thator.
+
+They are a few ideas to get you started:
+
+Imagine a world where magic is a crucial aspect of storytelling, or try a logic puzzle
+  [96 toks | 524 ms | 183 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> Alien-TM> I am Alien-TM, a pure-integer Tsetlin assistant. What can I help you today?
+  [25 toks | 114 ms | 217 tok/s]
+
+You> [Context & Entity Blackboard reset]
+
+You> [Blackboard K=8, 206 us] Defeasible ObjLoc(silver_key) -> garden (holder=none, slots=4).
+Alien-TM> The silver_key is in the garden.
+
+You> 
