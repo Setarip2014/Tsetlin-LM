@@ -2371,6 +2371,7 @@ static uint64_t hash_ctx_pool(uint64_t h, const ContextPool *cp) {
 
 /* ---------- Main ---------- */
 
+#ifndef CONCEPT_TM_NO_MAIN
 int main(int argc, char **argv) {
     const char *arm = "concept_tm";
     const char *data_dir = "data";
@@ -2718,3 +2719,4 @@ int main(int argc, char **argv) {
     free(val_toks);
     return 0;
 }
+#endif /* CONCEPT_TM_NO_MAIN */

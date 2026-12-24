@@ -119,3 +119,36 @@ Four surgical pure-integer (`0 FP`, `ASM_FP=0`) upgrades to `tm_ctx`:
 
 **Wall 2.5 Verdict (GO → Wall 3):** Pure concept-routed `tm_ctx` (`w25_tm_ctx_masked_moe_6m`, `c3_w25_moe_cons1_600k`) passes both GO criteria cleanly — lifting masked bit overlap to **`11.49/32`** at **`8.91 µs/tok`** (**`11.96×` faster than FP32 CBOW**), pushing masked-target zero-shot accuracy to **`44.33–45.21%`**, and **beating FP32 Adam on 3-domain continual retention (`8.87` vs `8.11` Avg, `+0.02/+0.02` vs `+4.50/+2.37` forgetting, `16.3×` faster training, `11.1×` faster decode)**.
 
+---
+
+## Codebook-Resolution Upgrade (`105M` Diverse Corpus, `cb_build.c`, `results_cb*.json`)
+
+To address the TinyStories co-hyponym ceiling (`cat/squirrel=18 > cat/kitten=13`, `whale/frog=14 > whale/fish=13`), `cb_build.c` (`0 FP`, `ASM_FP=0`, strict `-Werror`) builds explicit integer co-occurrence matrices over a **`105,131,793`-token** diverse corpus (`prep_wide_corpus.py`: `10M` TinyStories-mix + `45M` FineWeb-Edu + `35M` Wikipedia + `15M` UltraChat; `15.09%` `<unk>` under the TinyStories-derived `V=8192` vocabulary) and tests four integer weighting families (`w0` linear, `w1` sublinear `1+ilog2(c)`, `w2` integer Q8 PPMI with `c^(3/4)` smoothing, `w3` PPMI × sublinear count) and directional layouts (`a0` symmetric 16+16 vs `a1` 4-quarter directional left/right bands).
+
+> **Format note:** All codebooks preserve the drop-in `CB51` `M=512, K=32` (`64 B/word`) layout so every downstream consumer (`concept_tm`, `kv_attn_tm`, `unified_tm`) consumes them without schema changes; `M=1024, K=48..64` was **not** tested. `ts_w0_a0` bit-exactly reproduces `cb_simhash2_10m.bin` (`WEIGHT_HASH = 0x096209d180918ea5`).
+
+### Intrinsic Resolution & Downstream Transfer (`results_cb_*.json`, `results_cbw3_*.json`)
+
+| Arm | Corpus | Weight / Layout | Build CPU | Syn AUROC | Strict 1/5 | B→A 1-NN | Triples | W2 Para AUROC | W2 8-Cls ZS | W3 T1 (`t0`) | W3 T2 2-hop | W3 3-hop |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `ts_w0_a0` (`simhash2_10m` ref) | 10M TS | Linear / sym | 16.8s | 0.8807 | 682 | 714 | 3/12 | 0.7712 | 76.26% | **74.66%** (36.1%) | **66.33%** | 52.00% |
+| `ts_w0_a1` | 10M TS | Linear / asym | 17.3s | 0.8897 | 764 | **774** | 6/12 | 0.7491 | **76.37%** | 58.83% | 45.66% | 52.00% |
+| `wide_w0_a0` | 105M wide | Linear / sym | 30.4s | 0.9161 | 776 | 574 | 3/12 | — | — | 58.66% | 44.00% | 51.25% |
+| `wide_w0_a1` | 105M wide | Linear / asym | 26.1s | 0.9126 | **800** | 663 | 5/12 | — | — | 48.83% | 45.16% | 48.25% |
+| `wide_w1_a0` | 105M wide | Sublin TF / sym | 30.1s | 0.8238 | 776 | 690 | 6/12 | — | — | — | — | — |
+| `wide_w2_a0` | 105M wide | PPMI / sym | 31.3s | 0.9077 | 717 | 611 | 5/12 | — | — | — | — | — |
+| **`wide_w3_a0` (Intrinsic Winner)** | **105M wide** | **PPMI×TF / sym** | **32.2s** | **0.9275** | **800** | **757** | **7/12** | **0.8498** | 69.46% | 63.16% (44.4%) | 46.50% | 49.25% |
+| `wide_w3_a0_r0` (1-hop) | 105M wide | PPMI×TF / sym | 26.5s | 0.9146 | 752 | 649 | **8/12** | — | — | 49.00% | 45.00% | 48.75% |
+| `wide_w3_a1` | 105M wide | PPMI×TF / asym | 27.3s | 0.8965 | 741 | 660 | 5/12 | 0.7816 | 64.41% | 54.00% (**48.1%**) | 45.16% | **53.25%** |
+
+### Honest Trade-Off Diagnosis
+- **Clear intrinsic & hypernym wins (`wide_w3_a0`, `32.2s` on 105M tokens, `0 FP`):** Beats both `cb_simhash2_10m.bin` (`0.8807 → 0.9275`) and binarized FP32 Backprop SGNS (`0.9195`) on synonym AUROC, lifts zero-word-overlap paraphrase AUROC from `0.7712 → 0.8498`, raises strict 1-of-5 wins `682 → 800`, and flips 4 sibling-vs-synonym triples (`whale/fish 7 > frog 3`, `dog/puppy 13 > squirrel 11`, `rabbit/bunny 14 > fox 8`, `house/home 7 > school 6`, total `7/12`, though `cat/kitten 12 < squirrel 16` and `mom/mother 7 < dad 19` remain). Crucially, it fixes hypernym geometry for open prose and category synthesis (`animal→animals` / `vehicle→vehicles`).
+- **Honest downstream regression on TinyStories-style Wall 3 retrieval:** Because `wide_w3_a0` computes PPMI over formal encyclopedic prose (`80M` FineWeb-Edu + Wikipedia), raw pairwise bit overlap on storybook synonym pairs drops (`SYN_OV` `9.98 → 8.05`; e.g., `bike/bicycle` `27 → 10`, `hat/scarf` `20 → 10`). On untuned `kv_attn_tm`, this improves animal retrieval `t0` (`36.1% → 44.4%`, and `48.1%` / `50.0%` at `W=2048` with `wide_w3_a1`), while regressing aggregate Wall 3 T1 (`74.66% → 63.16%`) and T2 2-hop (`66.33% → 46.50%`). Both `cb_wide_w3_a0.bin` and `cb_simhash2_10m.bin` are therefore ablated directly in `../unified-tm/`.
+
+```bash
+# Reproduce the 105M-word codebook upgrade
+python3 prep_wide_corpus.py
+gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native cb_build.c -o cb_build
+bash run_cb_grid.sh
+bash run_cb_downstream.sh
+```

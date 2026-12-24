@@ -1,0 +1,22 @@
+{
+ "lat_4gram": {
+  "model_bytes": 10582924,
+  "W512_us_per_tok": 9.35,
+  "W2048_us_per_tok": 9.33
+ },
+ "lat_ctx": {
+  "model_bytes": 13008652,
+  "W512_us_per_tok": 18.45,
+  "W2048_us_per_tok": 18.17
+ },
+ "lat_full_k1": {
+  "model_bytes": 14201612,
+  "W512_us_per_tok": 38.6,
+  "W2048_us_per_tok": 86.65
+ },
+ "lat_full_k2": {
+  "model_bytes": 14201612,
+  "W512_us_per_tok": 49.54,
+  "W2048_us_per_tok": 129.47
+ }
+}

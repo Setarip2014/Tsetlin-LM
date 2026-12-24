@@ -4,3 +4,5 @@ baseline_concept_nn
 data/
 *.bin
 *.o
+cb_build
+logs_cb*.txt

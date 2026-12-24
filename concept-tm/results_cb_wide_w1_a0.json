@@ -1,0 +1,18 @@
+{
+  "arm": "wide_w1_a0",
+  "data": "data/wide_train.u16",
+  "tokens": 105131793,
+  "weight": 1,
+  "asym": 0,
+  "reflective": 1,
+  "win": 4,
+  "train_ms": 30100,
+  "codebook_hash": "0xaaabfc266648ac5b",
+  "syn_auroc_x10000": 8238,
+  "syn_strict_x1000": 776,
+  "b2a_1nn_x1000": 690,
+  "b2a_centroid_x1000": 537,
+  "triple_wins": 6,
+  "triples": 12,
+  "eval_only": false
+}

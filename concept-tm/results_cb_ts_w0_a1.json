@@ -1,0 +1,18 @@
+{
+  "arm": "ts_w0_a1",
+  "data": "data/train_words.u16",
+  "tokens": 10000000,
+  "weight": 0,
+  "asym": 1,
+  "reflective": 1,
+  "win": 4,
+  "train_ms": 17311,
+  "codebook_hash": "0xf28128ec50327d00",
+  "syn_auroc_x10000": 8897,
+  "syn_strict_x1000": 764,
+  "b2a_1nn_x1000": 774,
+  "b2a_centroid_x1000": 722,
+  "triple_wins": 6,
+  "triples": 12,
+  "eval_only": false
+}

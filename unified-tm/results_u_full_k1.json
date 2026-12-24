@@ -1,0 +1,14 @@
+{
+  "arm": "u_full_k1",
+  "use_ctx": 1, "use_kv": 1, "ticks": 1, "train_W": 512, "B": 64, "C": 64, "wlog": 20, "nclog": 22,
+  "consolidate": 0, "model_bytes": 14201612, "codebook": "../concept-tm/data/cb_wide_w3_a0.bin", "seed": 42,
+  "train_tokens": 6057801, "train_ms": 467749, "ctx_train_ms": 63240,
+  "val": {
+  "W512": {"bits_q16": 149912628284, "bytes": 1826950, "ntok": 307108, "bpb_x10000": 12520, "bpt_x10000": 74484, "rec_bpb_x10000": 15557, "rec_ntok": 52436, "content_bpb_x10000": 15716, "ns_per_tok": 37674, "copy_hit": [11086, 5720, 3410, 0], "copy_ok": [153564, 275887, 306328, 0]}
+,
+  "W2048": {"bits_q16": 150661124468, "bytes": 1826950, "ntok": 307108, "bpb_x10000": 12583, "bpt_x10000": 74856, "rec_bpb_x10000": 15140, "rec_ntok": 52436, "content_bpb_x10000": 15799, "ns_per_tok": 87777, "copy_hit": [13260, 5938, 3481, 0], "copy_ok": [192500, 277958, 306332, 0]}
+  },
+  "gen": [{"type": 0, "n": 300, "greedy": 132, "top5": 148, "m_veto": 88, "cat3": 0, "q0_hit": 161, "q1_hit": 0, "ans_bits_q16": 160279993}, {"type": 1, "n": 300, "greedy": 15, "top5": 17, "m_veto": 12, "cat3": 0, "q0_hit": 22, "q1_hit": 0, "ans_bits_q16": 242434617}, {"type": 2, "n": 300, "greedy": 87, "top5": 199, "m_veto": 45, "cat3": 104, "q0_hit": 0, "q1_hit": 0, "ans_bits_q16": 110943383}],
+  "gen_ms": 5166,
+  "weight_hash": "0x0efb6290c9137785"
+}

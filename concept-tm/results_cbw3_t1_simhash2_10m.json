@@ -1,0 +1,8 @@
+{
+  "mode": "kv_tm", "B": 32, "H": 4, "C": 24, "K": 1, "epochs": 4,
+  "footprint_bytes": 3782656, "train_ms": 1653, "polar_x100": 1119, "inc_x100": 68,
+  "val_acc_x100": 8325, "val_ov_x100": 2777,
+  "test_acc_x100": 7466, "test_ov_x100": 2579, "test_scan_ns": 68564, "test_tot_ns": 99296,
+  "test2_acc_x100": 6133, "test2_ov_x100": 2200, "test2_scan_ns": 151437, "test2_tot_ns": 270373,
+  "weight_hash": "0x7cc348974e0e1c86"
+}
