@@ -1,0 +1,6 @@
+# Compiled binaries, generated datasets, and codebooks
+concept_tm
+baseline_concept_nn
+data/
+*.bin
+*.o
