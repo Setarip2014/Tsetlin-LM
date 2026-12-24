@@ -588,10 +588,14 @@ typedef struct {
     int num_buckets;
     int C;
     int b0; /* Bank 0: [0..b0) = (ch0, ch1); Bank 1: [b0..C) = (ch2, ch3) */
+    int zstatic_mode;
+    int z_conj_mask; /* in zstatic_mode: clause is 2-lit conjunction if (c & z_conj_mask) == z_conj_mask (e.g. 1->50%, 3->25%, -1->0%) */
+    int w_bits;      /* 4: packed int4 [-7..+7] (256 B/clause); 8: int8 [-63..+63] (512 B/clause) */
     uint16_t *clause_idx;      /* [B * C * 16] */
     int8_t   *ta_pos;          /* [B * C * 16] */
-    int8_t   *ta_neg;          /* [B * C * 16] */
+    int8_t   *ta_neg;          /* [B * C * 16] (unused in zstatic_mode) */
     uint8_t  *w_i4;            /* [B * C * (CONCEPT_M / 2)] packed int4 [-7..+7] (+8 bias) */
+    int8_t   *w_i8;            /* [B * C * CONCEPT_M] int8 [-63..+63] when w_bits == 8 */
     uint16_t *inc_pos;         /* [B * C] */
     uint16_t *inc_neg;         /* [B * C] */
     uint16_t *pre4;            /* [B * C * 4] L1-resident tol=0 prefilter */
@@ -604,24 +608,54 @@ typedef struct {
     int C_trunk;
     int causal;
     int slow_sh;
+    int ctx_zstatic;           /* 0: HV[tok] (Wall 2), 1: z_static 32/512 sparse concepts (Wall 2.5) */
+    int route_concept;         /* 0: raw token id, 1: concept medoids, 2: concept + z_slow topic routing */
+    int cons_thresh;           /* consolidation polarity threshold (default 96 in Wall 2, 48 in Wall 2.5) */
+    int z_conj_mask;
+    int w_bits;                /* 4 or 8 */
+    int z_basis;               /* 1: full 4-slot 1-literal int8 z_static basis (1.00 MiB, 0 blind spots!) */
+    int lex_top;               /* 0 or e.g. 512: optional direct 1-literal int8 lexical anchors for top-K l1/r1 */
+    int w_shift;               /* stochastic update subsampling shift (0=all, 2=1/4 rows + annealing!) */
 
-    /* Deterministic 2048-bit token HVs (NOT learned parameters) */
+    /* Deterministic 2048-bit token HVs (NOT learned parameters; used when ctx_zstatic == 0) */
     uint8_t *hv_bit0;          /* [VOCAB_SIZE * ROW_STRIDE] */
     uint8_t *hv_bit1;          /* [VOCAB_SIZE * ROW_STRIDE] rot1 */
     uint8_t *hv_bit2;          /* [VOCAB_SIZE * ROW_STRIDE] rot2 */
     int8_t  *hv_sgn;           /* [VOCAB_SIZE * HV_DIM] */
 
-    /* Rolling slow context bundle */
+    /* Unpacked z_static concept bitboards for O(1) pre4 clause evaluation (ctx_zstatic == 1) */
+    uint8_t  *z_bit;           /* [VOCAB_SIZE * ROW_STRIDE] (only [0..511] active, [SENTINEL_IDX]=0) */
+    uint16_t *z_act_idx;       /* [VOCAB_SIZE * CONCEPT_K] pre-indexed active bit IDs */
+    uint8_t   z_act_cnt[VOCAB_SIZE];
+
+    /* Pure-integer concept medoid prototypes for concept-signature MoE routing */
+    uint64_t  proto_codes[MAX_BUCKETS][CONCEPT_WORDS];
+    uint8_t   z_bkt[VOCAB_SIZE];
+    int       protos_ready;
+
+    /* Rolling slow context bundle (HV space when ctx_zstatic==0; Concept space when ctx_zstatic==1) */
     int16_t  acc_slow[HV_DIM];
     uint8_t  x_slow[ROW_STRIDE];
     int      rot_slow;
+    int32_t  acc_zslow[CONCEPT_M];
+    uint64_t z_slow_code[CONCEPT_WORDS];
+    uint8_t  z_slow[ROW_STRIDE];
+    int      z_slow_bkt;
 
-    /* 3 Clause Pools: Shared Trunk + Table A (Lag-1 routed) + Table B (Lag-2 or Right-1 routed) */
+    /* Optional full 4-slot 1-literal z_static basis: [4 * 512 * 512] int8 + [4 * 512] maturity */
+    int8_t  *z_basis_w;
+    int8_t  *z_basis_ta;
+
+    /* Optional direct lexical anchors for immediate l1/r1 (or l1/l2 causal): [2 * lex_top * 512] int8 */
+    int8_t  *lex_w;
+    int8_t  *lex_ta;
+
+    /* 3 Clause Pools: Shared Trunk + Table A + Table B */
     ContextPool trunk;
     ContextPool table_a;
     ContextPool table_b;
 
-    /* Online SimHash distributional anchor (updated causally/online during training!) */
+    /* Online SimHash distributional anchor */
     SimHashModel anchor;
 } TMContextEncoder;
 
@@ -672,96 +706,270 @@ static inline void rebuild_ctx_act(ContextPool *cp, size_t gid) {
     p4[3] = (nb > 1) ? ca->act_b[1] : sent;
 }
 
-static void ctx_pool_init(ContextPool *cp, int B, int C, int b0, uint64_t *cov_rng) {
+static void ctx_pool_init(ContextPool *cp, int B, int C, int b0, int zstatic_mode, int z_conj_mask, int w_bits, uint64_t *cov_rng) {
     memset(cp, 0, sizeof(*cp));
     cp->num_buckets = B;
     cp->C = C;
     cp->b0 = b0;
+    cp->zstatic_mode = zstatic_mode;
+    cp->z_conj_mask = z_conj_mask;
+    cp->w_bits = (w_bits == 8) ? 8 : 4;
+    if (C <= 0 || B <= 0) return;
     size_t tot_c = (size_t)B * (size_t)C;
     cp->clause_idx = (uint16_t *)alloc_aligned_zero(32, tot_c * CLAUSE_L * sizeof(uint16_t));
     cp->ta_pos     = (int8_t   *)alloc_aligned_zero(32, tot_c * CLAUSE_L);
     cp->ta_neg     = (int8_t   *)alloc_aligned_zero(32, tot_c * CLAUSE_L);
-    cp->w_i4       = (uint8_t  *)alloc_aligned_zero(32, tot_c * (CONCEPT_M / 2));
+    if (cp->w_bits == 8) {
+        cp->w_i8 = (int8_t *)alloc_aligned_zero(32, tot_c * CONCEPT_M);
+    } else {
+        cp->w_i4 = (uint8_t *)alloc_aligned_zero(32, tot_c * (CONCEPT_M / 2));
+        memset(cp->w_i4, 0x88, tot_c * (CONCEPT_M / 2)); /* bias +8 -> 0 weight */
+    }
     cp->inc_pos    = (uint16_t *)alloc_aligned_zero(32, tot_c * sizeof(uint16_t));
     cp->inc_neg    = (uint16_t *)alloc_aligned_zero(32, tot_c * sizeof(uint16_t));
     cp->pre4       = (uint16_t *)alloc_aligned_zero(32, tot_c * 4ULL * sizeof(uint16_t));
     cp->act        = (PairClauseAct *)alloc_aligned_zero(32, tot_c * sizeof(PairClauseAct));
 
-    memset(cp->ta_pos, -1, tot_c * CLAUSE_L);
-    memset(cp->ta_neg, -1, tot_c * CLAUSE_L);
-    memset(cp->w_i4, 0x88, tot_c * (CONCEPT_M / 2)); /* bias +8 -> 0 weight */
-
-    for (size_t gid = 0; gid < tot_c; gid++) {
-        uint16_t *idx = cp->clause_idx + gid * CLAUSE_L;
-        for (int l = 0; l < CLAUSE_L; l++) {
-            idx[l] = (uint16_t)(splitmix64_next(cov_rng) & (HV_DIM - 1));
+    if (!zstatic_mode) {
+        memset(cp->ta_pos, -1, tot_c * CLAUSE_L);
+        memset(cp->ta_neg, -1, tot_c * CLAUSE_L);
+        for (size_t gid = 0; gid < tot_c; gid++) {
+            uint16_t *idx = cp->clause_idx + gid * CLAUSE_L;
+            for (int l = 0; l < CLAUSE_L; l++) {
+                idx[l] = (uint16_t)(splitmix64_next(cov_rng) & (HV_DIM - 1));
+            }
+            rebuild_ctx_act(cp, gid);
         }
-        rebuild_ctx_act(cp, gid);
+    } else {
+        /* Positive-literal sparse concept clauses over 512-bit z_static */
+        memset(cp->ta_pos, -8, tot_c * CLAUSE_L);
+        memset(cp->ta_neg, -127, tot_c * CLAUSE_L);
+        int b1 = C - b0;
+        int step0 = (b0 > 0 && CONCEPT_M >= b0) ? (CONCEPT_M / b0) : 1;
+        int step1 = (b1 > 0 && CONCEPT_M >= b1) ? (CONCEPT_M / b1) : 1;
+        for (int bk = 0; bk < B; bk++) {
+            for (int c = 0; c < C; c++) {
+                size_t gid = (size_t)bk * (size_t)C + (size_t)c;
+                uint16_t *idx = cp->clause_idx + gid * CLAUSE_L;
+                int8_t   *tp  = cp->ta_pos + gid * CLAUSE_L;
+                uint16_t base_bit;
+                if (c < b0) base_bit = (uint16_t)((c * step0) & (CONCEPT_M - 1));
+                else        base_bit = (uint16_t)(((c - b0) * step1 + 1) & (CONCEPT_M - 1));
+                idx[0] = base_bit;
+                for (int l = 1; l < CLAUSE_L; l++) {
+                    idx[l] = (uint16_t)(splitmix64_next(cov_rng) & (CONCEPT_M - 1));
+                }
+                tp[0] = 16; /* seed anchor concept bit INCLUDED */
+                cp->inc_pos[gid] = 1U;
+                cp->inc_neg[gid] = 0U;
+                rebuild_ctx_act(cp, gid);
+            }
+        }
     }
 }
 
 static void ctx_pool_free(ContextPool *cp) {
     free(cp->clause_idx); free(cp->ta_pos); free(cp->ta_neg);
-    free(cp->w_i4); free(cp->inc_pos); free(cp->inc_neg);
+    free(cp->w_i4); free(cp->w_i8); free(cp->inc_pos); free(cp->inc_neg);
     free(cp->pre4); free(cp->act);
     memset(cp, 0, sizeof(*cp));
 }
 
 static size_t ctx_pool_bytes(const ContextPool *cp) {
+    if (cp->C <= 0 || cp->num_buckets <= 0) return 0;
     size_t tot_c = (size_t)cp->num_buckets * (size_t)cp->C;
-    return tot_c * (size_t)(CLAUSE_L * 2 + CONCEPT_M / 2); /* 32 B TA + 256 B int4 W = 288 B/clause */
+    size_t w_b = (cp->w_bits == 8) ? (size_t)CONCEPT_M : (size_t)(CONCEPT_M / 2);
+    size_t ta_b = cp->zstatic_mode ? (size_t)CLAUSE_L : (size_t)(CLAUSE_L * 2);
+    return tot_c * (ta_b + w_b);
 }
 
 static size_t tm_ctx_model_bytes(const TMContextEncoder *m) {
-    return ctx_pool_bytes(&m->trunk) + ctx_pool_bytes(&m->table_a) + ctx_pool_bytes(&m->table_b);
+    size_t sz = ctx_pool_bytes(&m->trunk) + ctx_pool_bytes(&m->table_a) + ctx_pool_bytes(&m->table_b);
+    if (m->z_basis) sz += 4ULL * (size_t)CONCEPT_M * (size_t)CONCEPT_M + 4ULL * (size_t)CONCEPT_M;
+    if (m->lex_top > 0) sz += 2ULL * (size_t)m->lex_top * (size_t)CONCEPT_M + 2ULL * (size_t)m->lex_top;
+    if (m->ctx_zstatic) sz += (size_t)VOCAB_SIZE * CONCEPT_WORDS * sizeof(uint64_t); /* honest 512 KiB z_static codebook */
+    if (m->route_concept) sz += (size_t)m->B * CONCEPT_WORDS * sizeof(uint64_t);     /* B concept medoid prototypes */
+    return sz;
 }
 
-static void tm_ctx_init(TMContextEncoder *m, int B, int C_half, int C_trunk, int causal, uint64_t seed) {
+static inline int tm_ctx_concept_bucket(const TMContextEncoder *m, const uint64_t code[CONCEPT_WORDS]) {
+    int best_b = 0, best_ov = -1;
+    for (int b = 0; b < m->B; b++) {
+        int ov = popcnt512_and(code, m->proto_codes[b]);
+        if (ov > best_ov) { best_ov = ov; best_b = b; }
+    }
+    return best_b;
+}
+
+/* Build B balanced concept-medoid bitboard prototypes from anchor.codes (100% pure integer, 0 FP) */
+static void tm_ctx_build_prototypes(TMContextEncoder *m, const uint32_t word_counts[VOCAB_SIZE]) {
+    int B = m->B;
+    if (B > MAX_BUCKETS) B = MAX_BUCKETS;
+
+    /* Candidate pool: frequent content words [24..2500] with active codes */
+    int cands[2500];
+    int n_cands = 0;
+    for (int v = 24; v < 2500 && v < VOCAB_SIZE; v++) {
+        if (popcnt512(m->anchor.codes[v]) >= 16 && (!word_counts || word_counts[v] >= 30U)) {
+            cands[n_cands++] = v;
+        }
+    }
+    if (n_cands < B) {
+        for (int v = 2; v < VOCAB_SIZE && n_cands < B; v++) cands[n_cands++] = v;
+    }
+
+    /* Farthest-point seeding (minimize max POPCNT overlap to already-chosen prototypes) */
+    uint8_t used[2500];
+    memset(used, 0, sizeof(used));
+    int first = 0;
+    used[first] = 1;
+    memcpy(m->proto_codes[0], m->anchor.codes[cands[first]], CONCEPT_WORDS * sizeof(uint64_t));
+
+    for (int b = 1; b < B; b++) {
+        int best_i = -1, best_max_ov = 9999;
+        for (int i = 0; i < n_cands; i++) {
+            if (used[i]) continue;
+            int max_ov = 0;
+            for (int p = 0; p < b; p++) {
+                int ov = popcnt512_and(m->anchor.codes[cands[i]], m->proto_codes[p]);
+                if (ov > max_ov) max_ov = ov;
+            }
+            if (max_ov < best_max_ov) { best_max_ov = max_ov; best_i = i; }
+        }
+        if (best_i < 0) best_i = b % n_cands;
+        used[best_i] = 1;
+        memcpy(m->proto_codes[b], m->anchor.codes[cands[best_i]], CONCEPT_WORDS * sizeof(uint64_t));
+    }
+
+    /* 3 iterations of pure-integer frequency-balanced Top-32 Bitboard k-medoids */
+    int32_t acc[MAX_BUCKETS][CONCEPT_M];
+    int b_cnt[MAX_BUCKETS];
+    for (int it = 0; it < 3; it++) {
+        memset(acc, 0, sizeof(acc));
+        memset(b_cnt, 0, sizeof(b_cnt));
+        int target_per = (n_cands / B) + 1;
+        for (int i = 0; i < n_cands; i++) {
+            int v = cands[i];
+            int best_b = 0, best_sc = -999999;
+            for (int b = 0; b < B; b++) {
+                int ov = popcnt512_and(m->anchor.codes[v], m->proto_codes[b]);
+                int pen = (b_cnt[b] > target_per) ? ((b_cnt[b] - target_per) >> 3) : 0;
+                int sc = (ov << 2) - pen;
+                if (sc > best_sc) { best_sc = sc; best_b = b; }
+            }
+            b_cnt[best_b]++;
+            for (int j = 0; j < CONCEPT_M; j++) {
+                if (bit512_get(m->anchor.codes[v], j)) acc[best_b][j]++;
+            }
+        }
+        for (int b = 0; b < B; b++) {
+            if (b_cnt[b] > 0) scores_to_code_split(acc[b], m->proto_codes[b]);
+        }
+    }
+
+    /* Cache O(1) concept bucket ID for every vocab word */
+    for (int v = 0; v < VOCAB_SIZE; v++) {
+        if (v < 2) m->z_bkt[v] = (uint8_t)(v & (B - 1));
+        else       m->z_bkt[v] = (uint8_t)tm_ctx_concept_bucket(m, m->anchor.codes[v]);
+    }
+    m->protos_ready = 1;
+}
+
+static void tm_ctx_sync_zstatic(TMContextEncoder *m, const uint32_t word_counts[VOCAB_SIZE]) {
+    for (int v = 0; v < VOCAB_SIZE; v++) {
+        uint8_t *zb = m->z_bit + (size_t)v * ROW_STRIDE;
+        uint16_t *zi = m->z_act_idx + (size_t)v * CONCEPT_K;
+        memset(zb, 0, CONCEPT_M);
+        zb[SENTINEL_IDX] = 0U;
+        int cnt = 0;
+        for (int j = 0; j < CONCEPT_M; j++) {
+            if (bit512_get(m->anchor.codes[v], j)) {
+                zb[j] = 1U;
+                if (cnt < CONCEPT_K) zi[cnt++] = (uint16_t)j;
+            }
+        }
+        m->z_act_cnt[v] = (uint8_t)cnt;
+    }
+    if (m->route_concept > 0 && !m->protos_ready) {
+        tm_ctx_build_prototypes(m, word_counts);
+    }
+}
+
+static void tm_ctx_init(TMContextEncoder *m, int B, int C_half, int C_trunk, int causal,
+                        int ctx_zstatic, int route_concept, int cons_thresh, int z_conj_mask,
+                        int w_bits, int z_basis, int lex_top, int w_shift, uint64_t seed) {
     memset(m, 0, sizeof(*m));
     m->B = B;
     m->C_half = C_half;
     m->C_trunk = C_trunk;
     m->causal = causal;
     m->slow_sh = 4;
+    m->ctx_zstatic = ctx_zstatic;
+    m->route_concept = route_concept;
+    m->cons_thresh = cons_thresh;
+    m->z_conj_mask = z_conj_mask;
+    m->w_bits = (w_bits == 8) ? 8 : 4;
+    m->z_basis = (ctx_zstatic && z_basis) ? 1 : 0;
+    m->lex_top = (lex_top > 0 && lex_top <= VOCAB_SIZE) ? lex_top : 0;
+    m->w_shift = (w_shift >= 0 && w_shift <= 5) ? w_shift : 0;
 
-    m->hv_bit0 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
-    m->hv_bit1 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
-    m->hv_bit2 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
-    m->hv_sgn  = (int8_t  *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * HV_DIM);
+    m->z_bit     = (uint8_t  *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
+    m->z_act_idx = (uint16_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * CONCEPT_K * sizeof(uint16_t));
 
-    uint64_t hv_st = seed ^ 0xA5A5A5A55A5A5A5AULL;
-    for (int v = 0; v < VOCAB_SIZE; v++) {
-        uint8_t *b0 = m->hv_bit0 + (size_t)v * ROW_STRIDE;
-        uint8_t *b1 = m->hv_bit1 + (size_t)v * ROW_STRIDE;
-        uint8_t *b2 = m->hv_bit2 + (size_t)v * ROW_STRIDE;
-        int8_t  *hs = m->hv_sgn  + (size_t)v * HV_DIM;
-        for (int w = 0; w < HV_DIM / 64; w++) {
-            uint64_t bits = splitmix64_next(&hv_st);
-            for (int b = 0; b < 64; b++) {
-                int i = (w << 6) + b;
-                uint8_t bit = (uint8_t)((bits >> b) & 1ULL);
-                b0[i] = bit;
-                hs[i] = bit ? (int8_t)16 : (int8_t)-16;
+    if (m->z_basis) {
+        m->z_basis_w  = (int8_t *)alloc_aligned_zero(32, 4ULL * (size_t)CONCEPT_M * (size_t)CONCEPT_M);
+        m->z_basis_ta = (int8_t *)alloc_aligned_zero(32, 4ULL * (size_t)CONCEPT_M);
+        memset(m->z_basis_ta, 16, 4ULL * (size_t)CONCEPT_M);
+    }
+    if (m->lex_top > 0) {
+        m->lex_w  = (int8_t *)alloc_aligned_zero(32, 2ULL * (size_t)m->lex_top * (size_t)CONCEPT_M);
+        m->lex_ta = (int8_t *)alloc_aligned_zero(32, 2ULL * (size_t)m->lex_top);
+        memset(m->lex_ta, 16, 2ULL * (size_t)m->lex_top);
+    }
+
+    if (!ctx_zstatic) {
+        m->hv_bit0 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
+        m->hv_bit1 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
+        m->hv_bit2 = (uint8_t *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * ROW_STRIDE);
+        m->hv_sgn  = (int8_t  *)alloc_aligned_zero(32, (size_t)VOCAB_SIZE * HV_DIM);
+
+        uint64_t hv_st = seed ^ 0xA5A5A5A55A5A5A5AULL;
+        for (int v = 0; v < VOCAB_SIZE; v++) {
+            uint8_t *b0 = m->hv_bit0 + (size_t)v * ROW_STRIDE;
+            uint8_t *b1 = m->hv_bit1 + (size_t)v * ROW_STRIDE;
+            uint8_t *b2 = m->hv_bit2 + (size_t)v * ROW_STRIDE;
+            int8_t  *hs = m->hv_sgn  + (size_t)v * HV_DIM;
+            for (int w = 0; w < HV_DIM / 64; w++) {
+                uint64_t bits = splitmix64_next(&hv_st);
+                for (int b = 0; b < 64; b++) {
+                    int i = (w << 6) + b;
+                    uint8_t bit = (uint8_t)((bits >> b) & 1ULL);
+                    b0[i] = bit;
+                    hs[i] = bit ? (int8_t)16 : (int8_t)-16;
+                }
             }
+            b0[SENTINEL_IDX] = 0U;
+            for (int i = 0; i < HV_DIM; i++) {
+                b1[i] = b0[(i - 1) & (HV_DIM - 1)];
+                b2[i] = b0[(i - 2) & (HV_DIM - 1)];
+            }
+            b1[SENTINEL_IDX] = 0U;
+            b2[SENTINEL_IDX] = 0U;
         }
-        b0[SENTINEL_IDX] = 0U;
-        for (int i = 0; i < HV_DIM; i++) {
-            b1[i] = b0[(i - 1) & (HV_DIM - 1)];
-            b2[i] = b0[(i - 2) & (HV_DIM - 1)];
-        }
-        b1[SENTINEL_IDX] = 0U;
-        b2[SENTINEL_IDX] = 0U;
     }
 
     uint64_t cov = seed ^ 0xBB67AE8584CAA73BULL;
-    ctx_pool_init(&m->trunk,   1, C_trunk, C_trunk / 2, &cov);
-    ctx_pool_init(&m->table_a, B, C_half,  C_half / 2,  &cov);
-    ctx_pool_init(&m->table_b, B, C_half,  C_half / 2,  &cov);
+    ctx_pool_init(&m->trunk,   1, C_trunk, C_trunk / 2, ctx_zstatic, z_conj_mask, m->w_bits, &cov);
+    ctx_pool_init(&m->table_a, B, C_half,  C_half / 2,  ctx_zstatic, z_conj_mask, m->w_bits, &cov);
+    ctx_pool_init(&m->table_b, B, C_half,  C_half / 2,  ctx_zstatic, z_conj_mask, m->w_bits, &cov);
     simhash_init(&m->anchor, seed);
 }
 
 static void tm_ctx_free(TMContextEncoder *m) {
     free(m->hv_bit0); free(m->hv_bit1); free(m->hv_bit2); free(m->hv_sgn);
+    free(m->z_bit); free(m->z_act_idx);
+    free(m->z_basis_w); free(m->z_basis_ta);
+    free(m->lex_w); free(m->lex_ta);
     ctx_pool_free(&m->trunk);
     ctx_pool_free(&m->table_a);
     ctx_pool_free(&m->table_b);
@@ -773,6 +981,10 @@ static inline void tm_ctx_reset_slow(TMContextEncoder *m) {
     memset(m->acc_slow, 0, sizeof(m->acc_slow));
     memset(m->x_slow, 0, sizeof(m->x_slow));
     m->rot_slow = 0;
+    memset(m->acc_zslow, 0, sizeof(m->acc_zslow));
+    memset(m->z_slow_code, 0, sizeof(m->z_slow_code));
+    memset(m->z_slow, 0, sizeof(m->z_slow));
+    m->z_slow_bkt = 0;
 }
 
 static inline void tm_ctx_advance_slow(TMContextEncoder *m, uint16_t tok) {
@@ -780,7 +992,29 @@ static inline void tm_ctx_advance_slow(TMContextEncoder *m, uint16_t tok) {
         tm_ctx_reset_slow(m);
         return;
     }
-    if (tok < 24U) return; /* only bundle informative content words into topical x_slow! */
+    if (tok < 24U) return; /* only bundle informative content words into topical slow state */
+
+    if (m->ctx_zstatic) {
+        /* Ultra-fast O(512) concept-space leaky bundle (ZERO Top-K sort overhead!) */
+        int cnt = (int)m->z_act_cnt[tok];
+        const uint16_t *zi = m->z_act_idx + (size_t)tok * CONCEPT_K;
+        for (int j = 0; j < CONCEPT_M; j++) m->acc_zslow[j] -= (m->acc_zslow[j] >> 3);
+        for (int k = 0; k < cnt; k++) m->acc_zslow[zi[k]] += 64;
+        for (int w = 0; w < CONCEPT_WORDS; w++) {
+            uint64_t mask = 0ULL;
+            int base = w << 6;
+            for (int b = 0; b < 64; b++) {
+                uint8_t on = (uint8_t)(m->acc_zslow[base + b] >= 52);
+                m->z_slow[base + b] = on;
+                mask |= ((uint64_t)on) << b;
+            }
+            m->z_slow_code[w] = mask;
+        }
+        m->z_slow[SENTINEL_IDX] = 0U;
+        if (m->protos_ready) m->z_slow_bkt = tm_ctx_concept_bucket(m, m->z_slow_code);
+        return;
+    }
+
     int rot = (m->rot_slow + 1) & (HV_DIM - 1);
     m->rot_slow = rot;
     int tail = HV_DIM - rot;
@@ -808,6 +1042,7 @@ static inline int eval_ctx_pool(
     const uint8_t *ch2, const uint8_t *ch3,
     uint16_t * __restrict fired
 ) {
+    if (cp->C <= 0) return 0;
     size_t base = (size_t)bucket * (size_t)cp->C;
     const uint16_t *pre4_b = cp->pre4 + base * 4ULL;
     const PairClauseAct *act_b = cp->act + base;
@@ -843,7 +1078,16 @@ static inline int eval_ctx_pool(
 static inline void accum_pool_votes(
     const ContextPool *cp, int bucket, const uint16_t *fired, int nf, int32_t vote[CONCEPT_M]
 ) {
+    if (cp->C <= 0 || nf <= 0) return;
     size_t base = (size_t)bucket * (size_t)cp->C;
+    if (cp->w_bits == 8) {
+        for (int i = 0; i < nf; i++) {
+            size_t gid = base + (size_t)fired[i];
+            const int8_t * __restrict wrow = cp->w_i8 + gid * CONCEPT_M;
+            for (int j = 0; j < CONCEPT_M; j++) vote[j] += (int32_t)wrow[j];
+        }
+        return;
+    }
     for (int i = 0; i < nf; i++) {
         size_t gid = base + (size_t)fired[i];
         const uint8_t *wrow = cp->w_i4 + gid * (CONCEPT_M / 2);
@@ -882,65 +1126,148 @@ static inline uint16_t apply_ta_delta16(int8_t * __restrict ta, uint32_t inc_m, 
     return (uint16_t)m;
 }
 
-static inline int ctx_clause_consolidated(const int8_t *tp, const int8_t *tn, uint64_t *rng) {
+static inline int ctx_clause_is_mature(const ContextPool *cp, const int8_t *tp, const int8_t *tn, int cons_thresh) {
+    if (cp->zstatic_mode) {
+        return ((int)tp[0] >= cons_thresh);
+    }
     int sum = 0;
     for (int l = 0; l < CLAUSE_L; l++) {
         int a = tp[l] < 0 ? -(int)tp[l] : (int)tp[l];
         int b = tn[l] < 0 ? -(int)tn[l] : (int)tn[l];
         sum += a + b;
     }
-    return (sum >= (96 * 32)) && ((xorshift64star(rng) & 15ULL) != 0ULL);
+    return (sum >= (cons_thresh * 32));
+}
+
+static inline int ctx_clause_consolidated(const ContextPool *cp, const int8_t *tp, const int8_t *tn,
+                                          int consolidate, int cons_thresh, uint64_t *rng) {
+    if (!ctx_clause_is_mature(cp, tp, tn, cons_thresh)) return 0;
+    uint64_t mask = (consolidate >= 2) ? 31ULL : 15ULL;
+    return ((xorshift64star(rng) & mask) != 0ULL);
 }
 
 static inline void update_ctx_pool(
     ContextPool *cp, int bucket,
     const uint8_t *ch0, const uint8_t *ch1, const uint8_t *ch2, const uint8_t *ch3,
     const uint16_t *fired, int nf,
-    const int upd_bits[64], const int upd_dir[64], const int upd_p[64], int n_upd,
-    int ta_cap, int k_nf, int consolidate, uint64_t *rng
+    const int upd_bits[128], const int upd_dir[128], const int upd_p[128], int n_upd,
+    int ta_cap, int k_nf, int consolidate, int cons_thresh, uint64_t *rng
 ) {
+    if (cp->C <= 0) return;
     size_t base = (size_t)bucket * (size_t)cp->C;
     uint8_t is_f[MAX_C_POOL];
     memset(is_f, 0, (size_t)cp->C);
     for (int i = 0; i < nf; i++) is_f[fired[i]] = 1U;
 
-    /* 1. Update dense int4 readout weights & accumulate signed clause agreement for TA feedback */
+    /* 1. Update readout weights (int4 or int8) & accumulate signed clause agreement for TA feedback */
     for (int i = 0; i < nf; i++) {
         int c = (int)fired[i];
         size_t gid = base + (size_t)c;
         int8_t *tp = cp->ta_pos + gid * CLAUSE_L;
         int8_t *tn = cp->ta_neg + gid * CLAUSE_L;
-        if (consolidate && ctx_clause_consolidated(tp, tn, rng)) continue;
+        if (consolidate && ctx_clause_consolidated(cp, tp, tn, consolidate, cons_thresh, rng)) continue;
 
-        uint8_t *wrow = cp->w_i4 + gid * (CONCEPT_M / 2);
         int agree = 0, disagree = 0;
-
-        for (int u = 0; u < n_upd; u++) {
-            int p = upd_p[u];
-            if (p <= 0) continue;
-            if ((int)(xorshift64star(rng) & 127ULL) >= p) continue;
-            int m = upd_bits[u];
-            int dir = upd_dir[u];
-            int b = m >> 1;
-            int sh = (m & 1) << 2;
-            int old_w = (int)((wrow[b] >> sh) & 0x0FU) - 8;
-            if (old_w != 0) {
-                if ((old_w > 0 && dir > 0) || (old_w < 0 && dir < 0)) agree++;
-                else disagree++;
+        if (cp->w_bits == 8) {
+            int8_t *wrow = cp->w_i8 + gid * CONCEPT_M;
+            for (int u = 0; u < n_upd; u++) {
+                int p = upd_p[u];
+                if (p <= 0) continue;
+                if ((int)(xorshift64star(rng) & 127ULL) >= p) continue;
+                int m = upd_bits[u];
+                int dir = upd_dir[u];
+                int old_w = (int)wrow[m];
+                if (old_w != 0) {
+                    if ((old_w > 0 && dir > 0) || (old_w < 0 && dir < 0)) agree++;
+                    else disagree++;
+                }
+                int nw = old_w + dir;
+                if (nw < -63) nw = -63;
+                if (nw >  63) nw =  63;
+                wrow[m] = (int8_t)nw;
             }
-            int nw = old_w + dir;
-            if (nw < -7) nw = -7;
-            if (nw >  7) nw =  7;
-            uint8_t mask = (uint8_t)(0x0FU << sh);
-            wrow[b] = (uint8_t)((wrow[b] & (uint8_t)(~mask)) | (uint8_t)(((nw + 8) & 0x0F) << sh));
+        } else {
+            uint8_t *wrow = cp->w_i4 + gid * (CONCEPT_M / 2);
+            for (int u = 0; u < n_upd; u++) {
+                int p = upd_p[u];
+                if (p <= 0) continue;
+                if ((int)(xorshift64star(rng) & 127ULL) >= p) continue;
+                int m = upd_bits[u];
+                int dir = upd_dir[u];
+                int b = m >> 1;
+                int sh = (m & 1) << 2;
+                int old_w = (int)((wrow[b] >> sh) & 0x0FU) - 8;
+                if (old_w != 0) {
+                    if ((old_w > 0 && dir > 0) || (old_w < 0 && dir < 0)) agree++;
+                    else disagree++;
+                }
+                int nw = old_w + dir;
+                if (nw < -7) nw = -7;
+                if (nw >  7) nw =  7;
+                uint8_t mask = (uint8_t)(0x0FU << sh);
+                wrow[b] = (uint8_t)((wrow[b] & (uint8_t)(~mask)) | (uint8_t)(((nw + 8) & 0x0F) << sh));
+            }
         }
 
         if (agree == disagree) continue;
         uint32_t xbits = gather_pair_bits(cp, gid, c, ch0, ch1, ch2, ch3);
-        uint32_t not_x = (~xbits) & 0xFFFFU;
         uint16_t old_ip = cp->inc_pos[gid], old_in = cp->inc_neg[gid];
         uint16_t new_ip = old_ip, new_in = old_in;
 
+        if (cp->zstatic_mode) {
+            int is_conj = (cp->z_conj_mask >= 0) && ((c & cp->z_conj_mask) == cp->z_conj_mask);
+            if (agree > disagree) {
+                if (tp[0] < 127 && ((xorshift64star(rng) & 7ULL) == 0ULL)) tp[0]++;
+                if (is_conj) {
+                    int b_inc = __builtin_popcount((unsigned int)(old_ip >> 8));
+                    if (b_inc == 0) {
+                        uint32_t m_up = rand_mask16_pow2(rng, 1) & 0xFF00U;
+                        uint32_t m_dn = rand_mask16_pow2(rng, 5) & 0xFF00U;
+                        uint32_t not_x = (~xbits) & 0xFF00U;
+                        int added = 0;
+                        for (int l = 8; l < 16; l++) {
+                            int v = (int)tp[l];
+                            if ((xbits & m_up) & (1U << l)) {
+                                if (!added && v < 16) { v++; if (v >= 0) added = 1; }
+                            } else if ((not_x & m_dn) & (1U << l)) {
+                                if (v > -32) v--;
+                            }
+                            tp[l] = (int8_t)v;
+                        }
+                    } else {
+                        for (int l = 8; l < 16; l++) {
+                            if (tp[l] >= 0 && tp[l] < 127 && ((xorshift64star(rng) & 3ULL) == 0ULL)) tp[l]++;
+                        }
+                    }
+                    uint32_t m_ip = 1U;
+                    for (int l = 8; l < 16; l++) m_ip |= ((uint32_t)(tp[l] >= 0)) << l;
+                    new_ip = (uint16_t)m_ip;
+                }
+            } else if (disagree > agree + 2 && is_conj) {
+                int b_inc = __builtin_popcount((unsigned int)(old_ip >> 8));
+                if (b_inc >= 1) {
+                    for (int l = 8; l < 16; l++) {
+                        if (tp[l] >= 0 && ((xorshift64star(rng) & 3ULL) == 0ULL)) tp[l]--;
+                    }
+                } else {
+                    int l = 8 + (int)(xorshift64star(rng) & 7ULL);
+                    if (((xbits >> l) & 1U) == 0U && tp[l] < 0 && ((xorshift64star(rng) & 3ULL) == 0ULL)) {
+                        tp[l]++;
+                    }
+                }
+                uint32_t m_ip = 1U;
+                for (int l = 8; l < 16; l++) m_ip |= ((uint32_t)(tp[l] >= 0)) << l;
+                new_ip = (uint16_t)m_ip;
+            }
+            if (new_ip != old_ip) {
+                cp->inc_pos[gid] = new_ip;
+                rebuild_ctx_act(cp, gid);
+            }
+            continue;
+        }
+
+        /* Original Wall 2 dense HV[tok] Type I / Type II TA update */
+        uint32_t not_x = (~xbits) & 0xFFFFU;
         if (agree > disagree) {
             if (ta_cap <= 0 || nf <= ta_cap || ((int)(xorshift64star(rng) % (uint64_t)nf) < ta_cap)) {
                 uint32_t m_mem = rand_mask16_pow2(rng, 2);
@@ -963,7 +1290,42 @@ static inline void update_ctx_pool(
         }
     }
 
-    /* 2. Stochastic unfired weakening (maintains healthy 2%-6% firing density) */
+    /* 2. Stochastic unfired weakening */
+    if (cp->zstatic_mode) {
+        if (cp->z_conj_mask < 0) return;
+        int n_weak = (cp->C >> 6);
+        if (n_weak < 2) n_weak = 2;
+        uint32_t cmask = (uint32_t)(cp->C - 1);
+        for (int s = 0; s < n_weak; s++) {
+            int c = (int)((xorshift64star(rng) & cmask) | (uint32_t)cp->z_conj_mask);
+            if (c >= cp->C || is_f[c]) continue;
+            size_t gid = base + (size_t)c;
+            if ((cp->inc_pos[gid] >> 8) == 0U) continue;
+            int8_t *tp = cp->ta_pos + gid * CLAUSE_L;
+            int8_t *tn = cp->ta_neg + gid * CLAUSE_L;
+            if (consolidate && ctx_clause_consolidated(cp, tp, tn, consolidate, cons_thresh, rng)) continue;
+            uint32_t mp = rand_mask16_pow2(rng, k_nf) & 0xFF00U;
+            if (!mp) continue;
+            int changed = 0;
+            uint32_t m_ip = 1U;
+            for (int l = 8; l < 16; l++) {
+                if ((mp >> l) & 1U) {
+                    if (tp[l] > -32) {
+                        int was_inc = (tp[l] >= 0);
+                        tp[l]--;
+                        if (was_inc != (tp[l] >= 0)) changed = 1;
+                    }
+                }
+                m_ip |= ((uint32_t)(tp[l] >= 0)) << l;
+            }
+            if (changed) {
+                cp->inc_pos[gid] = (uint16_t)m_ip;
+                rebuild_ctx_act(cp, gid);
+            }
+        }
+        return;
+    }
+
     int n_weak = (nf < 6) ? (cp->C >> 4) : (cp->C >> 6);
     if (n_weak < 4) n_weak = 4;
     int eff_knf = (nf < 6 && k_nf > 2) ? (k_nf - 2) : k_nf;
@@ -974,7 +1336,7 @@ static inline void update_ctx_pool(
         size_t gid = base + (size_t)c;
         int8_t *tp = cp->ta_pos + gid * CLAUSE_L;
         int8_t *tn = cp->ta_neg + gid * CLAUSE_L;
-        if (consolidate && ctx_clause_consolidated(tp, tn, rng)) continue;
+        if (consolidate && ctx_clause_consolidated(cp, tp, tn, consolidate, cons_thresh, rng)) continue;
         uint32_t mp = rand_mask16_pow2(rng, eff_knf);
         uint32_t mn = rand_mask16_pow2(rng, eff_knf);
         uint16_t old_ip = cp->inc_pos[gid], old_in = cp->inc_neg[gid];
@@ -988,6 +1350,214 @@ static inline void update_ctx_pool(
     }
 }
 
+typedef struct {
+    const uint8_t *t0, *t1, *t2, *t3;
+    const uint8_t *a0, *a1, *a2, *a3;
+    const uint8_t *b0, *b1, *b2, *b3;
+    int ba, bb;
+} CtxRouteView;
+
+static inline void tm_ctx_route_view(
+    const TMContextEncoder *m, uint16_t l1, uint16_t l2, uint16_t l3, uint16_t r1, uint16_t r2,
+    CtxRouteView *v
+) {
+    int bmask = m->B - 1;
+    if (m->ctx_zstatic) {
+        const uint8_t *z_l1 = m->z_bit + (size_t)l1 * ROW_STRIDE;
+        const uint8_t *z_l2 = m->z_bit + (size_t)l2 * ROW_STRIDE;
+        const uint8_t *z_l3 = m->z_bit + (size_t)l3 * ROW_STRIDE;
+        const uint8_t *z_r1 = m->z_bit + (size_t)r1 * ROW_STRIDE;
+        const uint8_t *z_r2 = m->z_bit + (size_t)r2 * ROW_STRIDE;
+        const uint8_t *z_sl = m->z_slow;
+
+        if (m->causal) {
+            v->t0 = z_l1; v->t1 = z_l2; v->t2 = z_sl; v->t3 = z_l1;
+            v->a0 = z_l1; v->a1 = z_l2; v->a2 = z_l1; v->a3 = z_sl;
+            v->b0 = z_l2; v->b1 = z_l3; v->b2 = z_sl; v->b3 = z_l1;
+        } else {
+            v->t0 = z_l1; v->t1 = z_r1; v->t2 = z_sl; v->t3 = z_l1;
+            v->a0 = z_l1; v->a1 = z_r1; v->a2 = z_l2; v->a3 = z_l1;
+            v->b0 = z_r1; v->b1 = z_l1; v->b2 = z_r2; v->b3 = z_sl;
+        }
+    } else {
+        const uint8_t *h_l1 = m->hv_bit0 + (size_t)l1 * ROW_STRIDE;
+        const uint8_t *h_l2 = m->hv_bit1 + (size_t)l2 * ROW_STRIDE;
+        const uint8_t *h_l3 = m->hv_bit2 + (size_t)l3 * ROW_STRIDE;
+        const uint8_t *h_r1 = m->hv_bit1 + (size_t)r1 * ROW_STRIDE;
+        const uint8_t *h_r2 = m->hv_bit2 + (size_t)r2 * ROW_STRIDE;
+        const uint8_t *h_sl = m->x_slow;
+
+        v->t0 = h_l1; v->t1 = m->causal ? h_l2 : h_r1; v->t2 = h_l1; v->t3 = m->causal ? h_sl : h_r1;
+        v->a0 = h_l1; v->a1 = h_l2;                    v->a2 = h_l1; v->a3 = m->causal ? h_sl : h_r1;
+        v->b0 = m->causal ? h_l2 : h_r1; v->b1 = m->causal ? h_l3 : h_r2;
+        v->b2 = m->causal ? h_l2 : h_r1; v->b3 = h_sl;
+    }
+
+    if (m->route_concept == 0 || !m->protos_ready) {
+        v->ba = (int)(l1 & (uint16_t)bmask);
+        v->bb = (int)((m->causal ? l2 : r1) & (uint16_t)bmask);
+    } else if (m->route_concept == 1) {
+        v->ba = (int)m->z_bkt[l1] & bmask;
+        v->bb = (int)m->z_bkt[m->causal ? l2 : r1] & bmask;
+    } else {
+        /* route_concept == 2: content words route by concept medoid; stopwords XOR with topical z_slow_bkt */
+        int zsb = m->z_slow_bkt & bmask;
+        v->ba = (l1 >= 24U) ? ((int)m->z_bkt[l1] & bmask) : (((int)m->z_bkt[l1] ^ zsb) & bmask);
+        if (m->causal) {
+            v->bb = zsb;
+        } else {
+            v->bb = (r1 >= 24U) ? ((int)m->z_bkt[r1] & bmask) : (((int)m->z_bkt[r1] ^ zsb) & bmask);
+        }
+    }
+}
+
+static inline void accum_z_basis_votes(
+    const TMContextEncoder *m, uint16_t l1, uint16_t l2, uint16_t l3, uint16_t r1, uint16_t r2,
+    int32_t vote[CONCEPT_M]
+) {
+    if (m->z_basis) {
+        uint16_t sl[4];
+        if (m->causal) { sl[0] = l1; sl[1] = l2; sl[2] = l3; sl[3] = 0U; }
+        else           { sl[0] = l1; sl[1] = l2; sl[2] = r1; sl[3] = r2; }
+
+        for (int s = 0; s < 4; s++) {
+            size_t sbase = (size_t)s * CONCEPT_M;
+            if (m->causal && s == 3) {
+                for (int w = 0; w < CONCEPT_WORDS; w++) {
+                    uint64_t mask = m->z_slow_code[w];
+                    while (mask) {
+                        int b = (w << 6) + __builtin_ctzll(mask);
+                        mask &= mask - 1ULL;
+                        const int8_t * __restrict wrow = m->z_basis_w + (sbase + (size_t)b) * CONCEPT_M;
+                        for (int j = 0; j < CONCEPT_M; j++) vote[j] += (int32_t)wrow[j];
+                    }
+                }
+            } else {
+                uint16_t tok = sl[s];
+                if (tok < 2U) continue;
+                int cnt = (int)m->z_act_cnt[tok];
+                const uint16_t *zi = m->z_act_idx + (size_t)tok * CONCEPT_K;
+                for (int k = 0; k < cnt; k++) {
+                    const int8_t * __restrict wrow = m->z_basis_w + (sbase + (size_t)zi[k]) * CONCEPT_M;
+                    for (int j = 0; j < CONCEPT_M; j++) vote[j] += (int32_t)wrow[j];
+                }
+            }
+        }
+    }
+    if (m->lex_top > 0) {
+        uint16_t t0 = l1;
+        uint16_t t1 = m->causal ? l2 : r1;
+        if (t0 >= 2U && (int)t0 < m->lex_top) {
+            const int8_t * __restrict wrow = m->lex_w + (size_t)t0 * CONCEPT_M;
+            for (int j = 0; j < CONCEPT_M; j++) vote[j] += ((int32_t)wrow[j]) << 2;
+        }
+        if (t1 >= 2U && (int)t1 < m->lex_top) {
+            const int8_t * __restrict wrow = m->lex_w + ((size_t)m->lex_top + (size_t)t1) * CONCEPT_M;
+            for (int j = 0; j < CONCEPT_M; j++) vote[j] += ((int32_t)wrow[j]) << 2;
+        }
+    }
+}
+
+static inline void update_z_basis(
+    TMContextEncoder *m, uint16_t l1, uint16_t l2, uint16_t l3, uint16_t r1, uint16_t r2,
+    const int upd_bits[128], const int upd_dir[128], const int upd_p[128], int n_upd,
+    int consolidate, int eff_shift, uint64_t *rng
+) {
+    uint64_t cmask = (consolidate >= 2) ? 31ULL : 15ULL;
+    uint64_t smask = (eff_shift > 0) ? ((1ULL << eff_shift) - 1ULL) : 0ULL;
+
+    if (m->z_basis) {
+        uint16_t sl[4];
+        if (m->causal) { sl[0] = l1; sl[1] = l2; sl[2] = l3; sl[3] = 0U; }
+        else           { sl[0] = l1; sl[1] = l2; sl[2] = r1; sl[3] = r2; }
+
+        for (int s = 0; s < 4; s++) {
+            size_t sbase = (size_t)s * CONCEPT_M;
+            uint16_t act[CONCEPT_M];
+            int cnt = 0;
+            if (m->causal && s == 3) {
+                for (int w = 0; w < CONCEPT_WORDS; w++) {
+                    uint64_t mask = m->z_slow_code[w];
+                    while (mask) {
+                        act[cnt++] = (uint16_t)((w << 6) + __builtin_ctzll(mask));
+                        mask &= mask - 1ULL;
+                    }
+                }
+            } else {
+                uint16_t tok = sl[s];
+                if (tok < 2U) continue;
+                cnt = (int)m->z_act_cnt[tok];
+                const uint16_t *zi = m->z_act_idx + (size_t)tok * CONCEPT_K;
+                for (int k = 0; k < cnt; k++) act[k] = zi[k];
+            }
+
+            for (int k = 0; k < cnt; k++) {
+                if (smask && ((xorshift64star(rng) & smask) != 0ULL)) continue;
+                size_t rid = sbase + (size_t)act[k];
+                if (consolidate && (int)m->z_basis_ta[rid] >= m->cons_thresh && ((xorshift64star(rng) & cmask) != 0ULL)) {
+                    continue;
+                }
+                int8_t *wrow = m->z_basis_w + rid * CONCEPT_M;
+                int agree = 0, disagree = 0;
+                for (int u = 0; u < n_upd; u++) {
+                    int p = upd_p[u];
+                    if (p <= 0) continue;
+                    if ((int)(xorshift64star(rng) & 127ULL) >= p) continue;
+                    int j = upd_bits[u];
+                    int dir = upd_dir[u];
+                    int old_w = (int)wrow[j];
+                    if (old_w != 0) {
+                        if ((old_w > 0 && dir > 0) || (old_w < 0 && dir < 0)) agree++;
+                        else disagree++;
+                    }
+                    int nw = old_w + dir;
+                    if (nw < -63) nw = -63;
+                    if (nw >  63) nw =  63;
+                    wrow[j] = (int8_t)nw;
+                }
+                if (agree > disagree && m->z_basis_ta[rid] < 127 && ((xorshift64star(rng) & 3ULL) == 0ULL)) {
+                    m->z_basis_ta[rid]++;
+                }
+            }
+        }
+    }
+
+    if (m->lex_top > 0) {
+        uint16_t lt[2] = { l1, m->causal ? l2 : r1 };
+        uint64_t lsmask = (eff_shift > 1) ? ((1ULL << (eff_shift - 1)) - 1ULL) : 0ULL;
+        for (int s = 0; s < 2; s++) {
+            uint16_t tok = lt[s];
+            if (tok < 2U || (int)tok >= m->lex_top) continue;
+            if (lsmask && ((xorshift64star(rng) & lsmask) != 0ULL)) continue;
+            size_t lid = (size_t)s * (size_t)m->lex_top + (size_t)tok;
+            if (consolidate && (int)m->lex_ta[lid] >= m->cons_thresh && ((xorshift64star(rng) & cmask) != 0ULL)) {
+                continue;
+            }
+            int8_t *wrow = m->lex_w + lid * CONCEPT_M;
+            int agree = 0, disagree = 0;
+            for (int u = 0; u < n_upd; u++) {
+                int p = upd_p[u];
+                if (p <= 0) continue;
+                if ((int)(xorshift64star(rng) & 127ULL) >= p) continue;
+                int j = upd_bits[u];
+                int dir = upd_dir[u];
+                int old_w = (int)wrow[j];
+                if (old_w != 0) {
+                    if ((old_w > 0 && dir > 0) || (old_w < 0 && dir < 0)) agree++;
+                    else disagree++;
+                }
+                int nw = old_w + dir;
+                if (nw < -63) nw = -63;
+                if (nw >  63) nw =  63;
+                wrow[j] = (int8_t)nw;
+            }
+            if (agree > disagree && m->lex_ta[lid] < 127 && ((xorshift64star(rng) & 7ULL) == 0ULL)) {
+                m->lex_ta[lid]++;
+            }
+        }
+    }
+}
+
 /* Forward predict 512 concept bit votes from context around position t (NEVER reads toks[t]!) */
 static inline void tm_ctx_predict_votes(
     const TMContextEncoder *m, uint16_t l1, uint16_t l2, uint16_t l3, uint16_t r1, uint16_t r2,
@@ -996,52 +1566,42 @@ static inline void tm_ctx_predict_votes(
     uint16_t f_a[MAX_C_POOL],  int *nf_a, int *bkt_a,
     uint16_t f_b[MAX_C_POOL],  int *nf_b, int *bkt_b
 ) {
-    const uint8_t *h_l1 = m->hv_bit0 + (size_t)l1 * ROW_STRIDE;
-    const uint8_t *h_l2 = m->hv_bit1 + (size_t)l2 * ROW_STRIDE;
-    const uint8_t *h_l3 = m->hv_bit2 + (size_t)l3 * ROW_STRIDE;
-    const uint8_t *h_r1 = m->hv_bit1 + (size_t)r1 * ROW_STRIDE;
-    const uint8_t *h_r2 = m->hv_bit2 + (size_t)r2 * ROW_STRIDE;
-    const uint8_t *h_sl = m->x_slow;
+    CtxRouteView rv;
+    tm_ctx_route_view(m, l1, l2, l3, r1, r2, &rv);
+    *bkt_a = rv.ba;
+    *bkt_b = rv.bb;
 
-    int ba = (int)(l1 & (uint16_t)(m->B - 1));
-    int bb = (int)((m->causal ? l2 : r1) & (uint16_t)(m->B - 1));
-    *bkt_a = ba;
-    *bkt_b = bb;
-
-    const uint8_t *a2 = m->causal ? h_l1 : h_l1;
-    const uint8_t *a3 = m->causal ? h_sl : h_r1;
-    const uint8_t *b0 = m->causal ? h_l2 : h_r1;
-    const uint8_t *b1 = m->causal ? h_l3 : h_r2;
-    const uint8_t *b2 = m->causal ? h_l2 : h_r1;
-    const uint8_t *b3 = h_sl;
-
-    *nf_tr = eval_ctx_pool(&m->trunk,   0,  h_l1, m->causal ? h_l2 : h_r1, a2, a3, f_tr);
-    *nf_a  = eval_ctx_pool(&m->table_a, ba, h_l1, h_l2, a2, a3, f_a);
-    *nf_b  = eval_ctx_pool(&m->table_b, bb, b0,   b1,   b2, b3, f_b);
+    *nf_tr = eval_ctx_pool(&m->trunk,   0,     rv.t0, rv.t1, rv.t2, rv.t3, f_tr);
+    *nf_a  = eval_ctx_pool(&m->table_a, rv.ba, rv.a0, rv.a1, rv.a2, rv.a3, f_a);
+    *nf_b  = eval_ctx_pool(&m->table_b, rv.bb, rv.b0, rv.b1, rv.b2, rv.b3, f_b);
 
     memset(vote, 0, CONCEPT_M * sizeof(int32_t));
-    accum_pool_votes(&m->trunk,   0,  f_tr, *nf_tr, vote);
-    accum_pool_votes(&m->table_a, ba, f_a,  *nf_a,  vote);
-    accum_pool_votes(&m->table_b, bb, f_b,  *nf_b,  vote);
+    accum_z_basis_votes(m, l1, l2, l3, r1, r2, vote);
+    accum_pool_votes(&m->trunk,   0,     f_tr, *nf_tr, vote);
+    accum_pool_votes(&m->table_a, rv.ba, f_a,  *nf_a,  vote);
+    accum_pool_votes(&m->table_b, rv.bb, f_b,  *nf_b,  vote);
 }
 
 static void tm_ctx_train_stream(
-    TMContextEncoder *m, const uint16_t *toks, size_t n,
+    TMContextEncoder *m, const uint16_t *toks, size_t n, const uint32_t word_counts[VOCAB_SIZE],
     int epochs, int update_anchor, int ta_cap, int k_nf, int consolidate, uint64_t *rng
 ) {
     uint16_t f_tr[MAX_C_POOL], f_a[MAX_C_POOL], f_b[MAX_C_POOL];
     int32_t  vote[CONCEPT_M];
 
-    /* Warm up online anchor pass on first epoch so early targets are meaningful (still strictly inside current stream!) */
     if (update_anchor) {
         simhash_train_stream(&m->anchor, toks, n, 4);
     }
+    tm_ctx_sync_zstatic(m, word_counts);
+
+    size_t total_steps = n * (size_t)epochs;
+    size_t step_cur = 0;
 
     for (int ep = 1; ep <= epochs; ep++) {
         tm_ctx_reset_slow(m);
         uint16_t l1 = 0U, l2 = 0U, l3 = 0U;
 
-        for (size_t t = 0; t < n; t++) {
+        for (size_t t = 0; t < n; t++, step_cur++) {
             uint16_t w = toks[t];
             if (w == 0U) {
                 l1 = l2 = l3 = 0U;
@@ -1056,66 +1616,57 @@ static void tm_ctx_train_stream(
                 int nf_tr, nf_a, nf_b, ba, bb;
                 tm_ctx_predict_votes(m, l1, l2, l3, r1, r2, vote, f_tr, &nf_tr, f_a, &nf_a, &ba, f_b, &nf_b, &bb);
 
-                const uint64_t *tgt_code = m->anchor.codes[w];
-                int upd_bits[64], upd_dir[64], upd_p[64], n_upd = 0;
-                const int T = 48;
+                /* Pure-integer annealing of w_shift: base -> +1 after 50% -> +2 after 75% */
+                int eff_shift = m->w_shift;
+                if (m->w_shift > 0 && total_steps > 0) {
+                    if (step_cur * 4ULL >= total_steps * 3ULL) eff_shift = m->w_shift + 2;
+                    else if (step_cur * 2ULL >= total_steps)   eff_shift = m->w_shift + 1;
+                }
 
-                /* 32 positive targets (y = 1) */
-                for (int j = 0; j < CONCEPT_M && n_upd < 32; j++) {
+                const uint64_t *tgt_code = m->anchor.codes[w];
+                int upd_bits[128], upd_dir[128], upd_p[128], n_upd = 0;
+                const int T = (m->z_basis || m->lex_top > 0) ? 512 : ((m->w_bits == 8) ? 256 : (m->ctx_zstatic ? 64 : 48));
+
+                /* Exact 8:1 Bayesian Posterior-Preserving Tsetlin Sampling (0 FP!):
+                 *   All 32 positive bits at 100% + uniform 1/8 sample (~60 bits) of the 480 negative bits.
+                 *   Exact Granmo equilibrium: v* = T * (9p - 1) / (7p + 1) — strictly monotonic in P(bit=1|ctx)! */
+                for (int j = 0; j < CONCEPT_M && n_upd < 128; j++) {
                     if (bit512_get(tgt_code, j)) {
-                        int v = vote[j];
+                        int32_t v = vote[j];
                         if (v < -T) v = -T;
                         if (v >  T) v =  T;
                         upd_bits[n_upd] = j;
                         upd_dir[n_upd]  = 1;
-                        upd_p[n_upd]    = ((T - v) * 128) / (2 * T);
+                        upd_p[n_upd]    = (int)(((T - v) * 128) / (2 * T));
+                        n_upd++;
+                    } else if ((xorshift64star(rng) & 7ULL) == 0ULL) {
+                        int32_t v = vote[j];
+                        if (v < -T) v = -T;
+                        if (v >  T) v =  T;
+                        upd_bits[n_upd] = j;
+                        upd_dir[n_upd]  = -1;
+                        upd_p[n_upd]    = (int)(((T + v) * 128) / (2 * T));
                         n_upd++;
                     }
                 }
-                /* 32 hardest negative targets (y = 0 with highest current vote!) */
-                int32_t neg_v[32];
-                int     neg_i[32];
-                for (int r = 0; r < 32; r++) { neg_v[r] = -2147483647; neg_i[r] = -1; }
-                int32_t min_v = -2147483647;
-                int min_p = 0;
-                for (int j = 0; j < CONCEPT_M; j++) {
-                    if (bit512_get(tgt_code, j)) continue;
-                    int32_t vj = vote[j];
-                    if (vj > min_v) {
-                        neg_v[min_p] = vj; neg_i[min_p] = j;
-                        min_v = neg_v[0]; min_p = 0;
-                        for (int r = 1; r < 32; r++) {
-                            if (neg_v[r] < min_v) { min_v = neg_v[r]; min_p = r; }
-                        }
-                    }
+
+                CtxRouteView rv;
+                tm_ctx_route_view(m, l1, l2, l3, r1, r2, &rv);
+
+                update_z_basis(m, l1, l2, l3, r1, r2, upd_bits, upd_dir, upd_p, n_upd, consolidate, eff_shift, rng);
+                /* Also anneal pool update probabilities when w_shift > 0 */
+                if (eff_shift > 1) {
+                    int p_pool[128];
+                    int ps = eff_shift - 1;
+                    for (int u = 0; u < n_upd; u++) p_pool[u] = upd_p[u] >> ps;
+                    update_ctx_pool(&m->trunk,   0,     rv.t0, rv.t1, rv.t2, rv.t3, f_tr, nf_tr, upd_bits, upd_dir, p_pool, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
+                    update_ctx_pool(&m->table_a, rv.ba, rv.a0, rv.a1, rv.a2, rv.a3, f_a,  nf_a,  upd_bits, upd_dir, p_pool, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
+                    update_ctx_pool(&m->table_b, rv.bb, rv.b0, rv.b1, rv.b2, rv.b3, f_b,  nf_b,  upd_bits, upd_dir, p_pool, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
+                } else {
+                    update_ctx_pool(&m->trunk,   0,     rv.t0, rv.t1, rv.t2, rv.t3, f_tr, nf_tr, upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
+                    update_ctx_pool(&m->table_a, rv.ba, rv.a0, rv.a1, rv.a2, rv.a3, f_a,  nf_a,  upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
+                    update_ctx_pool(&m->table_b, rv.bb, rv.b0, rv.b1, rv.b2, rv.b3, f_b,  nf_b,  upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, m->cons_thresh, rng);
                 }
-                for (int r = 0; r < 32; r++) {
-                    int j = neg_i[r];
-                    if (j < 0) continue;
-                    int v = vote[j];
-                    if (v < -T) v = -T;
-                    if (v >  T) v =  T;
-                    upd_bits[n_upd] = j;
-                    upd_dir[n_upd]  = -1;
-                    upd_p[n_upd]    = ((T + v) * 128) / (2 * T);
-                    n_upd++;
-                }
-
-                const uint8_t *h_l1 = m->hv_bit0 + (size_t)l1 * ROW_STRIDE;
-                const uint8_t *h_l2 = m->hv_bit1 + (size_t)l2 * ROW_STRIDE;
-                const uint8_t *h_l3 = m->hv_bit2 + (size_t)l3 * ROW_STRIDE;
-                const uint8_t *h_r1 = m->hv_bit1 + (size_t)r1 * ROW_STRIDE;
-                const uint8_t *h_r2 = m->hv_bit2 + (size_t)r2 * ROW_STRIDE;
-                const uint8_t *h_sl = m->x_slow;
-
-                const uint8_t *a3 = m->causal ? h_sl : h_r1;
-                const uint8_t *b0 = m->causal ? h_l2 : h_r1;
-                const uint8_t *b1 = m->causal ? h_l3 : h_r2;
-                const uint8_t *b2 = m->causal ? h_l2 : h_r1;
-
-                update_ctx_pool(&m->trunk,   0,  h_l1, m->causal ? h_l2 : h_r1, h_l1, a3, f_tr, nf_tr, upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, rng);
-                update_ctx_pool(&m->table_a, ba, h_l1, h_l2,                    h_l1, a3, f_a,  nf_a,  upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, rng);
-                update_ctx_pool(&m->table_b, bb, b0,   b1,                      b2,   h_sl, f_b, nf_b, upd_bits, upd_dir, upd_p, n_upd, ta_cap, k_nf, consolidate, rng);
             }
 
             l3 = l2; l2 = l1; l1 = w;
@@ -1246,12 +1797,13 @@ static int parse_id_list(const char *s, uint16_t *out, int max_n) {
 /* Pool a short phrase into a single 32-of-512 concept bitboard */
 static void encode_phrase(const uint16_t *toks, int n,
                           const uint64_t codes[VOCAB_SIZE][CONCEPT_WORDS],
-                          const TMContextEncoder *tm, int use_tm_blend,
+                          TMContextEncoder *tm, int use_tm_blend,
                           uint64_t out[CONCEPT_WORDS]) {
     int32_t acc[CONCEPT_M];
     memset(acc, 0, sizeof(acc));
     int32_t vote[CONCEPT_M];
     uint16_t f_tr[MAX_C_POOL], f_a[MAX_C_POOL], f_b[MAX_C_POOL];
+    if (use_tm_blend && tm != NULL) tm_ctx_reset_slow(tm);
 
     for (int i = 0; i < n; i++) {
         uint16_t w = toks[i];
@@ -1272,6 +1824,7 @@ static void encode_phrase(const uint16_t *toks, int n,
             for (int j = 0; j < CONCEPT_M; j++) {
                 if (bit512_get(zc, j)) acc[j] += 12;
             }
+            tm_ctx_advance_slow(tm, w);
         }
     }
     scores_to_code_split(acc, out);
@@ -1279,7 +1832,7 @@ static void encode_phrase(const uint16_t *toks, int n,
 
 static void eval_paraphrases(const char *path,
                              const uint64_t codes[VOCAB_SIZE][CONCEPT_WORDS],
-                             const TMContextEncoder *tm, int use_tm_blend,
+                             TMContextEncoder *tm, int use_tm_blend,
                              int64_t *auroc_x10000, int64_t *pos_ov_x100, int64_t *neg_ov_x100) {
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -1400,15 +1953,53 @@ static int64_t compute_ctx_polar_x100(const TMContextEncoder *m) {
     const ContextPool *ps[3] = { &m->trunk, &m->table_a, &m->table_b };
     uint64_t sum = 0ULL, den = 0ULL;
     for (int k = 0; k < 3; k++) {
-        size_t n = (size_t)ps[k]->num_buckets * (size_t)ps[k]->C * CLAUSE_L;
-        for (size_t i = 0; i < n; i++) {
-            int a = ps[k]->ta_pos[i]; if (a < 0) a = -a;
-            int b = ps[k]->ta_neg[i]; if (b < 0) b = -b;
-            sum += (uint64_t)(a + b);
+        if (ps[k]->C <= 0) continue;
+        size_t tot_c = (size_t)ps[k]->num_buckets * (size_t)ps[k]->C;
+        if (ps[k]->zstatic_mode) {
+            for (size_t g = 0; g < tot_c; g++) {
+                int a = ps[k]->ta_pos[g * CLAUSE_L];
+                if (a < 0) a = -a;
+                sum += (uint64_t)a;
+            }
+            den += (uint64_t)tot_c;
+        } else {
+            size_t n = tot_c * CLAUSE_L;
+            for (size_t i = 0; i < n; i++) {
+                int a = ps[k]->ta_pos[i]; if (a < 0) a = -a;
+                int b = ps[k]->ta_neg[i]; if (b < 0) b = -b;
+                sum += (uint64_t)(a + b);
+            }
+            den += (uint64_t)n * 2ULL;
         }
-        den += (uint64_t)n * 2ULL;
     }
     return den ? (int64_t)((sum * 100ULL) / den) : 0;
+}
+
+static int64_t compute_ctx_cons_pct_x100(const TMContextEncoder *m) {
+    const ContextPool *ps[3] = { &m->trunk, &m->table_a, &m->table_b };
+    uint64_t mat = 0ULL, tot = 0ULL;
+    for (int k = 0; k < 3; k++) {
+        if (ps[k]->C <= 0) continue;
+        size_t tot_c = (size_t)ps[k]->num_buckets * (size_t)ps[k]->C;
+        for (size_t g = 0; g < tot_c; g++) {
+            const int8_t *tp = ps[k]->ta_pos + g * CLAUSE_L;
+            const int8_t *tn = ps[k]->ta_neg + g * CLAUSE_L;
+            if (ctx_clause_is_mature(ps[k], tp, tn, m->cons_thresh)) mat++;
+        }
+        tot += (uint64_t)tot_c;
+    }
+    return tot ? (int64_t)((mat * 10000ULL) / tot) : 0;
+}
+
+static int64_t compute_syn_same_bkt_x100(const TMContextEncoder *m, const SynPair *pairs, int n_pairs) {
+    if (!m || !m->protos_ready || n_pairs <= 0) return 0;
+    int pos = 0, same = 0;
+    for (int i = 0; i < n_pairs; i++) {
+        if (pairs[i].label != 1) continue;
+        pos++;
+        if (m->z_bkt[pairs[i].a] == m->z_bkt[pairs[i].b]) same++;
+    }
+    return pos ? ((int64_t)same * 10000LL) / pos : 0;
 }
 
 /* ---------- Test 2: Zero-Shot Synonym Transfer (100% Pure-Tsetlin Downstream Engine, 0 FP) ----------
@@ -1634,10 +2225,11 @@ static void run_test2_sentence_transfer(
                     if (repr_mode == 1) {
                         scores_to_code_split(vote, z);
                     } else {
-                        /* True vote-weighted blend: strong contextual evidence enters Top-32 alongside static bits! */
+                        /* True vote-weighted blend: normalize contextual vote by T before mixing with static bits */
                         int32_t bl[CONCEPT_M];
+                        int T_sc = (tm->z_basis || tm->lex_top > 0) ? 512 : ((tm->w_bits == 8) ? 256 : (tm->ctx_zstatic ? 64 : 48));
                         for (int j = 0; j < CONCEPT_M; j++) {
-                            int32_t vc = vote[j];
+                            int32_t vc = (vote[j] * 48) / T_sc;
                             if (vc < -24) vc = -24;
                             if (vc >  48) vc =  48;
                             bl[j] = (bit512_get(codes[w], j) ? 28 : 0) + vc;
@@ -1768,10 +2360,12 @@ static uint64_t fnv1a(uint64_t h, const uint8_t *buf, size_t n) {
 }
 
 static uint64_t hash_ctx_pool(uint64_t h, const ContextPool *cp) {
+    if (cp->C <= 0 || cp->num_buckets <= 0) return h;
     size_t tot_c = (size_t)cp->num_buckets * (size_t)cp->C;
     h = fnv1a(h, (const uint8_t *)cp->ta_pos, tot_c * CLAUSE_L);
     h = fnv1a(h, (const uint8_t *)cp->ta_neg, tot_c * CLAUSE_L);
-    h = fnv1a(h, cp->w_i4, tot_c * (CONCEPT_M / 2));
+    if (cp->w_bits == 8) h = fnv1a(h, (const uint8_t *)cp->w_i8, tot_c * CONCEPT_M);
+    else                 h = fnv1a(h, cp->w_i4, tot_c * (CONCEPT_M / 2));
     return h;
 }
 
@@ -1792,6 +2386,14 @@ int main(int argc, char **argv) {
     int ta_cap = 6;
     int k_nf = 6;
     int consolidate = 0;
+    int cons_thresh = -1;
+    int ctx_zstatic = 0;
+    int route_concept = 0;
+    int z_conj_mask = 3;
+    int w_bits = 4;
+    int z_basis = 0;
+    int lex_top = 0;
+    int w_shift = 0;
     int continual = 0;
     int run_test2 = 1;
     int reflective = 0;
@@ -1817,6 +2419,14 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--ta-cap") == 0 && i + 1 < argc) ta_cap = atoi(argv[++i]);
         else if (strcmp(argv[i], "--k-nf") == 0 && i + 1 < argc) k_nf = atoi(argv[++i]);
         else if (strcmp(argv[i], "--consolidate") == 0 && i + 1 < argc) consolidate = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cons-thresh") == 0 && i + 1 < argc) cons_thresh = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--ctx-zstatic") == 0 && i + 1 < argc) ctx_zstatic = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--route-concept") == 0 && i + 1 < argc) route_concept = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--z-conj-mask") == 0 && i + 1 < argc) z_conj_mask = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--w-bits") == 0 && i + 1 < argc) w_bits = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--z-basis") == 0 && i + 1 < argc) z_basis = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--lex-top") == 0 && i + 1 < argc) lex_top = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--w-shift") == 0 && i + 1 < argc) w_shift = atoi(argv[++i]);
         else if (strcmp(argv[i], "--continual") == 0 && i + 1 < argc) continual = atoi(argv[++i]);
         else if (strcmp(argv[i], "--reflective") == 0 && i + 1 < argc) reflective = atoi(argv[++i]);
         else if (strcmp(argv[i], "--run-test2") == 0 && i + 1 < argc) run_test2 = atoi(argv[++i]);
@@ -1827,6 +2437,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
         else { fprintf(stderr, "Unknown arg: %s\n", argv[i]); return 1; }
     }
+    if (cons_thresh < 0) cons_thresh = ctx_zstatic ? 48 : 96;
 
     char p_buf[512];
     uint32_t word_counts[VOCAB_SIZE];
@@ -1858,6 +2469,7 @@ int main(int argc, char **argv) {
         int64_t auroc_mat[3][3], ov_mat[3][3];
         memset(auroc_mat, 0, sizeof(auroc_mat));
         memset(ov_mat, 0, sizeof(ov_mat));
+        int64_t cons_pct_x100 = 0, ctx_polar_x100 = 0;
         uint64_t dec_ns = 0ULL, pred_cnt = 0ULL;
         size_t model_bytes = 0;
         uint64_t t0 = now_ns();
@@ -1894,15 +2506,15 @@ int main(int argc, char **argv) {
             contr_free(cm); free(cm);
         } else if (mode == MODE_TM_CTX) {
             TMContextEncoder *tm = (TMContextEncoder *)alloc_aligned_zero(32, sizeof(TMContextEncoder));
-            tm_ctx_init(tm, buckets, c_half, c_trunk, causal, seed);
+            tm_ctx_init(tm, buckets, c_half, c_trunk, causal, ctx_zstatic, route_concept, cons_thresh, z_conj_mask, w_bits, z_basis, lex_top, w_shift, seed);
             model_bytes = tm_ctx_model_bytes(tm);
             for (int st = 0; st < 3; st++) {
                 if (has_ref) {
                     memcpy(tm->anchor.codes, ref_codes, (size_t)VOCAB_SIZE * CONCEPT_WORDS * sizeof(uint64_t));
                     for (int v = 2; v < VOCAB_SIZE; v++) tm->anchor.word_obs[v] = 100U;
-                    tm_ctx_train_stream(tm, tr_d[st], n_tr_d[st], epochs, 0, ta_cap, k_nf, consolidate, &rng);
+                    tm_ctx_train_stream(tm, tr_d[st], n_tr_d[st], word_counts, epochs, 0, ta_cap, k_nf, consolidate, &rng);
                 } else {
-                    tm_ctx_train_stream(tm, tr_d[st], n_tr_d[st], epochs, 1, ta_cap, k_nf, consolidate, &rng);
+                    tm_ctx_train_stream(tm, tr_d[st], n_tr_d[st], word_counts, epochs, 1, ta_cap, k_nf, consolidate, &rng);
                 }
                 for (int d = 0; d < 3; d++) {
                     SynMetrics sm = eval_syn_codebook(tm->anchor.codes, syn_d[d], n_syn_d[d], 0);
@@ -1911,10 +2523,15 @@ int main(int argc, char **argv) {
                     eval_ctx_stream(tm, va_d[d], n_va_d[d], has_ref ? ref_codes : tm->anchor.codes, &ov_mat[st][d], NULL, &dns, &pc);
                     if (st == 2 && d == 0) { dec_ns = dns; pred_cnt = pc; }
                 }
-                fprintf(stderr, "[%s stage %d] CTX_OV A=%lld.%02lld B=%lld.%02lld C=%lld.%02lld\n", arm, st + 1,
+                cons_pct_x100 = compute_ctx_cons_pct_x100(tm);
+                ctx_polar_x100 = compute_ctx_polar_x100(tm);
+                fprintf(stderr, "[%s stage %d] CTX_OV A=%lld.%02lld B=%lld.%02lld C=%lld.%02lld (CONS=%lld.%02lld%% POLAR=%lld.%02lld)\n",
+                        arm, st + 1,
                         (long long)(ov_mat[st][0] / 100), (long long)(ov_mat[st][0] % 100),
                         (long long)(ov_mat[st][1] / 100), (long long)(ov_mat[st][1] % 100),
-                        (long long)(ov_mat[st][2] / 100), (long long)(ov_mat[st][2] % 100));
+                        (long long)(ov_mat[st][2] / 100), (long long)(ov_mat[st][2] % 100),
+                        (long long)(cons_pct_x100 / 100), (long long)(cons_pct_x100 % 100),
+                        (long long)(ctx_polar_x100 / 100), (long long)(ctx_polar_x100 % 100));
             }
             tm_ctx_free(tm); free(tm);
         }
@@ -1922,6 +2539,13 @@ int main(int argc, char **argv) {
         uint64_t train_ms = (now_ns() - t0) / 1000000ULL;
         printf("ARM=%s\n", arm);
         printf("CONSOLIDATE=%d\n", consolidate);
+        printf("CONS_THRESH=%d\n", cons_thresh);
+        printf("CTX_ZSTATIC=%d\n", ctx_zstatic);
+        printf("ROUTE_CONCEPT=%d\n", route_concept);
+        printf("W_BITS=%d\n", w_bits);
+        printf("Z_BASIS=%d\n", z_basis);
+        printf("LEX_TOP=%d\n", lex_top);
+        printf("W_SHIFT=%d\n", w_shift);
         printf("MODEL_BYTES=%zu\n", model_bytes);
         printf("AUROC_A1=%lld\nAUROC_A2=%lld\nAUROC_B2=%lld\nAUROC_A3=%lld\nAUROC_B3=%lld\nAUROC_C3=%lld\n",
                (long long)auroc_mat[0][0], (long long)auroc_mat[1][0], (long long)auroc_mat[1][1],
@@ -1932,6 +2556,8 @@ int main(int argc, char **argv) {
         printf("OV_AVG_FINAL=%lld\n", (long long)((ov_mat[2][0] + ov_mat[2][1] + ov_mat[2][2]) / 3));
         printf("OV_FORGET_A=%lld\n",  (long long)(ov_mat[0][0] - ov_mat[2][0]));
         printf("OV_FORGET_B=%lld\n",  (long long)(ov_mat[1][1] - ov_mat[2][1]));
+        printf("CONS_PCT_X100=%lld\n", (long long)cons_pct_x100);
+        printf("CTX_POLAR_X100=%lld\n", (long long)ctx_polar_x100);
         printf("DECODE_NS=%llu\nPRED_CNT=%llu\nTRAIN_MS=%llu\n",
                (unsigned long long)dec_ns, (unsigned long long)pred_cnt, (unsigned long long)train_ms);
         for (int k = 0; k < 3; k++) { free(tr_d[k]); free(va_d[k]); }
@@ -1966,7 +2592,7 @@ int main(int argc, char **argv) {
     uint64_t whash = 14695981039346656037ULL;
     uint64_t t0 = now_ns();
     uint64_t train_ms = 0ULL;
-    int64_t  ctx_ov_x100 = 0, ctx_fire_x100 = 0, ctx_polar_x100 = 0;
+    int64_t  ctx_ov_x100 = 0, ctx_fire_x100 = 0, ctx_polar_x100 = 0, cons_pct_x100 = 0, syn_same_bkt_x100 = 0;
     uint64_t decode_ns = 0ULL, pred_cnt = 0ULL;
 
     if (load_cb != NULL) {
@@ -2005,24 +2631,28 @@ int main(int argc, char **argv) {
         contr_free(cm); free(cm);
     } else if (mode == MODE_TM_CTX) {
         tm_ctx = (TMContextEncoder *)alloc_aligned_zero(32, sizeof(TMContextEncoder));
-        tm_ctx_init(tm_ctx, buckets, c_half, c_trunk, causal, seed);
+        tm_ctx_init(tm_ctx, buckets, c_half, c_trunk, causal, ctx_zstatic, route_concept, cons_thresh, z_conj_mask, w_bits, z_basis, lex_top, w_shift, seed);
         if (ref_cb != NULL && load_codebook(ref_cb, tm_ctx->anchor.codes) == 0) {
             for (int v = 2; v < VOCAB_SIZE; v++) tm_ctx->anchor.word_obs[v] = 100U;
-            tm_ctx_train_stream(tm_ctx, tr_toks, n_tr, epochs, 0, ta_cap, k_nf, consolidate, &rng);
+            tm_ctx_train_stream(tm_ctx, tr_toks, n_tr, word_counts, epochs, 0, ta_cap, k_nf, consolidate, &rng);
         } else {
             simhash_train_stream(&tm_ctx->anchor, tr_toks, n_tr, 4);
             if (reflective) simhash_reflective_pass2(&tm_ctx->anchor, tr_toks, n_tr, 4);
-            tm_ctx_train_stream(tm_ctx, tr_toks, n_tr, epochs, 0, ta_cap, k_nf, consolidate, &rng);
+            tm_ctx_train_stream(tm_ctx, tr_toks, n_tr, word_counts, epochs, 0, ta_cap, k_nf, consolidate, &rng);
         }
         train_ms = (now_ns() - t0) / 1000000ULL;
         memcpy(codes, tm_ctx->anchor.codes, (size_t)VOCAB_SIZE * CONCEPT_WORDS * sizeof(uint64_t));
         model_bytes = tm_ctx_model_bytes(tm_ctx);
+        if (tm_ctx->z_basis) whash = fnv1a(whash, (const uint8_t *)tm_ctx->z_basis_w, 4ULL * CONCEPT_M * CONCEPT_M);
+        if (tm_ctx->lex_top > 0) whash = fnv1a(whash, (const uint8_t *)tm_ctx->lex_w, 2ULL * (size_t)tm_ctx->lex_top * CONCEPT_M);
         whash = hash_ctx_pool(whash, &tm_ctx->trunk);
         whash = hash_ctx_pool(whash, &tm_ctx->table_a);
         whash = hash_ctx_pool(whash, &tm_ctx->table_b);
         if (save_cb) save_codebook(save_cb, codes);
         eval_ctx_stream(tm_ctx, val_toks, n_val, codes, &ctx_ov_x100, &ctx_fire_x100, &decode_ns, &pred_cnt);
         ctx_polar_x100 = compute_ctx_polar_x100(tm_ctx);
+        cons_pct_x100 = compute_ctx_cons_pct_x100(tm_ctx);
+        syn_same_bkt_x100 = compute_syn_same_bkt_x100(tm_ctx, syn_all, n_syn);
     }
 
     /* Test 1 metrics */
@@ -2051,6 +2681,9 @@ int main(int argc, char **argv) {
     printf("ARM=%s\n", arm);
     printf("MODE=%d\n", mode);
     printf("CAUSAL=%d\n", causal);
+    printf("CTX_ZSTATIC=%d\n", ctx_zstatic);
+    printf("ROUTE_CONCEPT=%d\n", route_concept);
+    printf("CONS_THRESH=%d\n", cons_thresh);
     printf("MODEL_BYTES=%zu\n", model_bytes);
     printf("SYN_AUROC_X10000=%lld\n", (long long)sm.auroc_x10000);
     printf("SYN_OV_X100=%lld\n",      (long long)sm.syn_ov_x100);
@@ -2059,6 +2692,7 @@ int main(int argc, char **argv) {
     printf("SYN_REC50_X100=%lld\n",   (long long)sm.rec50_x100);
     printf("BIT_BAL_X100=%lld\n",     (long long)sm.bit_ent_x100);
     printf("DEAD_BITS=%d\n",          sm.dead_bits);
+    printf("SYN_SAME_BKT_X100=%lld\n",(long long)syn_same_bkt_x100);
     printf("PARA_AUROC_X10000=%lld\n",(long long)para_auroc);
     printf("PARA_POS_OV_X100=%lld\n", (long long)para_pos);
     printf("PARA_NEG_OV_X100=%lld\n", (long long)para_neg);
@@ -2067,6 +2701,7 @@ int main(int argc, char **argv) {
     printf("CTX_VAL_OV_X100=%lld\n",  (long long)ctx_ov_x100);
     printf("CTX_FIRE_PCT_X100=%lld\n",(long long)ctx_fire_x100);
     printf("CTX_POLAR_X100=%lld\n",   (long long)ctx_polar_x100);
+    printf("CONS_PCT_X100=%lld\n",    (long long)cons_pct_x100);
     printf("DECODE_NS=%llu\n",        (unsigned long long)decode_ns);
     printf("PRED_CNT=%llu\n",         (unsigned long long)pred_cnt);
     printf("ZS_N_TR=%d\nZS_N_TE=%d\n", n_zs_tr, n_zs_te);

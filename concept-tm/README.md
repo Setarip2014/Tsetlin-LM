@@ -86,7 +86,36 @@ Sequential stream: **Domain A** (Nature/Animals, `1.16M`) → **Domain B** (Peop
 - Both sparse per-word concept tables (`SimHash` in `1.46s` and `SGNS` in `14.26s`) retain Domain A & B cleanly with near-zero forgetting (`SimHash` is `9.8×` faster at `512 KiB`, `0 FP`).
 - Under the sharp register shift from TinyStories (`A/B`) to Cosmopedia Science (`C`), **both** contextual models experience forgetting. `tm_ctx` runs `4.22×` faster in training, `3.19×` faster in 1-core decode, and loses fewer absolute bits (`+3.91 / +1.15` vs `+4.50 / +2.37`), while `--consolidate 1` did not engage because `CTX_POLAR` peaked near `~50` (below its hardcoded `96` threshold) and the always-on `512`-clause shared trunk overwrote across registers.
 
-## Bridge to Wall 3 (Schema-Free `vpopcntq` KV Attention over `z_t`)
-Wall 2 establishes two clean architectural rules for Wall 3:
-1. **Feed `z_static` into Layer 2 instead of orthogonal `HV[tok]`:** Gives contextual clauses and `vpopcntq` Query/Key heads native zero-shot synonym generalization across unseen words (closing the `9.23` vs `13.78/32` gap).
-2. **Route & Consolidate at Concept Level (`>= 48` polarity threshold, smaller trunk):** Preserves continual retention across sharp register shifts while running `vpopcntq` KV retrieval over `64 B` (`32/512`) concept bitboards in microseconds on 1 CPU core.
+---
+
+## Wall 2.5 — Surgical `tm_ctx` Upgrades (GO Gate PASSED, `results_w25_wave2.json` & `results_w25_test3.json`)
+
+Four surgical pure-integer (`0 FP`, `ASM_FP=0`) upgrades to `tm_ctx`:
+1. **Direct `z_static` (`32/512`) + Concept-Space `z_slow` Inputs (`--ctx-zstatic 1`):** Positive-literal sparse concept clauses (`max_inc <= 2`) replace orthogonal random `HV[tok]`, giving contextual clauses direct synonym transfer.
+2. **Concept-Medoid + Topic Dual Routing (`--route-concept 2`, `--c-trunk 0`):** Pure-integer balanced Top-32 k-medoids route content words to semantic clusters (`37.6–43.5%` synonym same-bucket alignment vs `3.1–6.3%` random) and XOR stopwords with topical `z_slow_bkt`, isolating TinyStories from Cosmopedia Science without an unrouted trunk.
+3. **Exact `8:1` Bayesian Tsetlin Sampling + `int8` Readout (`--w-bits 8`):** Replaces `1:1` hardest-negative hammering (`v* = T(2p-1)`) with exact `8:1` uniform negative sampling (`v* = T(9p-1)/(7p+1)`), unlocking `+2.1–2.3` full bits of overlap while auto-vectorizing `int8` votes (`8.91 µs/tok`).
+4. **Active Maturity Consolidation (`--consolidate 1|2 --cons-thresh 32..48`):** Consolidates `78.8–86.5%` of mature clauses instead of Wall 2's dead `96` switch.
+
+### Wall 2.5 Wave A — Full `6M`-Word Contextual Benchmark (`results_w25_wave2.json`)
+| Arm | FP | Size* | Words (Wall) | 1-Core Encode | Val Bit Ov / 32 | Para AUROC | Polysemy Sep | Masked-Target ZS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `w2_tm_ctx_masked_6m` (Wall 2) | `0` | 4.64 MiB | 6.0M (240.8s) | 29.23 µs/tok | 9.23 | 0.7934 | 88.28% | 33.84% |
+| **`w25_tm_ctx_masked_moe_6m`** | **`0`** | **4.63 MiB** | **6.0M (95.2s)** | **8.91 µs/tok** | **11.49** | **0.7968** | 66.68% | **44.33%** |
+| `w25_tm_ctx_masked_nolex_6m` | `0` | 3.57 MiB | 6.0M (206.2s) | 16.34 µs/tok | 11.23 | 0.7816 | 77.09% | **45.21%** |
+| `w25_tm_ctx_masked_lex512_6m` | `0` | 4.07 MiB | 6.0M (212.4s) | 16.75 µs/tok | 11.43 | 0.7795 | 78.90% | 43.19% |
+| `w25_tm_ctx_causal_lex512_6m` | `0` | 4.07 MiB | 6.0M (330.2s) | 23.47 µs/tok | 8.87 | 0.7703 | **79.96%** | 42.43% |
+| `w2_nn_cbow_masked_1.5m` (FP32) | FP32 | 4.25 MiB | 1.5M (264.2s) | 106.54 µs/tok | **13.78** | — | 68.49% | — |
+
+*\*Wall 2.5 `Size` honestly includes the `512 KiB` `z_static` codebook + medoid prototypes.*
+
+### Wall 2.5 Wave B — Test 3 Continual Concept Retention (`600K`/dom, ZERO Replay, `results_w25_test3.json`)
+| Arm | FP | Size | Train CPU | 1-Core Encode | A@1 → A@3 (Forget A) | B@2 → B@3 (Forget B) | C@3 | 3-Dom Avg |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `c3_tm_ctx_600k` (Wall 2) | `0` | 4.64 MiB | 80.6s | 30.56 µs/tok | 8.31 → 4.40 (+3.91) | 5.65 → 4.50 (+1.15) | 5.51 | 4.80 |
+| `c3_nn_cbow_adam_600k` (FP32) | FP32 | 4.07 MiB | 340.2s | 97.39 µs/tok | 12.19 → 7.69 (+4.50) | 10.02 → 7.64 (+2.37) | 9.01 | 8.11 |
+| `c3_w25_moe_nocons_600k` | `0` | 4.63 MiB | 53.3s | 9.33 µs/tok | 10.70 → 9.94 (+0.76) | 8.81 → 8.52 (+0.29) | 8.19 | **8.88** |
+| **`c3_w25_moe_cons1_600k`** | **`0`** | **4.63 MiB** | **20.9s** | **8.79 µs/tok** | **10.41 → 10.39 (+0.02)** | **8.52 → 8.50 (+0.02)** | **7.73** | **8.87** |
+| **`c3_w25_moe_cons2_600k`** | **`0`** | **4.63 MiB** | **19.4s** | **9.02 µs/tok** | **10.15 → 10.19 (-0.04)** | **8.27 → 8.27 (+0.00)** | 7.55 | 8.67 |
+
+**Wall 2.5 Verdict (GO → Wall 3):** Pure concept-routed `tm_ctx` (`w25_tm_ctx_masked_moe_6m`, `c3_w25_moe_cons1_600k`) passes both GO criteria cleanly — lifting masked bit overlap to **`11.49/32`** at **`8.91 µs/tok`** (**`11.96×` faster than FP32 CBOW**), pushing masked-target zero-shot accuracy to **`44.33–45.21%`**, and **beating FP32 Adam on 3-domain continual retention (`8.87` vs `8.11` Avg, `+0.02/+0.02` vs `+4.50/+2.37` forgetting, `16.3×` faster training, `11.1×` faster decode)**.
+
