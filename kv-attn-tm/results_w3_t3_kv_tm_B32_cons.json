@@ -1,0 +1,9 @@
+{
+  "mode": "kv_tm", "B": 32, "H": 4, "C": 24, "K": 1, "epochs": 4,
+  "consolidate": 1, "cons_thresh": 24, "footprint_bytes": 3782656,
+  "train_ms": 3168, "polar_x100": 688, "cons_pct_x100": 1236,
+  "A_at_A": 5575, "A_at_B": 5575, "B_at_B": 8175,
+  "A_at_C": 5575, "B_at_C": 8175, "C_at_C": 8325,
+  "avg3_x100": 7358, "fgt_A_x100": 0, "fgt_B_x100": 0,
+  "scan_ns": 61682, "tot_ns": 95473, "weight_hash": "0xe8b800c518c75234"
+}

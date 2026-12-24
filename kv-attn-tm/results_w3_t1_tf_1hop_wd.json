@@ -1,0 +1,7 @@
+{
+  "model": "fp32_transformer", "D": 128, "H": 4, "hops": 1, "epochs": 4,
+  "footprint_bytes": 3057360, "train_ms": 289777,
+  "val_acc_pct": 52.00, "val_ov": 20.30,
+  "test_acc_pct": 35.33, "test_ov": 16.41, "test_scan_us": 101.88, "test_tot_us": 15734.29,
+  "test2_acc_pct": 36.33, "test2_ov": 16.37, "test2_scan_us": 181.60, "test2_tot_us": 60802.83
+}

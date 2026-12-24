@@ -1,0 +1,8 @@
+kv_attn_tm
+baseline_transformer
+train_sgns_emb
+data/
+log_*.txt
+*.o
+*.w3bin
+*.bin

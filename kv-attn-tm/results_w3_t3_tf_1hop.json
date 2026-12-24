@@ -1,0 +1,8 @@
+{
+  "model": "fp32_transformer", "D": 128, "H": 4, "hops": 1, "epochs": 4,
+  "footprint_bytes": 3057360, "train_ms": 400738,
+  "A_at_A": 24.50, "A_at_B": 5.25, "B_at_B": 40.25,
+  "A_at_C": 7.50, "B_at_C": 28.50, "C_at_C": 58.25,
+  "avg3_pct": 31.42, "fgt_A_pct": 17.00, "fgt_B_pct": 11.75,
+  "scan_us": 106.05, "tot_us": 15124.71
+}

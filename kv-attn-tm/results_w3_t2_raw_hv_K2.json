@@ -1,0 +1,8 @@
+{
+  "mode": "raw_hv", "B": 32, "H": 4, "C": 24, "K": 2, "epochs": 4,
+  "footprint_bytes": 3782656, "train_ms": 4036, "polar_x100": 1376, "inc_x100": 88,
+  "val_acc_x100": 3675, "val_ov_x100": 1297,
+  "test_acc_x100": 4483, "test_ov_x100": 1557, "test_scan_ns": 149967, "test_tot_ns": 187437,
+  "test2_acc_x100": 0, "test2_ov_x100": 0, "test2_scan_ns": 0, "test2_tot_ns": 0,
+  "weight_hash": "0xbab1d0dacfd47e8e"
+}
