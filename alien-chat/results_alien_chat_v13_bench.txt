@@ -1,0 +1,57 @@
+
+=== BENCHMARK A: 40 HELD-OUT V=8192 STORIES (48 TOKS, SOLO CORE) ===
+  ARM_A=Greedy(M=1) | NLL=0.736 | Rep3=77.13% | AnyDrift=1/40 | Ungr=1 | PClash=0 | KeepNam=32.3% (11/34) | tok_s=11365
+  ARM_A=Sample_T08(M=1) | NLL=0.923 | Rep3=72.18% | AnyDrift=5/40 | Ungr=4 | PClash=1 | KeepNam=44.1% (15/34) | tok_s=10287
+  ARM_A=Rollout_FluOnly | NLL=1.904 | Rep3=3.02% | AnyDrift=30/40 | Ungr=27 | PClash=17 | KeepNam=26.4% (9/34) | tok_s=183
+  ARM_A=Rollout_Unified_BB | NLL=2.154 | Rep3=5.52% | AnyDrift=2/40 | Ungr=1 | PClash=1 | KeepNam=55.8% (19/34) | tok_s=187
+
+=== BENCHMARK B: GATE-3 OPEN-SLOT DEFEASIBLE REASONING IN LIVE CHAT ===
+  G3VetoTM_Exhaustive: 1024/1024 exact (TP=912 FP=0 FN=0 TN=112)
+  LOGIC_0 [PASS, 138 us]: The citadel is north of the observatory. The observatory is north of the cloister. The cloister is north of the sanctum. Is the citadel north of the sanctum?
+    Thought: Blackboard K=8 NorthOf(citadel, sanctum) = 1 (slots=4, facts=3).
+    Answer : Yes, the citadel is north of the sanctum.
+  LOGIC_1 [PASS, 74 us]: The citadel is north of the observatory. The observatory is north of the cloister. Is the cloister north of the citadel?
+    Thought: Blackboard K=8 NorthOf(cloister, citadel) = 0 (slots=3, facts=2).
+    Answer : No, the cloister is not north of the citadel; the citadel is north of the cloister.
+  LOGIC_2 [PASS, 319 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena went to the conservatory and dropped it there. Where is the silver key?
+    Thought: Defeasible ObjLoc(silver_key) -> conservatory (holder=none, slots=6).
+    Answer : The silver_key is in the conservatory.
+  LOGIC_3 [PASS, 186 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Who has the silver key?
+    Thought: Defeasible Carries(?, silver_key) -> elena (room=belfry).
+    Answer : elena currently has the silver_key in the belfry.
+  LOGIC_4 [PASS, 265 us]: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena dropped it in the belfry. Who has the silver key?
+    Thought: Defeasible Carries(?, silver_key) -> nobody (room=belfry).
+    Answer : Nobody is carrying the silver_key; it is loose in the belfry.
+  LOGIC_5 [PASS, 199 us]: Tariq is in the atrium. There is a door from the atrium to the gallery. There is a door from the gallery to the crypt. The corridor between the gallery and the crypt collapsed. Can Tariq reach the crypt?
+    Thought: Defeasible Reachable(tariq@atrium, crypt) = 0 after K=8 ticks.
+    Answer : No, tariq cannot currently reach the crypt (a door is locked or collapsed).
+  LOGIC_6 [PASS, 321 us]: Nadia is in the pavilion. There is a door from the pavilion to the terrace. There is a door from the terrace to the sanctum. The amber key is in the pavilion. The relic is inside the sanctum. The door between the terrace and the sanctum is locked and requires the amber key. How can Nadia get the relic?
+    Thought: Veto-BFS Planner(nadia -> relic): SOLVED.
+    Answer : Yes. Plan for nadia to get the relic: pick up the amber_key, then go to the terrace, then unlock the sanctum, then go to the sanctum, then pick up the relic.
+  LOGIC_7 [PASS, 393 us]: Victor is in the rotunda. There is a door from the rotunda to the cloister. There is a door from the cloister to the belfry. The jade key is in the cloister. The sapphire is inside the belfry. The door between the cloister and the belfry is locked and requires the jade key. How can Victor get the sapphire?
+    Thought: Veto-BFS Planner(victor -> sapphire): SOLVED.
+    Answer : Yes. Plan for victor to get the sapphire: go to the cloister, then pick up the jade_key, then unlock the belfry, then go to the belfry, then pick up the sapphire.
+  LOGIC_SUMMARY: 8/8 PASS (avg 236 us/query)
+
+=== BENCHMARK C: LIVE CONVERSATIONAL & STORY TRANSCRIPTS (ROLLOUT-VETO M=16) ===
+
+  [Prompt 1] User: Hello! Who are you?
+  Assistant (44 toks, 239 ms): Hello!'s also essential to consider the potential for a long time, there was a little girl named Lily. She loved to play on the ground, on, let's not a toy to play with it.
+
+  [Prompt 2] User: How do you work?
+  Assistant (24 toks, 130 ms): I can have the same time, there was a little withard. She's important to have a new friend.
+
+  [Prompt 3] User: Hi there! What are some fun things to do on a rainy weekend?
+  Assistant (14 toks, 86 ms): I'm sorry, Tom was fun to play with his friends.
+
+  [Prompt 4] User: Explain why the sky looks blue during the day.
+  Assistant (44 toks, 235 ms): I am Alien-TM, a pure-integer Tsetlin language model. I generate text gol S-Ch T anit red, blue, and they all became the best of friends.
+
+  [Prompt 5] User: Tell me a short story about a curious girl named Clara and her little dog.
+  Assistant (80 toks, 448 ms): One day, the big, red ball. They had so much fun, and they all lived happily to have a big tree and said, "Yes, a big, shiny hit, and it's mom had put a brave little dog named dog her.
+The moral of the story, making it a try, but there can be a great start. What are your new for you.
+
+  [Prompt 6] User: Marcus was in the courtyard holding the silver key. Elena waited in the belfry. Marcus walked to the belfry and gave the silver key to Elena. Then Elena went to the conservatory and dropped it there. Where is the silver key?
+  [Blackboard Co-Processor, 346 us]
+  Thought  : Defeasible ObjLoc(silver_key) -> conservatory (holder=none, slots=6).
+  Assistant: The silver_key is in the conservatory.

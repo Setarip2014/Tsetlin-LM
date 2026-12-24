@@ -233,7 +233,8 @@ static void analyze_rollout(
             else if (((fl & TF_FEM_PRON) && only_fem) || ((fl & TF_MASC_PRON) && only_masc)) st->pron_match++;
 
             if (pos >= 1 && mt->sp[SP_ONCE] >= 0 && mt->sp[SP_UPON] >= 0 &&
-                (int)seq[pos - 1] == mt->sp[SP_ONCE] && (int)tok == mt->sp[SP_UPON] && bb_base->pos >= 8) {
+                (int)seq[pos - 1] == mt->sp[SP_ONCE] && (int)tok == mt->sp[SP_UPON] &&
+                ((!in_chat_reply && bb_base->pos >= 8) || (in_chat_reply && tc_base && tc_base->turn_toks >= 8))) {
                 st->restart_once = 1;
             }
         }
@@ -363,6 +364,7 @@ static int generate_reply_tokens(
     uint64_t total_nll = 0ULL;
     ChatStep st;
     (void)inv_temp_q4;
+    DynEntityBB bb_anchor = tc->sbb;
     ThreadCtx *scratch_ctx = (mode == MODE_ROLLOUT) ? (ThreadCtx *)chat_alloc_aligned_zero(64, sizeof(ThreadCtx)) : NULL;
 
     while (gen < max_gen) {
@@ -416,7 +418,7 @@ static int generate_reply_tokens(
                     chat_eval_step(m, tr, cfg, mt, scratch_ctx, &st);
                     uint64_t nll = 0ULL;
                     uint16_t tok;
-                    if (r == 0 && !stop_on_end) {
+                    if (r == 0) {
                         tok = chat_beam_greedy_token(m, tr, cfg, &st, 16, &nll);
                     } else if ((r & 3) == 0) {
                         tok = chat_beam_sample_token(m, tr, cfg, &st, 16, 3, 0, rng, &nll);
@@ -434,30 +436,34 @@ static int generate_reply_tokens(
                 }
                 if (r_len == 0) continue;
 
+                const DynEntityBB *bb_ref = (bb_anchor.n_named >= 1) ? &bb_anchor : &tc->sbb;
                 RolloutStats rs;
-                analyze_rollout(hist, *p_hlen, r_seq, r_len, r_nll, &tc->sbb, tc, mt, cfg, stop_on_end, &rs);
+                analyze_rollout(hist, *p_hlen, r_seq, r_len, r_nll, bb_ref, tc, mt, cfg, stop_on_end, &rs);
                 uint32_t fx = extract_flu_bits(&rs);
-                uint16_t bx = extract_bbv_bits(&rs, &tc->sbb);
+                uint16_t bx = extract_bbv_bits(&rs, bb_ref);
                 int vetoed = flu_veto_eval(flu, fx) || (use_bb_veto && bbv_veto_eval(bbv, bx));
                 if (stop_on_end && hit_end && gen + r_len < 4) vetoed = 1;
 
                 /*
                  * Pure-integer rollout objective:
                  *  - Story mode (!stop_on_end): mean NLL_q12 + veto-aligned penalties + EntityBB grounding.
-                 *  - Chat mode (stop_on_end): Typical-set excess NLL above 2.4 b/tok (9830 Q12) so
-                 *    M=16 rollout search never Goodharts memorized low-entropy templates ("Hello!..." /
-                 *    "Yes, the greenhouse..."), ranking valid fluent rollouts by prompt/entity grounding.
+                 *  - Chat mode (stop_on_end): Typical-set excess NLL above 1.2 b/tok (4915 Q12) so
+                 *    rollout search still rewards crisp fluency over word salad while avoiding <1.2 loops,
+                 *    with capped prompt-keyword grounding bonus so keywords never break grammar.
                  */
                 int64_t mean_nll_q12 = (int64_t)((rs.sum_nll_q32 / (uint64_t)r_len) >> 20);
                 int64_t nll_term = mean_nll_q12;
                 if (stop_on_end) {
-                    nll_term = (mean_nll_q12 > 9830) ? (mean_nll_q12 - 9830) : 0;
+                    nll_term = (mean_nll_q12 > 4915) ? (mean_nll_q12 - 4915) : 0;
                 }
                 int64_t sc = nll_term + (int64_t)rs.rep2 * 640 + (int64_t)rs.rep3 * 4096 + (int64_t)rs.rep4 * 8192 + (int64_t)rs.bad_tag * 32768;
                 if (use_bb_bonus) {
                     sc -= (int64_t)rs.named_reuse * 2400 + (int64_t)rs.role_reuse * 900 + (int64_t)rs.pron_match * 400;
-                    if (stop_on_end) sc -= (int64_t)rs.pkw_hits * 2200;
-                    sc += (int64_t)rs.ungr_name * 24000 + (int64_t)rs.pron_clash * 24000;
+                    if (stop_on_end) {
+                        int capped_pkw = (rs.pkw_hits > 2) ? 2 : rs.pkw_hits;
+                        sc -= (int64_t)capped_pkw * 900;
+                    }
+                    sc += (int64_t)rs.ungr_name * 24000 + (int64_t)rs.pron_clash * 24000 + (int64_t)rs.restart_once * 24000;
                 }
                 if (!vetoed && sc < best_score) {
                     best_score = sc; best_found = 1; best_len = r_len;
@@ -689,7 +695,7 @@ int main(int argc, char **argv) {
     Config cfg;
     chat_config_defaults(&cfg);
 
-    const char *ckpt_path  = "ckpt_alien_chat_v12_B128_42M.bin";
+    const char *ckpt_path  = "ckpt_alien_chat_v13_B128_42M.bin";
     const char *codec_path = "data/bpe8192_codec.bin";
     const char *tree_path  = "data/semfreq_tree_chat8192.bin";
     const char *rank_path  = "data/tok_rank_chat8192.u16";
@@ -764,7 +770,7 @@ int main(int argc, char **argv) {
     G3Engine *g3 = (G3Engine *)chat_alloc_aligned_zero(64, sizeof(G3Engine));
     g3_engine_init(g3, 2026ULL);
 
-    fprintf(stderr, "Alien-Chat v12.2 ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), Gate-3 Reasoner=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
+    fprintf(stderr, "Alien-Chat v13 ready (0 FP, 0 backprop): model=%zu B (ep=%d, load=%llums), Gate-3 Reasoner=%zu B (init=%ums), VetoCritics=%zu B, hash=0x%016llx\n",
             model_total_bytes(model), ck_ep, (unsigned long long)ld_ms,
             sizeof(G3Engine), g3->train_ms, sizeof(flu) + sizeof(bbv),
             (unsigned long long)compute_weight_hash(model));
@@ -803,7 +809,7 @@ int main(int argc, char **argv) {
     } else {
         /* Interactive Multi-Turn Pure-Integer Chat REPL */
         printf("====================================================================\n");
-        printf("  Alien-Chat v12.2 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)\n");
+        printf("  Alien-Chat v13 (V=8192, Pure-Integer Tsetlin LM, 0 FP, 0 Backprop)\n");
         printf("  Commands: /reset  /mode rollout|sample|greedy  /M <N>  /bb  /quit\n");
         printf("====================================================================\n");
         ThreadCtx *tc = (ThreadCtx *)chat_alloc_aligned_zero(64, sizeof(ThreadCtx));

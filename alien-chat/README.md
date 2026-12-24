@@ -92,16 +92,46 @@ Resumable `12.5M`-token chunks (`results_v12_50m_B128_*.json`), final checkpoint
   - `LOGIC_5`: Defeasible corridor collapse reachability (`Tariq`, `atrium -> gallery -X- crypt`, `235 us`).
   - `LOGIC_6..7`: Locked-door key-acquisition multi-step Veto-BFS plans (`Nadia -> amber_key -> terrace -> unlock sanctum -> sanctum -> relic`, `322 us`; `Victor -> cloister -> jade_key -> unlock belfry -> belfry -> sapphire`, `364 us`).
 
-### Benchmark C — Before/After Live Chat Diagnosis (`v11` -> `v12.2`)
+### Benchmark C — Before/After Live Chat Diagnosis (`v11` -> `v12.2` -> `v13`)
 
 **What `v12.2` + Exact Q32 Top-16 Tree Beam fixed:**
-1. **Zero rare-subword gibberish:** Depth-by-depth greedy/ancestral tree decoding on `V = 8192` (`depth = 13`) fell into rare-subword subtrees (`"to-famping"`, `"gotana"`, `"Em Sroe"`). Pure-integer Q32 Top-16 Tree Beam (`chat_topk_beam`, `0 FP`) eliminated subword garbage completely and sharpened story rollout NLL by **`-0.309 b/tok`** (`1.915 -> 1.606`).
-2. **Eliminated Turn-0 `<|thought|>` bleed on `.` prompts:** In `v11`, both `"Explain why the sky looks blue during the day."` and `"Tell me a short story about Clara..."` immediately opened with `"The scroll is in the workshop."`. In `v12.2`, `<|thought|> -> <|assistant|>` is routed into `bucket(thought_id)` with `eff_b = thought_id`, cutting `reason` BPB by `-0.0691` and `TURN0` by `-0.1556 bpt` at Gate 1 (`5.4807 bpt` at 50M), while `"Hello! Who are you?"` replies cleanly (`"Hello! How can I help you today?"`, `34 ms`) and `M = 32` / REPL `/bb` dynamically binds & reuses prompt entities (`Clara`, `dog`, `girl`).
+1. **Zero rare-subword gibberish:** Pure-integer Q32 Top-16 Tree Beam (`chat_topk_beam`, `0 FP`) eliminated depth-by-depth rare-subword subtree traps (`"to-famping"`, `"gotana"`) and sharpened story rollout NLL by `-0.309 b/tok` (`1.915 -> 1.606`).
+2. **Eliminated Turn-0 `<|thought|>` bleed on `.` prompts:** Isolating `<|thought|> -> <|assistant|>` cut `reason` BPB by `-0.0691` and `TURN0` by `-0.1556 bpt` at Gate 1 (`5.4807 bpt` at 50M).
 
-**Remaining Architectural & Corpus Frontier (Honest Diagnosis):**
-Even with turn-0 routing isolated, mid-turn 4-gram continuation (`turn_toks >= 2`) can still slip into synthetic logic-puzzle phrases (`"pick up the blue key"`, `"Clara dropped the badge"`, `"Yes, the library is locked..."`) because **`12%` (`6M` tokens) of `train_chat50m.u16` consists of repetitive synthetic logic templates sharing everyday words (`blue`, `Clara`, `Yes, the`)**—while our `35.6 KiB` Gate-3 co-processor already solves `100%` of those logic puzzles directly in `0.24 ms`. The cleanest next step (`v13`) is therefore:
-1. **Clean Corpus Separation:** Remove repetitive synthetic puzzle prose from the generative LM stream (or gate L1 routing by `chat_role` throughout the turn) so the `42 MiB` LM devotes 100% of its capacity to natural English chat, knowledge, and stories while Gate-3 handles symbolic reasoning.
-2. **Scale to 200M–1B Clean English Tokens:** On a 16-core CPU (`~200 ktok/s` linear scaling from `50.2 ktok/s` on 4 cores), a clean `B = 256..512` natural-language model trains in ~20–90 minutes.
+## Alien-Chat `v13` — Clean Natural-English Corpus + `bb_anchor` Grounding (`41.96 MiB`, `0 FP`)
+
+In `v12.2`, `12%` (`6M` tokens) of `train_chat50m.u16` was repetitive synthetic puzzle prose (`"greenhouse"`, `"blue key"`, `"Clara dropped the badge"`) and `everyday-conversations` was upsampled `4×` with `9,040` identical copies of `"Hello! How can I help you today?"`. **`v13`** (`prep_v13_clean_corpus.py`, `data/data_meta_v13.json`) keeps 100% drop-in binary and `V = 8192` metadata compatibility with `v12.2` while upgrading both data and decoding:
+
+- **0% Synthetic Puzzle Prose & 0% Math/Editing Boilerplate:** Completely strips synthetic logic templates from the generative LM stream (leaving 100% of logic/planning to the `35.6 KiB` Gate-3 Blackboard co-processor in `nl_blackboard.h`), filters `smol-magpie-ultra` to pure conversational English categories only (excluding `coding`, `math`, `editing`, `data-analysis`), strips boilerplate `"Hello! How can I help you today?"` Turn-0 greetings from `80%` of `everyday-conversations` (cutting that opening from `~16%` to `0.97%`), and allocates `20.74M` clean chat + `0.26M` 16 canonical identity pairs + `14.0M` Cosmopedia (`1.5M` Q&A + `12.5M` prose) + `15.0M` TinyStories (`1.5M` story-chat + `13.5M` prose). Verified `0` `<|thought|>` tokens and `0` puzzle/boilerplate marker hits.
+- **`bb_anchor` Grounding & Chat-Reply Fixes (`alien_chat.c`):** Anchors Entity Blackboard drift checks in `generate_reply_tokens` to the pre-generation `bb_anchor` whenever named entities already exist (preventing a single fallback token from hijacking character continuity), scopes `"Once upon"` restart vetoes to `turn_toks >= 8` in chat replies, and tightens chat-mode Typical-Set excess NLL to `1.2 b/tok` with a capped `pkw_hits` bonus.
+
+### `v11` -> `v12.2` -> `v13` Held-Out Natural-English BPB (Solo Core 0, `results_v13_50m_final_domains.json`)
+
+Final `v13` checkpoint: `ckpt_alien_chat_v13_B128_42M.bin` (`43,998,076 B` = `41.96 MiB`, hash `0xf8e5b385ed00d867`, `FP_AUDIT: SRC_FP_HITS=0 ASM_FP_HD=0 ASM_FP_AC=0`).
+
+| Held-Out Split (Byte-Identical) | `v11` BPB | `v12.2` BPB | **`v13` BPB** | `Δ (v13 - v12.2)` | `v13` L1 | `v13` Bigram Floor | `v13` `1c us/tok` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`story` (50K)** | `1.4362` | `1.4311` | **`1.4190`** | **`-0.0121`** | `1.4379` | `1.4622` (`-0.0432`) | `62.32` |
+| **`edu` (50K)** | `1.9452` | `1.9546` | `1.9573` | `+0.0027` | `1.9265` | `1.7263` | `70.67` |
+| **`chat` (50K)**\* | `1.8225` | `1.8295` | `1.8675` | `+0.0380` | `1.8573` | `1.8423` | `69.36` (`TURN0 5.9588`) |
+| **`clean_mix` (150K)** | `1.7450` | `1.7490` | `1.7583` | `+0.0092` | `1.7497` | `1.6802` | `66.50` |
+
+*\*Removing `9,040` copies of `"Hello! How can I help you today?"` and `magpie` coding/math rows shifted `val_chat`'s own Bigram floor from `1.8257` -> `1.8423` (`+0.0166`).*
+
+### `v13` Benchmark A, B & C (`results_alien_chat_v13_bench.txt`, Solo Core 0, `M = 16`)
+
+| Benchmark A Arm (40 Held-Out Stories, 48 Toks) | NLL (`b/tok`) | `Rep-3` | **`AnyDrift`** | **`Ungrounded`** | **`PClash`** | `KeepNam` | Solo-Core `tok/s` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v12.2 Rollout_Unified_BB (M=16)` | `1.606` | `1.92%` | `5/40` | `4` | `1` | `58.8%` (`20/34`) | `192` |
+| `v13 Greedy Beam-16 (M=1)` | `0.736` | `77.13%` | **`1/40`** | **`1`** | **`0`** | `32.3%` (`11/34`) | `11,365` |
+| `v13 Sample Min-P Beam-16 (M=1)` | `0.923` | `72.18%` | `5/40` | `4` | `1` | `44.1%` (`15/34`) | `10,287` |
+| `v13 Rollout_FluOnly (M=16)` | `1.904` | `3.02%` | `30/40` | `27` | `17` | `26.4%` (`9/34`) | `183` |
+| **`v13 Rollout_Unified_BB + bb_anchor (M=16)`** | `2.154` | `5.52%` | **`2/40`** (`95%` clean!) | **`1`** (`-75%` vs `v12.2`) | **`1`** | **`55.8%`** (`19/34`) | **`187`** |
+
+- **Benchmark B (Gate-3 Co-Processor):** `G3VetoTM_Exhaustive`: **`1,024 / 1,024` exact**; **`8 / 8` PASS (`avg 236 us/query`)**.
+- **Benchmark C (Honest Live Transcript Diagnosis):**
+  - **100% eliminated synthetic puzzle bleed & math/editing spam:** Zero occurrences of `"greenhouse"`, `"blue key"`, `"brass key"`, `"badge"`, `"Leo"`, `"Sarah"`, `"revised version"`, `"solve this problem"`, or `"3x^2"` across all prompts (compared to `v12.2` replying `"Yes, the library is locked and requires the brass key"` and `"pick up the blue key"`).
+  - **Honest 42 MiB 4-gram+Blackboard frontier:** On open-ended multi-sentence world-knowledge prompts (`"Explain why the sky looks blue..."`), a `41.96 MiB` `B = 128` pure-Tsetlin LM trained on `50M` tokens still has shallow long-range topic control and can drift between conversational/identity/story modes mid-paragraph. Scaling to `200M–1B` clean tokens at `B = 256..512` on multi-core CPUs (`~200 ktok/s` on 16 cores) is the next frontier.
 
 ## Quick Desktop Setup & Chat (Linux, macOS, Windows MSYS2)
 
@@ -109,17 +139,18 @@ Even with turn-0 routing isolated, mid-turn 4-gram continuation (`turn_toks >= 2
 git clone https://github.com/Setarip2014/Tsetlin-LM.git
 cd Tsetlin-LM/alien-chat
 
-# 1. Download & decompress the pre-trained 41.96 MiB checkpoint (~29 MiB gzipped)
-curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/ckpt_alien_chat_v12_B128_42M.bin.gz \
-  | gunzip > ckpt_alien_chat_v12_B128_42M.bin
+# 1. Download & decompress the pre-trained 41.96 MiB v13.0 checkpoint (~29 MiB gzipped)
+curl -L https://github.com/Setarip2014/Tsetlin-LM/raw/checkpoints/ckpt_alien_chat_v13_B128_42M.bin.gz \
+  | gunzip > ckpt_alien_chat_v13_B128_42M.bin
+# (v12.2 is also archived at .../raw/checkpoints/ckpt_alien_chat_v12_B128_42M.bin.gz)
 
 # 2. Compile the 0-FP pure-C99 REPL (Linux / macOS / Windows MSYS2 MinGW64)
 #    On Windows MSYS2 MinGW64, ensure /c/msys64/mingw64/bin is on PATH and output alien_chat.exe
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
 
-# 3. Launch interactive pure-C REPL (or run the full benchmark suite)
-./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --M 16
-./alien_chat --ckpt ckpt_alien_chat_v12_B128_42M.bin --bench-suite --M 16
+# 3. Launch interactive pure-C REPL (defaults to ckpt_alien_chat_v13_B128_42M.bin)
+./alien_chat --M 16
+./alien_chat --bench-suite --M 16
 ```
 
 ## Full From-Scratch Training Reproduction
@@ -127,18 +158,21 @@ gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alie
 ```bash
 cd alien-chat
 
-# 1. Build the 50M-token multi-domain V=8192 corpus (~3.5 min; requires pyarrow, sentencepiece, huggingface_hub)
+# 1. Build base V=8192 artifacts & held-out val splits (~3.5 min; requires pyarrow, sentencepiece)
 python3 prep_chat_corpus.py
 
-# 2. Compile both 0-FP C99 binaries
+# 2. Build the clean natural-English 50M-token v13 training stream (~2.8 min)
+python3 prep_v13_clean_corpus.py
+
+# 3. Compile both 0-FP C99 binaries
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o hd_tm_chat hd_tm_chat.c
 gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -pthread -o alien_chat alien_chat.c
 
-# 3. Train resumable 50M-token v12.2 checkpoint (adjust --threads to your CPU core count, e.g. 16)
-./hd_tm_chat --train data/train_chat50m.u16 --val data/val_mix.u16 \
+# 4. Train resumable 50M-token v13 checkpoint (adjust --threads to your CPU core count, e.g. 16)
+./hd_tm_chat --train data/train_chat50m_v13.u16 --val data/val_clean_mix.u16 \
   --tree data/semfreq_tree_chat8192.bin --rank data/tok_rank_chat8192.u16 \
-  --morph data/morph_chat8192.bin --val-bytes 768158 \
+  --morph data/morph_chat8192.bin --val-bytes 605027 \
   --buckets 128 --shared-trunk 1 --l2 1 --popcnt 1 --bb-native 1 \
   --topic-route 1 --topic-bank2 1 --prompt-bank 1 --topic-clauses 0 --pkw-shift 7 \
-  --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_v12_B128_42M.bin
+  --threads 4 --train-tokens 50000000 --epochs 2 --save-ckpt ckpt_alien_chat_v13_B128_42M.bin
 ```
