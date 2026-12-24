@@ -1,0 +1,7 @@
+# Compiled binaries and checkpoints
+deep_tm_cf
+baseline_nn
+deep_tm_lm_cf
+baseline_lm_nn
+*.bin
+*.o
