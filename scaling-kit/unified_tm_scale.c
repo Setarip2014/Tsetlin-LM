@@ -2110,9 +2110,9 @@ static uint32_t u_score(const UWorker *wk, const UFwd *f, uint16_t target, int32
     const UModel *m = wk->m;
     uint32_t leaf = U_W2LEAF[target];
     /* Software prefetch pipeline: issue cold-DRAM prefetches 2 depths ahead along the known target path */
-    int pnodes[U_MAX_DEPTH];
+    int pnodes[U_MAX_DEPTH] = { 0 };
     for (int d = 0; d < U_DEPTH; d++) pnodes[d] = u_node(d, leaf);
-    if (!f->syn_on) {
+    if (!f->syn_on && U_DEPTH > 0) {
         u_prefetch_node(m, f, pnodes[0]);
         if (U_DEPTH > 1) u_prefetch_node(m, f, pnodes[1]);
     }
