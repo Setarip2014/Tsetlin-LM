@@ -1,25 +1,20 @@
 /*
- * cb_build.c — Codebook-Resolution Upgrade for the 32-of-512 Concept Bitboards
+ * cb_build.c — Codebook-Resolution Upgrade for Sparse Concept Bitboards
  *              (0 FP, 0 backprop, 0 Adam; integer-only count matrices + SimHash)
  *
- * Builds CB51-format codebooks (V=8192, M=512, 16+16 split, drop-in for every consumer)
- * from explicit integer co-occurrence count matrices instead of the streaming RI
- * accumulators of concept_tm.c, which makes three weighting families possible:
+ * Builds CB51-format codebooks (V=8192, M=512 K=32 [64 B/word] or M=1024 K=64 [128 B/word])
+ * from explicit integer co-occurrence count matrices:
  *
- *   --weight 0 : linear count x rank weight   (exactly reproduces concept_tm --mode simhash)
+ *   --M 512|1024 --K 32|64  (default 512 / 32; 1024 / 64 doubles POPCNT SNR margin in 2 cache lines)
+ *   --weight 0 : linear count x rank weight   (bit-exactly reproduces concept_tm --mode simhash at M=512)
  *   --weight 1 : sublinear TF damping          (1 + ilog2(count)) x rank weight
  *   --weight 2 : PPMI (Q8 integer log2, context-distribution smoothing c^(3/4) via isqrt)
  *   --weight 3 : PPMI x sublinear count        (damps rare-pair PPMI noise)
  *
- *   --asym 0   : original layout: [0..255] left-1 + right-1 superposed, [256..511] symmetric bag
- *   --asym 1   : directional bands: [0..127] left-1, [128..255] right-1,
- *                [256..383] left bag, [384..511] right bag (8 bits per quarter, still 16+16)
+ *   --asym 0   : original layout: [0..M/2-1] left-1 + right-1 superposed, [M/2..M-1] symmetric bag
+ *   --asym 1   : directional bands: 4 quarters (left-1, right-1, left bag, right bag)
  *
  *   --reflective 1 : 2-hop reflective pass (Pass-2 accumulates neighbours' Pass-1 bits)
- *
- * Built-in integer diagnostics on concept-tm/data:
- *   syn_pairs AUROC + strict 1-of-5 wins, Set-B -> Set-A 1-NN category accuracy,
- *   centroid 1-of-8 accuracy, and synonym-vs-sibling triples (cat/kitten vs cat/squirrel ...).
  *
  * Compile: gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native cb_build.c -o cb_build
  */
@@ -32,13 +27,12 @@
 #include <string.h>
 #include <time.h>
 
-#define V        8192
-#define M        512
-#define MW       8
-#define HALF     256
-#define QUART    128
-#define K_HALF   16
-#define RI_NZ    16
+#define V         8192
+#define MAX_M     1024
+#define MAX_MW    16
+#define MAX_HALF  512
+#define MAX_K     64
+#define MAX_RINZ  32
 
 static inline uint64_t now_ns(void) {
     struct timespec ts;
@@ -61,7 +55,6 @@ static void *xalloc(size_t n) {
 
 /* ---------- integer math ---------- */
 
-/* floor(256 * log2(x)) for x >= 1, by repeated squaring of the Q30 mantissa (pure integer) */
 static uint32_t ilog2_q8(uint64_t x) {
     if (x == 0) return 0;
     int e = 63 - __builtin_clzll(x);
@@ -102,15 +95,17 @@ static inline int ctx_weight_local(uint32_t tok) {
     return 6;
 }
 
-/* ---------- top-k code selection (identical semantics to concept_tm.c) ---------- */
+/* ---------- top-k code selection ---------- */
 
 static inline void bset(uint64_t *b, int i) { b[i >> 6] |= 1ULL << (i & 63); }
 static inline int bget(const uint64_t *b, int i) { return (int)((b[i >> 6] >> (i & 63)) & 1ULL); }
 
 static void topk_seg(const int64_t *s, int off, int len, int k, uint64_t *bits) {
-    int64_t tv[32]; int ti[32];
-    for (int r = 0; r < k; r++) { tv[r] = -(int64_t)0x7FFFFFFFFFFFFFFF; ti[r] = -1; }
-    int64_t mv = tv[0]; int mp = 0;
+    if (k <= 0 || k > MAX_K) return;
+    int64_t tv[MAX_K]; int ti[MAX_K];
+    int64_t mv = -(int64_t)0x7FFFFFFFFFFFFFFF;
+    for (int r = 0; r < k; r++) { tv[r] = mv; ti[r] = -1; }
+    int mp = 0;
     for (int i = 0; i < len; i++) {
         int64_t v = s[off + i];
         if (v > mv) {
@@ -122,32 +117,33 @@ static void topk_seg(const int64_t *s, int off, int len, int k, uint64_t *bits) 
     for (int r = 0; r < k; r++) if (ti[r] >= 0) bset(bits, ti[r]);
 }
 
-static void scores_to_code(const int64_t *s, int asym, uint64_t *bits) {
-    memset(bits, 0, MW * sizeof(uint64_t));
+static void scores_to_code(const int64_t *s, int M, int K, int asym, uint64_t *bits) {
+    int mw = M >> 6, half = M >> 1, quart = M >> 2, kh = K >> 1;
+    memset(bits, 0, (size_t)mw * sizeof(uint64_t));
     if (asym) {
-        for (int q = 0; q < 4; q++) topk_seg(s, q * QUART, QUART, K_HALF / 2, bits);
+        for (int q = 0; q < 4; q++) topk_seg(s, q * quart, quart, kh >> 1, bits);
     } else {
-        topk_seg(s, 0, HALF, K_HALF, bits);
-        topk_seg(s, HALF, HALF, K_HALF, bits);
+        topk_seg(s, 0, half, kh, bits);
+        topk_seg(s, half, half, kh, bits);
     }
 }
 
-static inline int ov(const uint64_t *a, const uint64_t *b) {
+static inline int ov(const uint64_t *a, const uint64_t *b, int mw) {
     int s = 0;
-    for (int w = 0; w < MW; w++) s += __builtin_popcountll(a[w] & b[w]);
+    for (int w = 0; w < mw; w++) s += __builtin_popcountll(a[w] & b[w]);
     return s;
 }
 
-/* ---------- random index vectors (same generator/seed flow as concept_tm.c simhash_init) ---------- */
+/* ---------- random index vectors ---------- */
 
-typedef struct { uint8_t idx[RI_NZ]; int8_t sgn[RI_NZ]; } RI;
+typedef struct { uint16_t idx[MAX_RINZ]; int8_t sgn[MAX_RINZ]; } RI;
 
-static void gen_ri(uint64_t *st, RI *r) {
-    uint8_t used[HALF];
-    memset(used, 0, sizeof(used));
-    for (int k = 0; k < RI_NZ; k++) {
-        uint8_t p = (uint8_t)(splitmix64_next(st) & (HALF - 1));
-        while (used[p]) p = (uint8_t)((p + 1U) & (HALF - 1));
+static void gen_ri(uint64_t *st, RI *r, int half, int rinz) {
+    uint8_t used[MAX_HALF];
+    memset(used, 0, (size_t)half);
+    for (int k = 0; k < rinz; k++) {
+        uint16_t p = (uint16_t)(splitmix64_next(st) & (uint64_t)(half - 1));
+        while (used[p]) p = (uint16_t)((p + 1U) & (uint16_t)(half - 1));
         used[p] = 1U;
         r->idx[k] = p;
         r->sgn[k] = (splitmix64_next(st) & 1ULL) ? (int8_t)1 : (int8_t)-1;
@@ -159,14 +155,15 @@ static void gen_ri(uint64_t *st, RI *r) {
 enum { MAT_L1 = 0, MAT_R1 = 1, MAT_BL = 2, MAT_BR = 3, N_MAT = 4 };
 
 typedef struct {
+    int M, K, mw, half, quart, rinz;
     int weight, asym, reflective, win;
-    uint32_t *cnt[N_MAT];          /* [V*V] pair counts */
+    uint32_t *cnt[N_MAT];
     uint64_t row[N_MAT][V], col[N_MAT][V], tot[N_MAT];
-    uint64_t colpow_sum[N_MAT];    /* sum_c c^(3/4) */
+    uint64_t colpow_sum[N_MAT];
     uint32_t colpow[N_MAT][V];
     uint32_t obs[V];
     RI ri_l1[V], ri_r1[V], ri_bag[V], ri_bagr[V];
-    uint64_t codes[V][MW];
+    uint64_t codes[V][MAX_MW];
 } CB;
 
 static void count_stream(CB *m, const uint16_t *t, size_t n) {
@@ -203,14 +200,13 @@ static void count_stream(CB *m, const uint16_t *t, size_t n) {
         }
         for (int c = 0; c < V; c++) {
             uint64_t s2 = isqrt64(m->col[k][c]);
-            uint64_t p = s2 * isqrt64(s2);              /* c^(1/2) * c^(1/4) = c^(3/4) */
+            uint64_t p = s2 * isqrt64(s2);
             m->colpow[k][c] = (uint32_t)p;
             m->colpow_sum[k] += p;
         }
     }
 }
 
-/* Integer weight of pair count C=(w,c) in matrix k for the selected family. */
 static inline int64_t pair_weight(const CB *m, int k, uint32_t w, uint32_t c, uint32_t C) {
     if (C == 0U) return 0;
     int local = (k == MAT_L1 || k == MAT_R1);
@@ -232,62 +228,63 @@ static inline int64_t pair_weight(const CB *m, int k, uint32_t w, uint32_t c, ui
     }
 }
 
-/* Dimension mapping for each matrix in each layout */
-static inline int band_off(int asym, int k) {
-    if (!asym) return (k == MAT_L1 || k == MAT_R1) ? 0 : HALF;
-    return k * QUART;
+static inline int band_off(const CB *m, int k) {
+    if (!m->asym) return (k == MAT_L1 || k == MAT_R1) ? 0 : m->half;
+    return k * m->quart;
 }
 
 static void pass1(CB *m, int64_t *acc, int64_t *wsum) {
-    memset(acc, 0, (size_t)V * M * sizeof(int64_t));
+    const int M = m->M, rinz = m->rinz;
+    memset(acc, 0, (size_t)V * (size_t)M * sizeof(int64_t));
     memset(wsum, 0, (size_t)V * 2 * sizeof(int64_t));
     for (uint32_t w = 2; w < V; w++) {
-        int64_t *a = acc + (size_t)w * M;
+        int64_t *a = acc + (size_t)w * (size_t)M;
         for (int k = 0; k < N_MAT; k++) {
             const uint32_t *r = m->cnt[k] + (size_t)w * V;
-            int off = band_off(m->asym, k);
-            int mask = m->asym ? (QUART - 1) : (HALF - 1);
+            int off = band_off(m, k);
+            int mask = m->asym ? (m->quart - 1) : (m->half - 1);
             for (uint32_t c = 2; c < V; c++) {
                 int64_t wt = pair_weight(m, k, w, c, r[c]);
                 if (!wt) continue;
                 const RI *ri = (k == MAT_L1) ? &m->ri_l1[c] : (k == MAT_R1) ? &m->ri_r1[c]
                              : (k == MAT_BR && m->asym) ? &m->ri_bagr[c] : &m->ri_bag[c];
-                for (int z = 0; z < RI_NZ; z++) a[off + (ri->idx[z] & mask)] += wt * ri->sgn[z];
+                for (int z = 0; z < rinz; z++) a[off + (ri->idx[z] & mask)] += wt * ri->sgn[z];
             }
         }
         wsum[w * 2] = (int64_t)m->obs[w];
     }
 }
 
-/* Zero-mean centering in exactly the concept_tm style: a[j] - obs[w] * glob[j] / sum(obs) */
 static void center(const CB *m, int64_t *acc) {
-    static int64_t glob[M];
-    memset(glob, 0, sizeof(glob));
+    const int M = m->M;
+    static int64_t glob[MAX_M];
+    memset(glob, 0, (size_t)M * sizeof(int64_t));
     int64_t g = 0;
     for (int w = 2; w < V; w++) {
         if (!m->obs[w]) continue;
         g += m->obs[w];
-        for (int j = 0; j < M; j++) glob[j] += acc[(size_t)w * M + j];
+        for (int j = 0; j < M; j++) glob[j] += acc[(size_t)w * (size_t)M + j];
     }
     if (g <= 0) g = 1;
     for (int w = 2; w < V; w++) {
         if (!m->obs[w]) continue;
-        for (int j = 0; j < M; j++) acc[(size_t)w * M + j] -= (glob[j] * (int64_t)m->obs[w]) / g;
+        for (int j = 0; j < M; j++) acc[(size_t)w * (size_t)M + j] -= (glob[j] * (int64_t)m->obs[w]) / g;
     }
 }
 
 static void pass2_reflective(CB *m, const int64_t *acc1c) {
-    int64_t *acc2 = (int64_t *)xalloc((size_t)V * M * sizeof(int64_t));
-    static uint16_t zi[V][32];
+    const int M = m->M, K = m->K, half = m->half, quart = m->quart;
+    int64_t *acc2 = (int64_t *)xalloc((size_t)V * (size_t)M * sizeof(int64_t));
+    static uint16_t zi[V][MAX_K];
     static uint8_t zn[V];
     for (int v = 0; v < V; v++) {
         int k = 0;
-        for (int j = 0; j < M && k < 32; j++) if (bget(m->codes[v], j)) zi[v][k++] = (uint16_t)j;
+        for (int j = 0; j < M && k < K; j++) if (bget(m->codes[v], j)) zi[v][k++] = (uint16_t)j;
         zn[v] = (uint8_t)k;
     }
     for (uint32_t w = 2; w < V; w++) {
         if (!m->obs[w]) continue;
-        int64_t *a = acc2 + (size_t)w * M;
+        int64_t *a = acc2 + (size_t)w * (size_t)M;
         for (int k = 0; k < N_MAT; k++) {
             const uint32_t *r = m->cnt[k] + (size_t)w * V;
             for (uint32_t c = 2; c < V; c++) {
@@ -296,14 +293,14 @@ static void pass2_reflective(CB *m, const int64_t *acc1c) {
                 for (int z = 0; z < zn[c]; z++) {
                     int j = zi[c][z];
                     if (!m->asym) {
-                        if (k == MAT_L1) { if (j < HALF) a[(j + 37) & (HALF - 1)] += wt; }
-                        else if (k == MAT_R1) { if (j < HALF) a[(j + 131) & (HALF - 1)] += wt; }
-                        else { if (j >= HALF) a[j] += wt; }
+                        if (k == MAT_L1) { if (j < half) a[(j + 37) & (half - 1)] += wt; }
+                        else if (k == MAT_R1) { if (j < half) a[(j + 131) & (half - 1)] += wt; }
+                        else { if (j >= half) a[j] += wt; }
                     } else {
-                        if (k == MAT_L1) { if (j < HALF) a[(j + 37) & (QUART - 1)] += wt; }
-                        else if (k == MAT_R1) { if (j < HALF) a[QUART + ((j + 131) & (QUART - 1))] += wt; }
-                        else if (k == MAT_BL) { if (j >= HALF) a[2 * QUART + (j & (QUART - 1))] += wt; }
-                        else { if (j >= HALF) a[3 * QUART + ((j + 61) & (QUART - 1))] += wt; }
+                        if (k == MAT_L1) { if (j < half) a[(j + 37) & (quart - 1)] += wt; }
+                        else if (k == MAT_R1) { if (j < half) a[quart + ((j + 131) & (quart - 1))] += wt; }
+                        else if (k == MAT_BL) { if (j >= half) a[2 * quart + (j & (quart - 1))] += wt; }
+                        else { if (j >= half) a[3 * quart + ((j + 61) & (quart - 1))] += wt; }
                     }
                 }
             }
@@ -312,8 +309,8 @@ static void pass2_reflective(CB *m, const int64_t *acc1c) {
     center(m, acc2);
     for (uint32_t w = 2; w < V; w++) {
         if (!m->obs[w]) continue;
-        const int64_t *c1 = acc1c + (size_t)w * M;
-        const int64_t *c2 = acc2 + (size_t)w * M;
+        const int64_t *c1 = acc1c + (size_t)w * (size_t)M;
+        const int64_t *c2 = acc2 + (size_t)w * (size_t)M;
         int64_t mx1 = 1, mx2 = 1;
         for (int j = 0; j < M; j++) {
             int64_t x1 = c1[j] < 0 ? -c1[j] : c1[j];
@@ -321,12 +318,12 @@ static void pass2_reflective(CB *m, const int64_t *acc1c) {
             if (x1 > mx1) mx1 = x1;
             if (x2 > mx2) mx2 = x2;
         }
-        int64_t fused[M];
+        int64_t fused[MAX_M];
         for (int j = 0; j < M; j++) {
             int64_t n1 = (c1[j] * 1024LL) / mx1, n2 = (c2[j] * 1024LL) / mx2;
-            fused[j] = (j < HALF) ? (n1 * 3 + n2 * 2) : (n1 * 2 + n2 * 3);
+            fused[j] = (j < half) ? (n1 * 3 + n2 * 2) : (n1 * 2 + n2 * 3);
         }
-        scores_to_code(fused, m->asym, m->codes[w]);
+        scores_to_code(fused, M, K, m->asym, m->codes[w]);
     }
     free(acc2);
 }
@@ -346,24 +343,30 @@ static uint16_t *load_u16(const char *p, size_t maxn, size_t *n) {
     return b;
 }
 
-static int save_cb(const char *p, uint64_t codes[V][MW]) {
+static int save_cb(const char *p, const CB *m) {
     FILE *f = fopen(p, "wb");
     if (!f) return -1;
-    uint32_t h[3] = { 0x43423531U, V, M };
+    uint32_t h[3] = { 0x43423531U, V, (uint32_t)m->M };
     fwrite(h, 4, 3, f);
-    fwrite(codes, 8, (size_t)V * MW, f);
+    for (int v = 0; v < V; v++) fwrite(m->codes[v], 8, (size_t)m->mw, f);
     fclose(f);
     return 0;
 }
 
-static int load_cb(const char *p, uint64_t codes[V][MW]) {
+static int load_cb(const char *p, CB *m) {
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
     uint32_t h[3];
-    if (fread(h, 4, 3, f) != 3 || h[0] != 0x43423531U || h[1] != V || h[2] != M) { fclose(f); return -1; }
-    size_t r = fread(codes, 8, (size_t)V * MW, f);
+    if (fread(h, 4, 3, f) != 3 || h[0] != 0x43423531U || h[1] != V || (h[2] != 512U && h[2] != 1024U)) {
+        fclose(f); return -1;
+    }
+    m->M = (int)h[2]; m->mw = m->M >> 6; m->half = m->M >> 1; m->quart = m->M >> 2;
+    for (int v = 0; v < V; v++) {
+        memset(m->codes[v], 0, sizeof(m->codes[v]));
+        if (fread(m->codes[v], 8, (size_t)m->mw, f) != (size_t)m->mw) { fclose(f); return -1; }
+    }
     fclose(f);
-    return r == (size_t)V * MW ? 0 : -1;
+    return 0;
 }
 
 /* ---------- integer diagnostics ---------- */
@@ -376,14 +379,15 @@ static int lookup(const char *w) {
 
 typedef struct {
     int64_t auroc_x10000, strict_x1000, nn_x1000, cent_x1000;
+    int64_t syn_ov_x100, rnd_ov_x100;
     int n_trip, trip_wins;
     int n_pos, n_strict_anchor, n_b;
 } Diag;
 
-static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
+static Diag diagnose(const CB *m, const char *dd, FILE *outf) {
+    const int mw = m->mw;
     Diag d; memset(&d, 0, sizeof(d));
     char p[512];
-    /* syn_pairs: label idA idB wA wB dom; positives followed by their 4 negatives */
     snprintf(p, sizeof(p), "%s/syn_pairs.txt", dd);
     FILE *f = fopen(p, "r");
     static int lab[4096], ia[4096], ib[4096];
@@ -393,34 +397,37 @@ static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
         while (n < 4096 && fscanf(f, "%d %d %d %63s %63s %7s", &lab[n], &ia[n], &ib[n], wa, wb, dm) == 6) n++;
         fclose(f);
     }
-    int64_t wins2 = 0, np = 0, nn = 0;
-    for (int i = 0; i < n; i++) if (lab[i]) np++; else nn++;
+    int64_t wins2 = 0, np = 0, nn = 0, sp = 0, sn = 0;
+    for (int i = 0; i < n; i++) {
+        int o = ov(m->codes[ia[i]], m->codes[ib[i]], mw);
+        if (lab[i]) { np++; sp += o; } else { nn++; sn += o; }
+    }
+    d.syn_ov_x100 = np ? (sp * 100LL) / np : 0;
+    d.rnd_ov_x100 = nn ? (sn * 100LL) / nn : 0;
     for (int i = 0; i < n; i++) {
         if (!lab[i]) continue;
-        int po = ov(codes[ia[i]], codes[ib[i]]);
+        int po = ov(m->codes[ia[i]], m->codes[ib[i]], mw);
         for (int j = 0; j < n; j++) {
             if (lab[j]) continue;
-            int no = ov(codes[ia[j]], codes[ib[j]]);
+            int no = ov(m->codes[ia[j]], m->codes[ib[j]], mw);
             wins2 += (po > no) ? 2 : (po == no) ? 1 : 0;
         }
     }
     d.auroc_x10000 = (np && nn) ? wins2 * 10000LL / (2LL * np * nn) : 0;
-    /* strict: positive beats all negatives sharing its anchor */
     int strict = 0, anchors = 0;
     for (int i = 0; i < n; i++) {
         if (!lab[i]) continue;
-        int po = ov(codes[ia[i]], codes[ib[i]]), ok = 1, any = 0;
+        int po = ov(m->codes[ia[i]], m->codes[ib[i]], mw), ok = 1, any = 0;
         for (int j = 0; j < n; j++) {
             if (lab[j] || ia[j] != ia[i]) continue;
             any = 1;
-            if (ov(codes[ia[j]], codes[ib[j]]) >= po) ok = 0;
+            if (ov(m->codes[ia[j]], m->codes[ib[j]], mw) >= po) ok = 0;
         }
         if (any) { anchors++; strict += ok; }
     }
     d.n_pos = (int)np; d.n_strict_anchor = anchors;
     d.strict_x1000 = anchors ? strict * 1000LL / anchors : 0;
 
-    /* transfer cats: id name A,A,.. B,B,.. ; Set-B word -> nearest Set-A word category (1-NN) */
     snprintf(p, sizeof(p), "%s/transfer_cats.txt", dd);
     f = fopen(p, "r");
     static int a_id[512], a_cat[512], b_id[512], b_cat[512];
@@ -437,16 +444,15 @@ static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
     for (int i = 0; i < nb; i++) {
         int best = -1, ties = 0, hit = 0;
         for (int j = 0; j < na; j++) {
-            int o = ov(codes[b_id[i]], codes[a_id[j]]);
+            int o = ov(m->codes[b_id[i]], m->codes[a_id[j]], mw);
             if (o > best) { best = o; ties = 1; hit = (a_cat[j] == b_cat[i]); }
             else if (o == best) { ties++; hit += (a_cat[j] == b_cat[i]); }
         }
         nn_credit += ties ? (1000LL * hit) / ties : 0;
-        /* centroid: mean overlap per category, compare by cross-multiplication */
         int64_t bs = -1, bc = 1; int bcat = -1;
         for (int c = 0; c < 16; c++) {
             int64_t s = 0, cn = 0;
-            for (int j = 0; j < na; j++) if (a_cat[j] == c) { s += ov(codes[b_id[i]], codes[a_id[j]]); cn++; }
+            for (int j = 0; j < na; j++) if (a_cat[j] == c) { s += ov(m->codes[b_id[i]], m->codes[a_id[j]], mw); cn++; }
             if (!cn) continue;
             if (bcat < 0 || s * bc > bs * cn) { bs = s; bc = cn; bcat = c; }
         }
@@ -456,7 +462,6 @@ static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
     d.nn_x1000 = nb ? nn_credit / nb : 0;
     d.cent_x1000 = nb ? cent_ok * 1000LL / nb : 0;
 
-    /* synonym/hyponym vs sibling triples */
     static const char *trip[][3] = {
         {"cat", "kitten", "squirrel"}, {"whale", "fish", "frog"}, {"dog", "puppy", "squirrel"},
         {"horse", "pony", "wolf"}, {"mom", "mother", "dad"}, {"big", "large", "small"},
@@ -467,7 +472,7 @@ static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
     for (int i = 0; i < nt; i++) {
         int a = lookup(trip[i][0]), b = lookup(trip[i][1]), c = lookup(trip[i][2]);
         if (a < 0 || b < 0 || c < 0) continue;
-        int o1 = ov(codes[a], codes[b]), o2 = ov(codes[a], codes[c]);
+        int o1 = ov(m->codes[a], m->codes[b], mw), o2 = ov(m->codes[a], m->codes[c], mw);
         d.n_trip++; d.trip_wins += (o1 > o2);
         if (outf) fprintf(outf, "    %s/%s=%d %s %s/%s=%d\n", trip[i][0], trip[i][1], o1,
                           o1 > o2 ? ">" : (o1 == o2 ? "=" : "<"), trip[i][0], trip[i][2], o2);
@@ -475,10 +480,13 @@ static Diag diagnose(uint64_t codes[V][MW], const char *dd, FILE *outf) {
     return d;
 }
 
-static uint64_t fnv(const void *p, size_t n) {
-    const uint8_t *b = (const uint8_t *)p;
+static uint64_t fnv_codes(const CB *m) {
     uint64_t h = 14695981039346656037ULL;
-    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    size_t row_b = (size_t)m->mw * sizeof(uint64_t);
+    for (int v = 0; v < V; v++) {
+        const uint8_t *b = (const uint8_t *)m->codes[v];
+        for (size_t i = 0; i < row_b; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    }
     return h;
 }
 
@@ -487,11 +495,14 @@ int main(int argc, char **argv) {
     size_t max_train = 0;
     uint64_t seed = 1;
     CB *m = (CB *)xalloc(sizeof(CB));
+    m->M = 512; m->K = 32;
     m->weight = 0; m->asym = 0; m->reflective = 1; m->win = 4;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else if (!strcmp(argv[i], "--eval-dir") && i + 1 < argc) dd = argv[++i];
         else if (!strcmp(argv[i], "--max-train") && i + 1 < argc) max_train = (size_t)strtoull(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--M") && i + 1 < argc) m->M = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--K") && i + 1 < argc) m->K = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--weight") && i + 1 < argc) m->weight = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--asym") && i + 1 < argc) m->asym = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--reflective") && i + 1 < argc) m->reflective = atoi(argv[++i]);
@@ -503,6 +514,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--eval-only") && i + 1 < argc) evalonly = argv[++i];
         else { fprintf(stderr, "unknown arg %s\n", argv[i]); return 1; }
     }
+    if ((m->M != 512 && m->M != 1024) || m->K < 8 || m->K > MAX_K || (m->K & 3) != 0) {
+        fprintf(stderr, "bad M=%d K=%d (M in {512,1024}, K in 8..64 mult of 4)\n", m->M, m->K);
+        return 1;
+    }
+    m->mw = m->M >> 6; m->half = m->M >> 1; m->quart = m->M >> 2;
+    m->rinz = (m->M == 1024) ? 32 : 16;
+
     {
         char p[512];
         snprintf(p, sizeof(p), "%s/vocab.txt", dd);
@@ -518,53 +536,57 @@ int main(int argc, char **argv) {
     uint64_t t0 = now_ns(), train_ms = 0;
     size_t n = 0;
     if (evalonly) {
-        if (load_cb(evalonly, m->codes) != 0) { fprintf(stderr, "bad codebook %s\n", evalonly); return 1; }
+        if (load_cb(evalonly, m) != 0) { fprintf(stderr, "bad codebook %s\n", evalonly); return 1; }
     } else {
         uint16_t *toks = load_u16(data, max_train, &n);
         uint64_t st = seed ^ 0x51A851A89E3779B9ULL;
         for (int v = 0; v < V; v++) {
-            gen_ri(&st, &m->ri_l1[v]); gen_ri(&st, &m->ri_r1[v]); gen_ri(&st, &m->ri_bag[v]);
+            gen_ri(&st, &m->ri_l1[v], m->half, m->rinz);
+            gen_ri(&st, &m->ri_r1[v], m->half, m->rinz);
+            gen_ri(&st, &m->ri_bag[v], m->half, m->rinz);
             uint64_t wst = (uint64_t)v * 0xBF58476D1CE4E5B9ULL ^ seed ^ 0x123456789ABCDEF0ULL;
-            int64_t tmp[M];
-            for (int j = 0; j < M; j++) tmp[j] = (int64_t)(splitmix64_next(&wst) & 0x7FFFU);
-            scores_to_code(tmp, 0, m->codes[v]);
+            int64_t tmp[MAX_M];
+            for (int j = 0; j < m->M; j++) tmp[j] = (int64_t)(splitmix64_next(&wst) & 0x7FFFU);
+            scores_to_code(tmp, m->M, m->K, 0, m->codes[v]);
         }
         uint64_t st2 = seed ^ 0xA5A5F00DCAFEBEEFULL;
-        for (int v = 0; v < V; v++) gen_ri(&st2, &m->ri_bagr[v]);
+        for (int v = 0; v < V; v++) gen_ri(&st2, &m->ri_bagr[v], m->half, m->rinz);
         for (int k = 0; k < N_MAT; k++) m->cnt[k] = (uint32_t *)xalloc((size_t)V * V * sizeof(uint32_t));
         count_stream(m, toks, n);
         uint64_t t1 = now_ns();
-        int64_t *acc = (int64_t *)xalloc((size_t)V * M * sizeof(int64_t));
+        int64_t *acc = (int64_t *)xalloc((size_t)V * (size_t)m->M * sizeof(int64_t));
         int64_t *wsum = (int64_t *)xalloc((size_t)V * 2 * sizeof(int64_t));
         pass1(m, acc, wsum);
         center(m, acc);
-        for (int w = 2; w < V; w++) if (m->obs[w]) scores_to_code(acc + (size_t)w * M, m->asym, m->codes[w]);
+        for (int w = 2; w < V; w++) if (m->obs[w]) scores_to_code(acc + (size_t)w * (size_t)m->M, m->M, m->K, m->asym, m->codes[w]);
         if (m->reflective) pass2_reflective(m, acc);
         train_ms = (now_ns() - t0) / 1000000ULL;
-        fprintf(stderr, "[%s] tokens=%zu count_ms=%llu total_ms=%llu\n", arm, n,
+        fprintf(stderr, "[%s] M=%d K=%d tokens=%zu count_ms=%llu total_ms=%llu\n", arm, m->M, m->K, n,
                 (unsigned long long)((t1 - t0) / 1000000ULL), (unsigned long long)train_ms);
         for (int k = 0; k < N_MAT; k++) free(m->cnt[k]);
         free(acc); free(wsum); free(toks);
-        if (save && save_cb(save, m->codes) != 0) { fprintf(stderr, "save failed\n"); return 1; }
+        if (save && save_cb(save, m) != 0) { fprintf(stderr, "save failed\n"); return 1; }
     }
-    uint64_t h = fnv(m->codes, sizeof(m->codes));
+    uint64_t h = fnv_codes(m);
     fprintf(stderr, "[%s] codebook hash=0x%016llx\n", arm, (unsigned long long)h);
-    Diag d = diagnose(m->codes, dd, stderr);
-    fprintf(stderr, "[%s] syn AUROC=%lld.%04lld strict=%lld/1000 (%d anchors) | B->A 1-NN=%lld/1000 centroid=%lld/1000 (%d B words) | triples %d/%d\n",
+    Diag d = diagnose(m, dd, stderr);
+    fprintf(stderr, "[%s] syn AUROC=%lld.%04lld strict=%lld/1000 (%d anchors) | syn_ov=%lld.%02lld rnd_ov=%lld.%02lld | B->A 1-NN=%lld/1000 centroid=%lld/1000 (%d B words) | triples %d/%d\n",
             arm, (long long)(d.auroc_x10000 / 10000), (long long)(d.auroc_x10000 % 10000),
-            (long long)d.strict_x1000, d.n_strict_anchor, (long long)d.nn_x1000, (long long)d.cent_x1000, d.n_b,
-            d.trip_wins, d.n_trip);
+            (long long)d.strict_x1000, d.n_strict_anchor,
+            (long long)(d.syn_ov_x100 / 100), (long long)(d.syn_ov_x100 % 100),
+            (long long)(d.rnd_ov_x100 / 100), (long long)(d.rnd_ov_x100 % 100),
+            (long long)d.nn_x1000, (long long)d.cent_x1000, d.n_b, d.trip_wins, d.n_trip);
     if (json) {
         FILE *f = fopen(json, "w");
         if (f) {
-            fprintf(f, "{\n  \"arm\": \"%s\",\n  \"data\": \"%s\",\n  \"tokens\": %zu,\n  \"weight\": %d,\n  \"asym\": %d,\n"
+            fprintf(f, "{\n  \"arm\": \"%s\",\n  \"M\": %d,\n  \"K\": %d,\n  \"data\": \"%s\",\n  \"tokens\": %zu,\n  \"weight\": %d,\n  \"asym\": %d,\n"
                        "  \"reflective\": %d,\n  \"win\": %d,\n  \"train_ms\": %llu,\n  \"codebook_hash\": \"0x%016llx\",\n"
-                       "  \"syn_auroc_x10000\": %lld,\n  \"syn_strict_x1000\": %lld,\n  \"b2a_1nn_x1000\": %lld,\n"
-                       "  \"b2a_centroid_x1000\": %lld,\n  \"triple_wins\": %d,\n  \"triples\": %d,\n  \"eval_only\": %s\n}\n",
-                    arm, evalonly ? evalonly : data, n, m->weight, m->asym, m->reflective, m->win,
+                       "  \"syn_auroc_x10000\": %lld,\n  \"syn_strict_x1000\": %lld,\n  \"syn_ov_x100\": %lld,\n  \"rnd_ov_x100\": %lld,\n"
+                       "  \"b2a_1nn_x1000\": %lld,\n  \"b2a_centroid_x1000\": %lld,\n  \"triple_wins\": %d,\n  \"triples\": %d,\n  \"eval_only\": %s\n}\n",
+                    arm, m->M, m->K, evalonly ? evalonly : data, n, m->weight, m->asym, m->reflective, m->win,
                     (unsigned long long)train_ms, (unsigned long long)h, (long long)d.auroc_x10000,
-                    (long long)d.strict_x1000, (long long)d.nn_x1000, (long long)d.cent_x1000,
-                    d.trip_wins, d.n_trip, evalonly ? "true" : "false");
+                    (long long)d.strict_x1000, (long long)d.syn_ov_x100, (long long)d.rnd_ov_x100,
+                    (long long)d.nn_x1000, (long long)d.cent_x1000, d.trip_wins, d.n_trip, evalonly ? "true" : "false");
             fclose(f);
         }
     }

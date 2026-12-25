@@ -1,0 +1,22 @@
+{
+  "arm": "wide_m1024_w3_a0",
+  "M": 1024,
+  "K": 64,
+  "data": "data/wide_train.u16",
+  "tokens": 105131793,
+  "weight": 3,
+  "asym": 0,
+  "reflective": 1,
+  "win": 4,
+  "train_ms": 35905,
+  "codebook_hash": "0x9f9d41a65ecd9d12",
+  "syn_auroc_x10000": 9245,
+  "syn_strict_x1000": 847,
+  "syn_ov_x100": 1596,
+  "rnd_ov_x100": 462,
+  "b2a_1nn_x1000": 805,
+  "b2a_centroid_x1000": 703,
+  "triple_wins": 6,
+  "triples": 12,
+  "eval_only": false
+}

@@ -1,0 +1,27 @@
+{
+ "u2_4gram": {
+  "model_bytes": 11085426,
+  "W512_us_per_tok": 8.26,
+  "W2048_us_per_tok": 8.11
+ },
+ "u2_medctx": {
+  "model_bytes": 13036802,
+  "W512_us_per_tok": 19.11,
+  "W2048_us_per_tok": 19.51
+ },
+ "u2_full_k1": {
+  "model_bytes": 14927618,
+  "W512_us_per_tok": 37.28,
+  "W2048_us_per_tok": 57.73
+ },
+ "u2_full_k2": {
+  "model_bytes": 14927618,
+  "W512_us_per_tok": 37.42,
+  "W2048_us_per_tok": 58.09
+ },
+ "u2_full_k2_m512": {
+  "model_bytes": 13600130,
+  "W512_us_per_tok": 24.27,
+  "W2048_us_per_tok": 38.12
+ }
+}
