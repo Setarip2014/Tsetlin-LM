@@ -1,0 +1,15 @@
+{
+  "arm": "lm6m_4t", "V": 8192, "D": 13, "cb_M": 1024, "cb_K": 64, "tier": "14m", "threads": 4,
+  "use_ctx": 1, "use_kv": 1, "ticks": 2, "use_regs": 1, "extra_skips": 0,
+  "train_W": 512, "B": 64, "C": 64, "wlog": 20, "nclog": 22, "ncskip_log": 19, "ws_log": 18,
+  "consolidate": 0, "model_bytes": 14927618, "codebook": "../concept-tm/data/cb_wide_m1024_w3_a0.bin", "seed": 42,
+  "train_tokens": 6057801, "train_ms": 123609,
+  "val": {
+  "W512": {"bits_q16": 149040413989, "bytes": 1826950, "ntok": 307108, "bpb_x10000": 12447, "bpt_x10000": 74051, "rec_bpb_x10000": 15424, "rec_ntok": 52436, "content_bpb_x10000": 15537, "ns_per_tok": 36774, "copy_hit": [11079, 3389, 227, 0], "copy_ok": [152535, 254412, 23480, 141]}
+,
+  "W2048": {"bits_q16": 148934304546, "bytes": 1826950, "ntok": 307108, "bpb_x10000": 12439, "bpt_x10000": 73998, "rec_bpb_x10000": 15308, "rec_ntok": 52436, "content_bpb_x10000": 15521, "ns_per_tok": 47664, "copy_hit": [12427, 3389, 229, 0], "copy_ok": [191283, 254412, 23476, 143]}
+  },
+  "gen": [{"type": 0, "n": 300, "greedy": 149, "top5": 165, "m_veto": 135, "cat3": 0, "q0_hit": 167, "q1_hit": 7, "ans_bits_q16": 138400387}, {"type": 1, "n": 300, "greedy": 54, "top5": 61, "m_veto": 41, "cat3": 0, "q0_hit": 48, "q1_hit": 74, "ans_bits_q16": 211060152}, {"type": 2, "n": 300, "greedy": 117, "top5": 300, "m_veto": 117, "cat3": 117, "q0_hit": 0, "q1_hit": 0, "ans_bits_q16": 48035696}],
+  "gen_ms": 7096,
+  "weight_hash": "0xc9785d0b7fe209bf"
+}

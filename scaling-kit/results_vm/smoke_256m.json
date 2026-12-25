@@ -1,0 +1,15 @@
+{
+  "arm": "smoke_256m", "V": 16384, "D": 14, "cb_M": 1024, "cb_K": 64, "tier": "256m", "threads": 4,
+  "use_ctx": 1, "use_kv": 1, "ticks": 2, "use_regs": 1, "extra_skips": 1,
+  "train_W": 512, "B": 1024, "C": 128, "wlog": 26, "nclog": 26, "ncskip_log": 24, "ws_log": 22,
+  "consolidate": 0, "model_bytes": 265232230, "codebook": "data/v16384/cb_120m_ctx8k.bin", "seed": 42,
+  "train_tokens": 200000, "train_ms": 5757,
+  "val": {
+  "W512": {"bits_q16": 11704010561, "bytes": 114869, "ntok": 19999, "bpb_x10000": 15547, "bpt_x10000": 89298, "rec_bpb_x10000": 17779, "rec_ntok": 3724, "content_bpb_x10000": 17896, "ns_per_tok": 55727, "copy_hit": [530, 149, 7, 0], "copy_ok": [8582, 15124, 660, 8]}
+,
+  "W2048": {"bits_q16": 11674956362, "bytes": 114869, "ntok": 19999, "bpb_x10000": 15508, "bpt_x10000": 89077, "rec_bpb_x10000": 17510, "rec_ntok": 3724, "content_bpb_x10000": 17841, "ns_per_tok": 69357, "copy_hit": [593, 149, 7, 0], "copy_ok": [11099, 15124, 660, 8]}
+,
+  "W4096": {"bits_q16": 11683761329, "bytes": 114869, "ntok": 19999, "bpb_x10000": 15520, "bpt_x10000": 89144, "rec_bpb_x10000": 17564, "rec_ntok": 3724, "content_bpb_x10000": 17858, "ns_per_tok": 83653, "copy_hit": [607, 149, 7, 0], "copy_ok": [12128, 15124, 660, 8]}
+  },
+  "weight_hash": "0x196ee459c6a5f312"
+}

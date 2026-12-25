@@ -1,0 +1,13 @@
+{
+  "arm": "cont_4t_final", "V": 8192, "D": 13, "cb_M": 1024, "cb_K": 64, "tier": "14m", "threads": 4,
+  "use_ctx": 1, "use_kv": 1, "ticks": 2, "use_regs": 1, "extra_skips": 0,
+  "train_W": 512, "B": 64, "C": 64, "wlog": 20, "nclog": 22, "ncskip_log": 19, "ws_log": 18,
+  "consolidate": 1, "model_bytes": 14927618, "codebook": "../concept-tm/data/cb_wide_m1024_w3_a0.bin", "seed": 42,
+  "train_ms": 60412,
+  "continual": [
+   [{"bits_q16": 29483075256, "bytes": 404203, "ntok": 79999, "bpb_x10000": 11129, "bpt_x10000": 56235}, {"bits_q16": 39118558223, "bytes": 446497, "ntok": 79999, "bpb_x10000": 13368, "bpt_x10000": 74613}, {"bits_q16": 50656711148, "bytes": 554068, "ntok": 79999, "bpb_x10000": 13950, "bpt_x10000": 96621}],
+   [{"bits_q16": 29247743102, "bytes": 404203, "ntok": 79999, "bpb_x10000": 11041, "bpt_x10000": 55786}, {"bits_q16": 36842739119, "bytes": 446497, "ntok": 79999, "bpb_x10000": 12590, "bpt_x10000": 70272}, {"bits_q16": 47889847600, "bytes": 554068, "ntok": 79999, "bpb_x10000": 13188, "bpt_x10000": 91343}],
+   [{"bits_q16": 30116904283, "bytes": 404203, "ntok": 79999, "bpb_x10000": 11369, "bpt_x10000": 57444}, {"bits_q16": 37201986315, "bytes": 446497, "ntok": 79999, "bpb_x10000": 12713, "bpt_x10000": 70958}, {"bits_q16": 45373469204, "bytes": 554068, "ntok": 79999, "bpb_x10000": 12495, "bpt_x10000": 86544}]
+  ],
+  "weight_hash": "0x4fdd75563812eb2a"
+}

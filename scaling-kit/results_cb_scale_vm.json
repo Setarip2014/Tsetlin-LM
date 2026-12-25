@@ -1,0 +1,383 @@
+[
+  {
+    "label": "old_v8k_38m",
+    "V": 8192,
+    "M": 1024,
+    "type2_place_1of3_pct": 59.17,
+    "type0_entity_1of3_pct": 91.67,
+    "type1_obj_1of2_pct": 95.83,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 10,
+        "oracle_1of3_pct": 14.58
+      },
+      "forest/woods": {
+        "ov": 19,
+        "oracle_1of3_pct": 100.0
+      },
+      "town/village": {
+        "ov": 30,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 10,
+        "oracle_1of3_pct": 47.92
+      },
+      "mountain/hill": {
+        "ov": 15,
+        "oracle_1of3_pct": 33.33
+      }
+    }
+  },
+  {
+    "label": "v8k_120m_w3a0",
+    "V": 8192,
+    "M": 1024,
+    "type2_place_1of3_pct": 67.08,
+    "type0_entity_1of3_pct": 87.3,
+    "type1_obj_1of2_pct": 81.25,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 16,
+        "oracle_1of3_pct": 75.0
+      },
+      "forest/woods": {
+        "ov": 20,
+        "oracle_1of3_pct": 100.0
+      },
+      "town/village": {
+        "ov": 30,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 6,
+        "oracle_1of3_pct": 6.25
+      },
+      "mountain/hill": {
+        "ov": 15,
+        "oracle_1of3_pct": 54.17
+      }
+    },
+    "cb_unk_pct": 12.378,
+    "val_unk_pct": 12.032,
+    "fwe_unk_pct": 11.047,
+    "auroc": 0.9582,
+    "strict_1of5": 0.9,
+    "syn_ov": 15.21,
+    "rnd_ov": 4.58,
+    "triples": "6/11",
+    "build_ms": 27435
+  },
+  {
+    "label": "v16k_120m_w3a0",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 60.0,
+    "type0_entity_1of3_pct": 77.98,
+    "type1_obj_1of2_pct": 83.33,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 16,
+        "oracle_1of3_pct": 87.5
+      },
+      "forest/woods": {
+        "ov": 15,
+        "oracle_1of3_pct": 77.08
+      },
+      "town/village": {
+        "ov": 29,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 4,
+        "oracle_1of3_pct": 4.17
+      },
+      "mountain/hill": {
+        "ov": 12,
+        "oracle_1of3_pct": 31.25
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.9372,
+    "strict_1of5": 0.867,
+    "syn_ov": 13.73,
+    "rnd_ov": 4.38,
+    "triples": "8/11",
+    "build_ms": 35833
+  },
+  {
+    "label": "v16k_120m_w0a1",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 57.5,
+    "type0_entity_1of3_pct": 77.18,
+    "type1_obj_1of2_pct": 70.83,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 14,
+        "oracle_1of3_pct": 56.25
+      },
+      "forest/woods": {
+        "ov": 18,
+        "oracle_1of3_pct": 87.5
+      },
+      "town/village": {
+        "ov": 37,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 7,
+        "oracle_1of3_pct": 2.08
+      },
+      "mountain/hill": {
+        "ov": 11,
+        "oracle_1of3_pct": 41.67
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.9407,
+    "strict_1of5": 0.831,
+    "syn_ov": 16.59,
+    "rnd_ov": 5.07,
+    "triples": "5/11",
+    "build_ms": 37891
+  },
+  {
+    "label": "v16k_120m_w1a1",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 43.33,
+    "type0_entity_1of3_pct": 75.79,
+    "type1_obj_1of2_pct": 70.83,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 12,
+        "oracle_1of3_pct": 12.5
+      },
+      "forest/woods": {
+        "ov": 14,
+        "oracle_1of3_pct": 31.25
+      },
+      "town/village": {
+        "ov": 26,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 15,
+        "oracle_1of3_pct": 54.17
+      },
+      "mountain/hill": {
+        "ov": 14,
+        "oracle_1of3_pct": 18.75
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.8812,
+    "strict_1of5": 0.783,
+    "syn_ov": 14.25,
+    "rnd_ov": 6.93,
+    "triples": "5/11",
+    "build_ms": 35118
+  },
+  {
+    "label": "v16k_120m_w3a1",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 62.08,
+    "type0_entity_1of3_pct": 83.53,
+    "type1_obj_1of2_pct": 58.33,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 16,
+        "oracle_1of3_pct": 100.0
+      },
+      "forest/woods": {
+        "ov": 13,
+        "oracle_1of3_pct": 52.08
+      },
+      "town/village": {
+        "ov": 24,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 4,
+        "oracle_1of3_pct": 10.42
+      },
+      "mountain/hill": {
+        "ov": 13,
+        "oracle_1of3_pct": 47.92
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.9049,
+    "strict_1of5": 0.759,
+    "syn_ov": 12.67,
+    "rnd_ov": 4.66,
+    "triples": "6/11",
+    "build_ms": 34183
+  },
+  {
+    "label": "v16k_ctx8k",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 57.5,
+    "type0_entity_1of3_pct": 84.33,
+    "type1_obj_1of2_pct": 81.25,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 13,
+        "oracle_1of3_pct": 54.17
+      },
+      "forest/woods": {
+        "ov": 19,
+        "oracle_1of3_pct": 100.0
+      },
+      "town/village": {
+        "ov": 31,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 4,
+        "oracle_1of3_pct": 6.25
+      },
+      "mountain/hill": {
+        "ov": 13,
+        "oracle_1of3_pct": 27.08
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.948,
+    "strict_1of5": 0.855,
+    "syn_ov": 14.18,
+    "rnd_ov": 4.39,
+    "triples": "7/11",
+    "build_ms": 34394
+  },
+  {
+    "label": "v16k_ctx4k",
+    "V": 16384,
+    "M": 1024,
+    "type2_place_1of3_pct": 50.83,
+    "type0_entity_1of3_pct": 90.87,
+    "type1_obj_1of2_pct": 79.17,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 18,
+        "oracle_1of3_pct": 64.58
+      },
+      "forest/woods": {
+        "ov": 14,
+        "oracle_1of3_pct": 54.17
+      },
+      "town/village": {
+        "ov": 27,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 4,
+        "oracle_1of3_pct": 0.0
+      },
+      "mountain/hill": {
+        "ov": 16,
+        "oracle_1of3_pct": 35.42
+      }
+    },
+    "cb_unk_pct": 7.572,
+    "val_unk_pct": 7.288,
+    "fwe_unk_pct": 6.429,
+    "auroc": 0.9345,
+    "strict_1of5": 0.807,
+    "syn_ov": 14.67,
+    "rnd_ov": 4.65,
+    "triples": "5/11",
+    "build_ms": 39786
+  },
+  {
+    "label": "v32k_120m_w3a0",
+    "V": 32768,
+    "M": 1024,
+    "type2_place_1of3_pct": 63.33,
+    "type0_entity_1of3_pct": 77.58,
+    "type1_obj_1of2_pct": 70.83,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 15,
+        "oracle_1of3_pct": 87.5
+      },
+      "forest/woods": {
+        "ov": 12,
+        "oracle_1of3_pct": 64.58
+      },
+      "town/village": {
+        "ov": 21,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 5,
+        "oracle_1of3_pct": 10.42
+      },
+      "mountain/hill": {
+        "ov": 13,
+        "oracle_1of3_pct": 54.17
+      }
+    },
+    "cb_unk_pct": 4.578,
+    "val_unk_pct": 4.212,
+    "fwe_unk_pct": 3.629,
+    "auroc": 0.9091,
+    "strict_1of5": 0.785,
+    "syn_ov": 13.11,
+    "rnd_ov": 4.75,
+    "triples": "8/12",
+    "build_ms": 52888
+  },
+  {
+    "label": "v32k_ctx4k",
+    "V": 32768,
+    "M": 1024,
+    "type2_place_1of3_pct": 57.08,
+    "type0_entity_1of3_pct": 86.71,
+    "type1_obj_1of2_pct": 85.42,
+    "place_pairs": {
+      "lake/pond": {
+        "ov": 17,
+        "oracle_1of3_pct": 64.58
+      },
+      "forest/woods": {
+        "ov": 12,
+        "oracle_1of3_pct": 43.75
+      },
+      "town/village": {
+        "ov": 26,
+        "oracle_1of3_pct": 100.0
+      },
+      "house/hut": {
+        "ov": 4,
+        "oracle_1of3_pct": 0.0
+      },
+      "mountain/hill": {
+        "ov": 17,
+        "oracle_1of3_pct": 77.08
+      }
+    },
+    "cb_unk_pct": 4.578,
+    "val_unk_pct": 4.212,
+    "fwe_unk_pct": 3.629,
+    "auroc": 0.9157,
+    "strict_1of5": 0.809,
+    "syn_ov": 15.03,
+    "rnd_ov": 5.1,
+    "triples": "8/12",
+    "build_ms": 49372
+  }
+]

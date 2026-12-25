@@ -1,0 +1,17 @@
+*.u16
+*.u8
+*.u32
+*.bin
+*.ugen
+*.pt
+*.pth
+*.safetensors
+*.parquet
+data/
+raw_parquet/
+results_desktop*/
+cb_build_scale
+unified_tm_scale
+bench_tf_decode_scale
+__pycache__/
+*.log
