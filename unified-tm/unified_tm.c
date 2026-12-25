@@ -88,8 +88,8 @@
 #define U_SYN_CAP    2
 #define U_WS_LOG     18   /* 262,144 tagged uint16_t cells = 512 KiB collision-proof synthesis weights */
 
-/* Space-saving NC n-gram + skip-bigram slots */
-#define U_NG_SLOTS   7    /* 0..3: 1..4-gram, 4: skip-1 (l1), 5: gap-1 (l2,l0), 6: content-skip (pc,l0) */
+/* Space-saving NC n-gram + uncrowded 2-slot NC_SKIP */
+#define U_NG_SLOTS   7    /* 0..3: 1..4-gram, 4: (l1), 5: (l2,l0), 6: (pc,l0) */
 
 enum {
     PL_LAG0 = 0, PL_LAG1, PL_LAG2, PL_LAG3,
@@ -694,6 +694,7 @@ typedef struct {
     int M, mw, total_c;
     UKVQClause *cl;              /* [U_QTICKS * U_QB * U_QC] */
     int8_t  *W_val;              /* [total_c * M] */
+    int8_t  *W_rel;              /* [U_QTICKS * U_QB * M] learned directional predicate/relation key */
     int8_t  *W_mode;             /* [total_c * 3]: g_L, g_R, g_val */
     uint32_t q_tag[U_QB];
     uint16_t q_seen[U_QB];
@@ -738,7 +739,8 @@ static void ukvq_init(UKVQ *q, int M, uint64_t seed) {
     q->M = M; q->mw = M >> 6;
     q->total_c = U_QTICKS * U_QB * U_QC;
     q->cl = (UKVQClause *)alloc_aligned_zero(64, (size_t)q->total_c * sizeof(UKVQClause));
-    q->W_val = (int8_t *)alloc_aligned_zero(64, (size_t)q->total_c * (size_t)M);
+    q->W_val = (int8_t *)alloc_aligned_zero(64, (size_t)U_QTICKS * (size_t)U_QB * (size_t)M);
+    q->W_rel = (int8_t *)alloc_aligned_zero(64, (size_t)U_QTICKS * (size_t)U_QB * (size_t)M);
     q->W_mode = (int8_t *)alloc_aligned_zero(64, (size_t)q->total_c * 3);
     q->q_bit_cnt = (uint8_t *)alloc_aligned_zero(64, (size_t)U_QB * (size_t)M);
     uint64_t st = seed ^ 0x4B565155455259ULL;
@@ -758,7 +760,8 @@ static void ukvq_init(UKVQ *q, int M, uint64_t seed) {
 
 static size_t ukvq_bytes(const UKVQ *q) {
     if (!q->cl) return 0;
-    return (size_t)q->total_c * (sizeof(UKVQClause) + (size_t)q->M + 3) +
+    return (size_t)q->total_c * (sizeof(UKVQClause) + 3) +
+           2 * (size_t)U_QTICKS * (size_t)U_QB * (size_t)q->M +
            sizeof(q->q_tag) + sizeof(q->q_seen) + (size_t)U_QB * (size_t)q->mw * sizeof(uint64_t);
 }
 
@@ -785,6 +788,7 @@ typedef struct {
     uint16_t prev1[U_MAXW], prev2[U_MAXW], prevtok[U_MAXW];
     uint16_t lpop[U_MAXW], rpop[U_MAXW];
     uint8_t  rstop[U_MAXW];
+    uint8_t  ln_cnt[U_MAXW], rn_cnt[U_MAXW]; /* same-sentence content neighbors within U_KVWIN */
     int64_t  pos[U_MAXW];
     uint64_t lkey[U_MAXW][U_MAX_MW];
     uint64_t rkey[U_MAXW][U_MAX_MW];
@@ -881,6 +885,8 @@ typedef struct {
     uint64_t q_work0[U_MAX_MW], q_work1[U_MAX_MW];
     uint64_t x_q[U_QTICKS][U_MAX_MW];
     uint64_t Q_val[U_QTICKS][U_MAX_MW];
+    uint64_t Q_rel[U_QTICKS][U_MAX_MW];
+    int rel_on[U_QTICKS];
     int g_L[U_QTICKS], g_R[U_QTICKS], g_val[U_QTICKS];
     uint8_t q_fires[U_QTICKS][U_QC];
     int j_slot[U_QTICKS];
@@ -926,7 +932,8 @@ static void u_model_init(UModel *m, const UCfg *cfg, uint64_t (*codes)[U_MAX_MW]
     if (!cfg->use_ctx) { m->plane_on[PL_MED] = 0; m->plane_on[PL_DOC] = 0; }
     if (!cfg->use_kv) {
         m->plane_on[PL_MEML] = 0; m->plane_on[PL_MEMQ0] = 0;
-        m->plane_on[PL_MEMQ1] = 0; m->plane_on[PL_META] = 0;
+        m->plane_on[PL_MEMQ1] = 0;
+        if (!cfg->use_ctx) m->plane_on[PL_META] = 0;
     }
     if (cfg->ticks < 2) m->plane_on[PL_MEMQ1] = 0;
     u_build_reg_protos((const uint64_t (*)[U_MAX_MW])codes, counts, cb_M, cb_K, m->reg_proto);
@@ -1008,7 +1015,8 @@ static uint64_t u_weight_hash(const UModel *m) {
     if (m->NC) h = fnv1a(h, (const uint8_t *)m->NC, ((size_t)1 << m->cfg.nclog) * sizeof(uint16_t));
     if (m->NC_SKIP) h = fnv1a(h, (const uint8_t *)m->NC_SKIP, ((size_t)1 << U_NCSKIP_LOG) * sizeof(uint16_t));
     if (m->cfg.use_kv && m->kvq.W_val) {
-        h = fnv1a(h, (const uint8_t *)m->kvq.W_val, (size_t)m->kvq.total_c * (size_t)m->cb_M);
+        h = fnv1a(h, (const uint8_t *)m->kvq.W_val, (size_t)U_QTICKS * (size_t)U_QB * (size_t)m->cb_M);
+        h = fnv1a(h, (const uint8_t *)m->kvq.W_rel, (size_t)U_QTICKS * (size_t)U_QB * (size_t)m->cb_M);
         h = fnv1a(h, (const uint8_t *)m->kvq.W_mode, (size_t)m->kvq.total_c * 3);
     }
     if (m->cfg.use_kv && m->syn.Ws) {
@@ -1185,6 +1193,15 @@ static void u_ring_insert(UModel *m, const uint16_t *toks, int64_t i, int64_t lo
     r->prevtok[s] = (i - 1 >= lo_bound) ? toks[i - 1] : 0U;
     if (i - 1 >= lo_bound) u_prev_content(toks, i - 1, lo_bound, &r->prev1[s], &r->prev2[s]);
     else { r->prev1[s] = 0; r->prev2[s] = 0; }
+    uint8_t lc = 0;
+    for (int k = 0; k < r->n && lc < U_KVWIN; k++) {
+        int sp = (r->head - 1 - k + 2 * r->cap) % r->cap;
+        int64_t dp = i - r->pos[sp];
+        if (dp <= 0 || dp > U_KVWIN || r->rstop[sp]) break;
+        lc++;
+    }
+    r->ln_cnt[s] = lc;
+    r->rn_cnt[s] = 0;
     u_or_window(m, toks, i, lo_bound, -1, r->lkey[s]);
     r->lpop[s] = (uint16_t)u_pop(m->cb_mw, r->lkey[s]);
     memset(r->rkey[s], 0, (size_t)m->cb_mw * sizeof(uint64_t));
@@ -1208,9 +1225,10 @@ static void u_ring_extend_right(UModel *m, uint16_t w, int64_t tn) {
         if (dp > U_KVWIN) break;
         if (dp <= 0 || r->rstop[s]) continue;
         if (w == 0U) { r->rstop[s] = 1; continue; }
-        if (w >= U_STOP) {
+        if (w >= U_STOP && w != 1U) {
             for (int q = 0; q < m->cb_mw; q++) r->rkey[s][q] |= m->codes[w][q];
             r->rpop[s] = (uint16_t)u_pop(m->cb_mw, r->rkey[s]);
+            if (r->rn_cnt[s] < U_KVWIN) r->rn_cnt[s]++;
         }
     }
 }
@@ -1263,23 +1281,35 @@ static inline int ukvq_key_norm(const UModel *m, const uint64_t *q, const uint64
 }
 
 static void ukvq_eval_clauses(const UModel *m, int tick, int qb, const uint64_t *x_q,
-                              uint64_t *Q_val, int *g_L, int *g_R, int *g_val,
-                              uint8_t fires[U_QC]) {
+                              uint64_t *Q_val, uint64_t *Q_rel, int *rel_on,
+                              int *g_L, int *g_R, int *g_val, uint8_t fires[U_QC]) {
     int base_c = (tick * U_QB + qb) * U_QC;
-    int32_t vv[U_MAX_M];
-    memset(vv, 0, (size_t)m->cb_M * sizeof(int32_t));
+    int32_t vv[U_MAX_M], vr[U_MAX_M];
     int32_t sm[3] = { 0, 0, 0 };
     for (int ci = 0; ci < U_QC; ci++) {
         int c = base_c + ci;
         int f = ukvq_eval(&m->kvq.cl[c], x_q);
         fires[ci] = (uint8_t)f;
         if (!f) continue;
-        const int8_t *wv = m->kvq.W_val + (size_t)c * (size_t)m->cb_M;
-        for (int j = 0; j < m->cb_M; j++) vv[j] += wv[j];
         const int8_t *wm = m->kvq.W_mode + (size_t)c * 3;
         sm[0] += wm[0]; sm[1] += wm[1]; sm[2] += wm[2];
     }
+    const int8_t *wv = m->kvq.W_val + (size_t)(tick * U_QB + qb) * (size_t)m->cb_M;
+    for (int j = 0; j < m->cb_M; j++) vv[j] = wv[j];
     u_topk_split(m->cb_M, m->cb_K, vv, Q_val);
+    const int8_t *wr = m->kvq.W_rel + (size_t)(tick * U_QB + qb) * (size_t)m->cb_M;
+    int max_wr = 0;
+    for (int j = 0; j < m->cb_M; j++) {
+        vr[j] = wr[j];
+        if (vr[j] > max_wr) max_wr = vr[j];
+    }
+    if (m->kvq.q_seen[qb] >= 12U && max_wr >= 6) {
+        u_topk_split(m->cb_M, m->cb_K, vr, Q_rel);
+        *rel_on = 1;
+    } else {
+        memset(Q_rel, 0, (size_t)m->cb_mw * sizeof(uint64_t));
+        *rel_on = 0;
+    }
     int gl = u_clamp(8 + sm[0] / 4, 0, 16);
     int gr = u_clamp(4 + sm[1] / 4, 0, 16);
     int gv = u_clamp(4 + sm[2] / 4, 0, 16);
@@ -1307,10 +1337,30 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
     }
     f->l_far = 0;
     f->q_valid = 0; f->q_owned = 0; f->after_eos = 0; f->q_len = 0; f->j_slot[0] = -1; f->j_slot[1] = -1;
+    f->rel_on[0] = 0; f->rel_on[1] = 0;
     f->syn_on = 0; f->n_syn = 0; f->reg = c->use_regs ? m->med.reg : 0;
     memset(f->z_mem0, 0, (size_t)m->cb_mw * sizeof(uint64_t));
 
     u_extract_query(toks, t, lo_bound, f->q_arr, &f->q_len, &f->q_min_pos, &f->after_eos);
+
+    /* Zero-byte order-aware medium-range syntax bits in PL_META[64..223] (when use_ctx or use_kv) */
+    if (c->use_ctx || c->use_kv) {
+        memset(f->buf_meta, 0, sizeof(f->buf_meta));
+        if (c->use_ctx) {
+            int spos = 0;
+            for (int k = 0; k < 32 && t - k >= lo_bound; k++) {
+                uint16_t wk = toks[t - k];
+                if (wk == 0U) break;
+                spos++;
+                if (k >= 4 && k <= 8 && wk >= 2U && wk < 50U) f->buf_meta[64 + (wk - 2U)] = 1U;
+                else if (k >= 9 && k <= 16 && wk >= 2U && wk < 50U) f->buf_meta[112 + (wk - 2U)] = 1U;
+                if (k >= 1 && k <= 8 && wk < 24U) f->buf_meta[192 + wk] = 1U;
+            }
+            for (int k = 0; k < spos && k < 32; k++) f->buf_meta[160 + k] = 1U;
+            if (c->use_regs) f->buf_meta[216 + f->reg] = 1U;
+        }
+        f->pl[PL_META] = f->buf_meta;
+    }
 
     /* Organ 1: Multi-Scale Medium-Range Concept State (t-1..t-32 z_med & t-33..t-128 z_doc) */
     f->med_tree_on = 0; f->doc_tree_on = 0;
@@ -1329,7 +1379,7 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
         }
     }
 
-    /* Organ 2: Schema-Free Directional KV Attention (Wall 3, M=512 or M=1024) */
+    /* Organ 2: Schema-Free Directional KV Attention (Wall 3 + Capped Max-Nbr Q_rel, M=512 or M=1024) */
     if (c->use_kv) {
         const URing *r = &m->ring;
         uint16_t p1, p2;
@@ -1338,9 +1388,11 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
         const int k_scale = (m->cb_K >= 48) ? 2 : 1;
         const int l_thr = c->l_thresh * k_scale;
         const int v_thr = c->v_thresh * k_scale;
-        const int q_min = 6 * k_scale;
+        const int q_min = (f->after_eos ? 5 : 6) * k_scale;
         const int boiler_thr = (m->cb_K * 13) / 16;
         const int self_thr = (m->cb_K * 5) / 16;
+        const int rel_cap = (m->cb_K * 3) / 8;
+        const int rel_self_thr = m->cb_K >> 2;
         const int tf_mul = 4 * k_scale;
 
         /* Run Head Q0 on clause boundaries (after_eos) or established multi-word frames */
@@ -1379,12 +1431,32 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
                 u_rotL(mw, m->codes[q1], r1, 1);
                 for (int z = 0; z < mw; z++) f->x_q[0][z] = m->codes[q0][z] | r1[z];
                 if (f->q_owned) {
-                    ukvq_eval_clauses(m, 0, f->qb, f->x_q[0], f->Q_val[0], &f->g_L[0], &f->g_R[0], &f->g_val[0], f->q_fires[0]);
+                    ukvq_eval_clauses(m, 0, f->qb, f->x_q[0], f->Q_val[0], f->Q_rel[0], &f->rel_on[0],
+                                      &f->g_L[0], &f->g_R[0], &f->g_val[0], f->q_fires[0]);
                 } else {
                     memset(f->Q_val[0], 0, (size_t)mw * sizeof(uint64_t));
+                    memset(f->Q_rel[0], 0, (size_t)mw * sizeof(uint64_t));
+                    f->rel_on[0] = 0;
                     f->g_L[0] = 8; f->g_R[0] = 4; f->g_val[0] = 0;
                     for (int ci = 0; ci < U_QC; ci++) f->q_fires[0][ci] = (ci == 0);
                 }
+            }
+        }
+
+        /* On clause boundaries (after_eos), precompute single-word overlap ov_q0[k] (and ov_rel0[k] if active)
+           once per ring slot so max-over-neighbors eliminates 4-word OR-blur cleanly */
+        uint8_t ov_q0[U_MAXW], ov_rel0[U_MAXW];
+        int n_win = 0;
+        int use_max_q0 = (f->after_eos && f->q_valid);
+        int use_rel0 = (use_max_q0 && f->rel_on[0]);
+        if (use_max_q0) {
+            for (int k = 0; k < r->n; k++) {
+                int s = u_ring_slot(r, k);
+                if (t - r->pos[s] >= c->W) break;
+                const uint64_t *cs = m->codes[r->tok[s]];
+                ov_q0[k] = (uint8_t)u_pop_and(mw, f->q_work0, cs);
+                if (use_rel0) ov_rel0[k] = (uint8_t)u_pop_and(mw, f->Q_rel[0], cs);
+                n_win = k + 1;
             }
         }
 
@@ -1392,6 +1464,7 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
         int bestL = -1, lvL = -1, bestV = -1, scV = 0;
         int bestQ0 = -1, scQ0 = -(1 << 29), kwinQ0 = 0, dirQ0 = 0;
         int do_q0 = f->q_valid && (f->after_eos || f->q_owned);
+        int rel0_is_R = (f->g_R[0] > f->g_L[0]);
         for (int k = 0; k < r->n; k++) {
             int s = u_ring_slot(r, k);
             int64_t dist = t - r->pos[s];
@@ -1414,18 +1487,39 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
                 if (b > scV) { scV = b; bestV = s; }
             }
             if (do_q0 && r->pos[s] < f->q_min_pos) {
-                int kL = ukvq_key_norm(m, f->q_work0, r->lkey[s], r->lpop[s]);
-                int kR = ukvq_key_norm(m, f->q_work0, r->rkey[s], r->rpop[s]);
-                int kV = f->g_val[0] ? u_pop_and(mw, f->Q_val[0], m->codes[r->tok[s]]) : 0;
-                int self_pen = 0;
-                if (f->after_eos) {
-                    int self_ov = u_pop_and(mw, f->q_work0, m->codes[r->tok[s]]);
+                int kL, kR, self_pen = 0, rel_sc = 0;
+                if (use_max_q0) {
+                    kL = 0;
+                    int lc = r->ln_cnt[s];
+                    for (int j = 1; j <= lc && k + j < n_win; j++) if ((int)ov_q0[k + j] > kL) kL = (int)ov_q0[k + j];
+                    kR = 0;
+                    int rc = r->rn_cnt[s];
+                    for (int j = 1; j <= rc && k - j >= 0; j++) if ((int)ov_q0[k - j] > kR) kR = (int)ov_q0[k - j];
+                    int self_ov = (int)ov_q0[k];
                     if (self_ov > self_thr) self_pen = (self_ov - self_thr) * 10;
+                    if (use_rel0) {
+                        int kr = 0;
+                        if (rel0_is_R) {
+                            for (int j = 1; j <= rc && k - j >= 0; j++) if ((int)ov_rel0[k - j] > kr) kr = (int)ov_rel0[k - j];
+                        } else {
+                            for (int j = 1; j <= lc && k + j < n_win; j++) if ((int)ov_rel0[k + j] > kr) kr = (int)ov_rel0[k + j];
+                        }
+                        if (kr > rel_cap) kr = rel_cap;
+                        int sr = (int)ov_rel0[k];
+                        int sr_pen = (sr > rel_self_thr) ? (sr - rel_self_thr) * 8 : 0;
+                        int gdom0 = (f->g_L[0] > f->g_R[0]) ? f->g_L[0] : f->g_R[0];
+                        int rw0 = (gdom0 >= 12) ? 12 : 4;
+                        rel_sc = rw0 * kr - sr_pen;
+                    }
+                } else {
+                    kL = ukvq_key_norm(m, f->q_work0, r->lkey[s], r->lpop[s]);
+                    kR = ukvq_key_norm(m, f->q_work0, r->rkey[s], r->rpop[s]);
                 }
+                int kV = f->g_val[0] ? u_pop_and(mw, f->Q_val[0], m->codes[r->tok[s]]) : 0;
                 /* Full penalty for tf>=3 window boilerplate while keeping tf==2 bridge entities at 0 penalty */
                 int tf = c->cache ? (int)r->cntW[(1 << U_DEPTH) - 1 + (int)U_W2LEAF[r->tok[s]]] : 1;
                 int tf_pen = (tf > 2) ? ((tf > 5 ? 4 : tf - 1) * tf_mul) : 0;
-                int sc = f->g_L[0] * kL + f->g_R[0] * kR + f->g_val[0] * kV - tf_pen - self_pen;
+                int sc = f->g_L[0] * kL + f->g_R[0] * kR + rel_sc + f->g_val[0] * kV - tf_pen - self_pen;
                 if (sc > scQ0) {
                     scQ0 = sc; bestQ0 = s;
                     kwinQ0 = (kL > kR) ? kL : kR;
@@ -1434,7 +1528,6 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
             }
         }
 
-        memset(f->buf_meta, 0, sizeof(f->buf_meta));
         if (bestL >= 0) {
             f->cand_ok[HD_L] = 1; f->cand_tok[HD_L] = r->tok[bestL]; f->lvl[HD_L] = lvL;
             f->l_far = (t - r->pos[bestL] >= 512) ? 1 : 0;
@@ -1452,7 +1545,7 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
             f->j_slot[0] = bestQ0;
             f->cand_ok[HD_Q0] = 1; f->cand_tok[HD_Q0] = r->tok[bestQ0];
             f->dir_bit[HD_Q0] = dirQ0;
-            int lv = (kwinQ0 - q_min) / k_scale;
+            int lv = (kwinQ0 - q_min) / k_scale + (f->rel_on[0] ? 3 : 0);
             if (lv > U_LVLS - 1) lv = U_LVLS - 1;
             f->lvl[HD_Q0] = lv;
             memcpy(f->z_mem0, m->codes[r->tok[bestQ0]], (size_t)mw * sizeof(uint64_t));
@@ -1462,34 +1555,61 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
             if (dirQ0) f->buf_meta[52] = 1U;
         }
 
-        /* Wall-3 Tick 1 (Head Q1, multi-hop chaining at clause boundaries with Inhibition of Return) */
+        /* Wall-3 Tick 1 (Head Q1, multi-hop chaining at clause boundaries with Inhibition of Return + capped max-nbr Q_rel) */
         if (c->ticks >= 2 && f->after_eos && f->q_valid && bestQ0 >= 0) {
             memcpy(f->q_work1, m->codes[r->tok[bestQ0]], (size_t)mw * sizeof(uint64_t));
             uint64_t r3[U_MAX_MW];
             u_rotL(mw, f->q_work1, r3, 3);
             for (int z = 0; z < mw; z++) f->x_q[1][z] = f->x_q[0][z] | r3[z];
             if (f->q_owned) {
-                ukvq_eval_clauses(m, 1, f->qb, f->x_q[1], f->Q_val[1], &f->g_L[1], &f->g_R[1], &f->g_val[1], f->q_fires[1]);
+                ukvq_eval_clauses(m, 1, f->qb, f->x_q[1], f->Q_val[1], f->Q_rel[1], &f->rel_on[1],
+                                  &f->g_L[1], &f->g_R[1], &f->g_val[1], f->q_fires[1]);
             } else {
                 memset(f->Q_val[1], 0, (size_t)mw * sizeof(uint64_t));
+                memset(f->Q_rel[1], 0, (size_t)mw * sizeof(uint64_t));
+                f->rel_on[1] = 0;
                 f->g_L[1] = 8; f->g_R[1] = 4; f->g_val[1] = 0;
                 for (int ci = 0; ci < U_QC; ci++) f->q_fires[1][ci] = (ci == 0);
             }
+            uint8_t ov_q1[U_MAXW], ov_rel1[U_MAXW];
+            int use_rel1 = f->rel_on[1];
+            for (int k = 0; k < n_win; k++) {
+                int s = u_ring_slot(r, k);
+                const uint64_t *cs = m->codes[r->tok[s]];
+                ov_q1[k] = (uint8_t)u_pop_and(mw, f->q_work1, cs);
+                if (use_rel1) ov_rel1[k] = (uint8_t)u_pop_and(mw, f->Q_rel[1], cs);
+            }
             int bestQ1 = -1, scQ1 = -(1 << 29), kwinQ1 = 0, dirQ1 = 0;
             int64_t p0 = r->pos[bestQ0];
-            for (int k = 0; k < r->n; k++) {
+            int rel1_is_R = (f->g_R[1] > f->g_L[1]);
+            for (int k = 0; k < n_win; k++) {
                 int s = u_ring_slot(r, k);
-                if (t - r->pos[s] >= c->W) break;
                 if (r->pos[s] >= f->q_min_pos) continue;
                 int64_t dp = r->pos[s] - p0;
                 if (dp >= -U_KVWIN && dp <= U_KVWIN) continue;
-                int kL = ukvq_key_norm(m, f->q_work1, r->lkey[s], r->lpop[s]);
-                int kR = ukvq_key_norm(m, f->q_work1, r->rkey[s], r->rpop[s]);
+                int kL = 0, lc = r->ln_cnt[s];
+                for (int j = 1; j <= lc && k + j < n_win; j++) if ((int)ov_q1[k + j] > kL) kL = (int)ov_q1[k + j];
+                int kR = 0, rc = r->rn_cnt[s];
+                for (int j = 1; j <= rc && k - j >= 0; j++) if ((int)ov_q1[k - j] > kR) kR = (int)ov_q1[k - j];
                 int kV = f->g_val[1] ? u_pop_and(mw, f->Q_val[1], m->codes[r->tok[s]]) : 0;
-                int self_ov = u_pop_and(mw, f->q_work1, m->codes[r->tok[s]]);
+                int self_ov = (int)ov_q1[k];
                 int self_pen = (self_ov > self_thr) ? (self_ov - self_thr) * 10 : 0;
-                /* Tick 1 (2-hop target) carries no tf_pen so recurring target places in long prompts are not suppressed */
-                int sc = f->g_L[1] * kL + f->g_R[1] * kR + f->g_val[1] * kV - self_pen;
+                int rel_sc = 0;
+                if (use_rel1) {
+                    int kr = 0;
+                    if (rel1_is_R) {
+                        for (int j = 1; j <= rc && k - j >= 0; j++) if ((int)ov_rel1[k - j] > kr) kr = (int)ov_rel1[k - j];
+                    } else {
+                        for (int j = 1; j <= lc && k + j < n_win; j++) if ((int)ov_rel1[k + j] > kr) kr = (int)ov_rel1[k + j];
+                    }
+                    if (kr > rel_cap) kr = rel_cap;
+                    int sr = (int)ov_rel1[k];
+                    int sr_pen = (sr > rel_self_thr) ? (sr - rel_self_thr) * 8 : 0;
+                    int gdom1 = (f->g_L[1] > f->g_R[1]) ? f->g_L[1] : f->g_R[1];
+                    int rw1 = (gdom1 >= 12) ? 12 : 4;
+                    rel_sc = rw1 * kr - sr_pen;
+                }
+                int sc = f->g_L[1] * kL + f->g_R[1] * kR + rel_sc + f->g_val[1] * kV - self_pen;
                 if (sc > scQ1) {
                     scQ1 = sc; bestQ1 = s;
                     kwinQ1 = (kL > kR) ? kL : kR;
@@ -1500,7 +1620,7 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
                 f->j_slot[1] = bestQ1;
                 f->cand_ok[HD_Q1] = 1; f->cand_tok[HD_Q1] = r->tok[bestQ1];
                 f->dir_bit[HD_Q1] = dirQ1;
-                int lv = (kwinQ1 - q_min) / k_scale;
+                int lv = (kwinQ1 - q_min) / k_scale + (f->rel_on[1] ? 3 : 0);
                 if (lv > U_LVLS - 1) lv = U_LVLS - 1;
                 f->lvl[HD_Q1] = lv;
                 u_dense_of_code(&m->dense, m->codes[r->tok[bestQ1]], f->buf_memq1);
@@ -1514,16 +1634,15 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
         if (f->cand_ok[HD_Q0] && f->cand_ok[HD_V] && f->cand_tok[HD_Q0] == f->cand_tok[HD_V]) f->buf_meta[50] = 1U;
         if (r->n == 0) f->buf_meta[51] = 1U;
         if (f->after_eos) f->buf_meta[54] = 1U;
-        f->pl[PL_META] = f->buf_meta;
         for (int h = 0; h < U_HEADS; h++) if (f->cand_ok[h]) f->cand_leaf[h] = U_W2LEAF[f->cand_tok[h]];
     }
 
     /* Dedicated Tagged Zero-Collision Occam-Capped Concept-Clause Synthesis Pool:
        ONLY active on structured recurring non-extractive query templates (q_seen >= 12,
        online boilerplate >= 1.25*K bits, confirmed non-extractive etot >= 8 && ehit*12 < etot,
-       and a genuine Q0 anchor lvl >= 4). Zero hardcoded words, zero schemas. */
+       and a genuine Q0 anchor lvl >= 3). Zero hardcoded words, zero schemas. */
     if (c->use_kv && f->after_eos && f->q_valid && f->q_owned && m->kvq.q_seen[f->qb] >= 12U &&
-        f->cand_ok[HD_Q0] && f->lvl[HD_Q0] >= 4 && m->syn.cl) {
+        f->cand_ok[HD_Q0] && f->lvl[HD_Q0] >= 3 && m->syn.cl) {
         int boiler_pop = u_pop(m->cb_mw, m->kvq.q_boiler[f->qb]);
         int etot = m->Qexact_tot[0][f->qb], ehit = m->Qexact_hit[0][f->qb];
         int structured_non_ext = (boiler_pop >= m->cb_K + (m->cb_K >> 2)) && (etot >= 8 && ehit * 12 < etot);
@@ -1584,7 +1703,7 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
         }
     }
 
-    /* Space-saving 4-gram + skip-1 + gap-1 (l2,l0) + content skip-bigram (pc, l0) */
+    /* Space-saving 4-gram (NC) + uncrowded 2-slot skip-bigrams (NC_SKIP) */
     f->nng = 0;
     memset(f->ngk, 0, sizeof(f->ngk));
     if (c->ngram > 0) {
@@ -1596,9 +1715,9 @@ static void u_forward(UModel *m, UFwd *f, const uint16_t *toks, int64_t t, int64
             f->ngk[k] = h; f->nng = k + 1;
         }
         f->ngk[4] = (c->ngram >= 2 && t - 1 >= lo_bound) ? u_mix64(0x534B4950ULL ^ ((uint64_t)l1 << 8)) : 0;
-        if (c->use_ctx && c->ngram >= 3 && t - 2 >= lo_bound && !f->after_eos)
-            f->ngk[5] = u_mix64(0x6A415031ULL ^ ((uint64_t)l2 << 16) ^ (uint64_t)l0);
         if (c->use_ctx && !f->after_eos) {
+            if (c->ngram >= 3 && t - 2 >= lo_bound)
+                f->ngk[5] = u_mix64(0x6A415031ULL ^ ((uint64_t)l2 << 16) ^ (uint64_t)l0);
             uint16_t pc = (m->med.p1 == l0) ? m->med.p2 : m->med.p1;
             if (pc && pc != l0 && pc != l1 && pc != l2)
                 f->ngk[6] = u_mix64(0xC07E51ULL ^ ((uint64_t)pc << 16) ^ (uint64_t)l0);
@@ -1680,6 +1799,11 @@ static inline int32_t u_node_logit(const UModel *m, const UFwd *f, int d, uint32
             int tk = h - HD_Q0, db = f->dir_bit[h];
             int etot = m->Qexact_tot[tk][f->qb], ehit = m->Qexact_hit[tk][f->qb];
             if (etot >= 8 && ehit * 12 < etot) continue;   /* non-extractive opener: silence copy pointer */
+            if (m->cfg.ticks >= 2) {
+                int otk = 1 - tk;
+                int otot = m->Qexact_tot[otk][f->qb], ohit = m->Qexact_hit[otk][f->qb];
+                if (etot >= 8 && otot >= 8 && ohit * etot >= 2 * ehit * otot && ohit * 6 >= otot) continue;
+            }
             int nh = m->Qhit[tk][f->qb][db][d], nm = m->Qmiss[tk][f->qb][db][d];
             if (nh > nm) {
                 int clo = (int)U_CLO[nm][nh] << U_FRAC;
@@ -1726,7 +1850,7 @@ static inline int32_t u_node_logit(const UModel *m, const UFwd *f, int d, uint32
             int u1 = (a1 == 0 && m->ring.cntW[ch + 1] > 0) ? 1 : a1;
             if (u0 != a0 || u1 != a1) {
                 int32_t cwU = (int32_t)m->CW_base[0][d][u0][u1] + (ur ? (int32_t)m->CW[rg][0][d][u0][u1] : 0);
-                cwL += (cwU - cwL) >> 1;
+                cwL += (d >= 10) ? (((cwU - cwL) * 3) >> 2) : ((cwU - cwL) >> 1);
             }
         }
         fine += cwL;
@@ -1910,7 +2034,8 @@ static int ukvq_claim_and_boiler(UModel *m, int qb, uint32_t qtag, const uint16_
         memset(q->q_boiler[qb], 0, (size_t)mw * sizeof(uint64_t));
         for (int tk = 0; tk < U_QTICKS; tk++) {
             int base_c = (tk * U_QB + qb) * U_QC;
-            memset(q->W_val + (size_t)base_c * (size_t)M, 0, (size_t)U_QC * (size_t)M);
+            memset(q->W_val + (size_t)(tk * U_QB + qb) * (size_t)M, 0, (size_t)M);
+            memset(q->W_rel + (size_t)(tk * U_QB + qb) * (size_t)M, 0, (size_t)M);
             memset(q->W_mode + (size_t)base_c * 3, 0, (size_t)U_QC * 3);
             memset(m->Qhit[tk][qb], 0, sizeof(m->Qhit[tk][qb]));
             memset(m->Qmiss[tk][qb], 0, sizeof(m->Qmiss[tk][qb]));
@@ -1938,7 +2063,7 @@ static int ukvq_claim_and_boiler(UModel *m, int qb, uint32_t qtag, const uint16_
     return 1;
 }
 
-/* Local first-order zero-backprop update for one Wall-3 query tick */
+/* Local first-order zero-backprop update for one Wall-3 query tick (value + directional relation key) */
 static void ukvq_train_tick(UModel *m, int tick, int qb, const uint64_t *x_q,
                             const uint64_t *q_work, const uint64_t *Q_val,
                             int gL, int gR, int gV, const uint8_t fires[U_QC], int s_target, int s_pred) {
@@ -1962,12 +2087,14 @@ static void ukvq_train_tick(UModel *m, int tick, int qb, const uint64_t *x_q,
     if (dL == 0 && dR == 0) { if (tL > tR + dt) { dL = 1; dR = -1; } else if (tR > tL + dt) { dR = 1; dL = -1; } }
 
     int base_c = (tick * U_QB + qb) * U_QC;
-    for (int ci = 0; ci < U_QC; ci++) {
-        if (!fires[ci]) continue;
-        int c = base_c + ci;
-        UKVQClause *cl = &m->kvq.cl[c];
-        if (m->cfg.consolidate && cl->mature && (xorshift64star(&m->rng) & 31ULL) != 0ULL) continue;
-        int8_t *wv = m->kvq.W_val + (size_t)c * (size_t)M;
+    /* Update learned per-bucket value (W_val) and directional predicate/relation key (W_rel) */
+    UKVQClause *cl0 = &m->kvq.cl[base_c];
+    if (!(m->cfg.consolidate && cl0->mature && (xorshift64star(&m->rng) & 31ULL) != 0ULL)) {
+        size_t boff = (size_t)(tick * U_QB + qb) * (size_t)M;
+        int8_t *wv = m->kvq.W_val + boff;
+        int8_t *wr = m->kvq.W_rel + boff;
+        int rel_is_R = (tR > tL) || (tR == tL && gR > gL);
+        const uint64_t *rel_pos = rel_is_R ? r->rkey[s_target] : r->lkey[s_target];
         for (int w = 0; w < mw; w++) {
             uint64_t bm = v_star[w];
             while (bm) {
@@ -1975,15 +2102,28 @@ static void ukvq_train_tick(UModel *m, int tick, int qb, const uint64_t *x_q,
                 bm &= bm - 1ULL;
                 if (wv[j] < 120) wv[j] = (int8_t)(wv[j] + 2);
             }
+            bm = rel_pos[w] & ~q_work[w];
+            while (bm) {
+                int j = (w << 6) + __builtin_ctzll(bm);
+                bm &= bm - 1ULL;
+                if (wr[j] < 120) wr[j] = (int8_t)(wr[j] + 2);
+            }
         }
         if (s_pred >= 0 && s_pred != s_target) {
             const uint64_t *v_neg = m->codes[r->tok[s_pred]];
+            const uint64_t *rel_neg = rel_is_R ? r->rkey[s_pred] : r->lkey[s_pred];
             for (int w = 0; w < mw; w++) {
                 uint64_t bm = v_neg[w] & ~v_star[w];
                 while (bm) {
                     int j = (w << 6) + __builtin_ctzll(bm);
                     bm &= bm - 1ULL;
                     if (wv[j] > -120) wv[j] = (int8_t)(wv[j] - 2);
+                }
+                bm = rel_neg[w] & ~rel_pos[w];
+                while (bm) {
+                    int j = (w << 6) + __builtin_ctzll(bm);
+                    bm &= bm - 1ULL;
+                    if (wr[j] > -120) wr[j] = (int8_t)(wr[j] - 2);
                 }
             }
         }
@@ -1993,7 +2133,17 @@ static void ukvq_train_tick(UModel *m, int tick, int qb, const uint64_t *x_q,
             if (((v_star[j >> 6] >> (j & 63)) & 1ULL) == 0ULL) {
                 if (wv[j] > -120) wv[j]--;
             }
+            if ((((rel_pos[j >> 6] & ~q_work[j >> 6]) >> (j & 63)) & 1ULL) == 0ULL) {
+                if (wr[j] > -120) wr[j]--;
+            }
         }
+    }
+
+    for (int ci = 0; ci < U_QC; ci++) {
+        if (!fires[ci]) continue;
+        int c = base_c + ci;
+        UKVQClause *cl = &m->kvq.cl[c];
+        if (m->cfg.consolidate && cl->mature && (xorshift64star(&m->rng) & 31ULL) != 0ULL) continue;
         int8_t *wm = m->kvq.W_mode + (size_t)c * 3;
         wm[0] = (int8_t)u_clamp(wm[0] + dL, -64, 64);
         wm[1] = (int8_t)u_clamp(wm[1] + dR, -64, 64);
@@ -2025,21 +2175,30 @@ static void u_learn_kvq(UModel *m, const UFwd *f, uint16_t y, int64_t t) {
     const URing *r = &m->ring;
     const int mw = m->cb_mw;
     const int k_scale = (m->cb_K >= 48) ? 2 : 1;
-    const int direct_thr = 8 * k_scale;
-    const int chain_thr = 7 * k_scale;
+    const int direct_thr = 7 * k_scale;
+    const int chain_thr = 6 * k_scale;
     const int self_rej = (m->cb_K * 5) / 16;   /* 10 at K=32, 20 at K=64 */
 
-    /* Case A: exact earlier occurrence of y in the ring before the query clause */
-    int s_star = -1, best_direct = -1;
+    /* Single-pass overlap cache ov_q[k] for exact max-neighbor target discovery (0 OR-blur) */
+    uint8_t ov_q[U_MAXW];
+    int n_win = 0;
     for (int k = 0; k < r->n; k++) {
         int s = u_ring_slot(r, k);
         if (t - r->pos[s] >= m->cfg.W) break;
+        ov_q[k] = (uint8_t)u_pop_and(mw, f->q_work0, m->codes[r->tok[s]]);
+        n_win = k + 1;
+    }
+
+    /* Case A: exact earlier occurrence of y in the ring before the query clause */
+    int s_star = -1, k_star = -1, best_direct = -1;
+    for (int k = 0; k < n_win; k++) {
+        int s = u_ring_slot(r, k);
         if (r->pos[s] >= f->q_min_pos) continue;
         if (r->tok[s] == y) {
-            int dL = ukvq_key_norm(m, f->q_work0, r->lkey[s], r->lpop[s]);
-            int dR = ukvq_key_norm(m, f->q_work0, r->rkey[s], r->rpop[s]);
-            int dm = dL > dR ? dL : dR;
-            if (dm > best_direct) { best_direct = dm; s_star = s; }
+            int dm = 0;
+            for (int j = 1; j <= r->ln_cnt[s] && k + j < n_win; j++) if ((int)ov_q[k + j] > dm) dm = (int)ov_q[k + j];
+            for (int j = 1; j <= r->rn_cnt[s] && k - j >= 0; j++) if ((int)ov_q[k - j] > dm) dm = (int)ov_q[k - j];
+            if (dm > best_direct) { best_direct = dm; s_star = s; k_star = k; }
         }
     }
     if (s_star >= 0) {
@@ -2047,19 +2206,28 @@ static void u_learn_kvq(UModel *m, const UFwd *f, uint16_t y, int64_t t) {
         int s_mid = -1, best_ch = 0, bm_q = 0, bm_s = 0;
         if (m->cfg.ticks >= 2 && best_direct < direct_thr + 14 * k_scale) {
             int64_t ps = r->pos[s_star];
-            for (int k = 0; k < r->n; k++) {
+            /* Collect exact neighbor codes around s_star (<= 8 slots, zero OR-blur) */
+            uint16_t snbr[2 * U_KVWIN];
+            int n_sn = 0;
+            for (int j = 1; j <= r->ln_cnt[s_star] && k_star + j < n_win; j++)
+                snbr[n_sn++] = r->tok[u_ring_slot(r, k_star + j)];
+            for (int j = 1; j <= r->rn_cnt[s_star] && k_star - j >= 0; j++)
+                snbr[n_sn++] = r->tok[u_ring_slot(r, k_star - j)];
+            for (int k = 0; k < n_win; k++) {
                 int s = u_ring_slot(r, k);
-                if (t - r->pos[s] >= m->cfg.W) break;
                 if (r->pos[s] >= f->q_min_pos) continue;
                 int64_t dp = r->pos[s] - ps;
                 if (dp >= -U_KVWIN && dp <= U_KVWIN) continue;
-                int oqL = ukvq_key_norm(m, f->q_work0, r->lkey[s], r->lpop[s]);
-                int oqR = ukvq_key_norm(m, f->q_work0, r->rkey[s], r->rpop[s]);
-                int oq = oqL > oqR ? oqL : oqR;
+                int oq = 0;
+                for (int j = 1; j <= r->ln_cnt[s] && k + j < n_win; j++) if ((int)ov_q[k + j] > oq) oq = (int)ov_q[k + j];
+                for (int j = 1; j <= r->rn_cnt[s] && k - j >= 0; j++) if ((int)ov_q[k - j] > oq) oq = (int)ov_q[k - j];
                 if (oq < chain_thr) continue;
-                int osL = ukvq_key_norm(m, m->codes[r->tok[s]], r->lkey[s_star], r->lpop[s_star]);
-                int osR = ukvq_key_norm(m, m->codes[r->tok[s]], r->rkey[s_star], r->rpop[s_star]);
-                int os = osL > osR ? osL : osR;
+                int os = 0;
+                const uint64_t *cs = m->codes[r->tok[s]];
+                for (int j = 0; j < n_sn; j++) {
+                    int o = u_pop_and(mw, cs, m->codes[snbr[j]]);
+                    if (o > os) os = o;
+                }
                 if (os < chain_thr) continue;
                 int sc = oq * os;
                 if (sc > best_ch) { best_ch = sc; s_mid = s; bm_q = oq; bm_s = os; }
@@ -2073,12 +2241,12 @@ static void u_learn_kvq(UModel *m, const UFwd *f, uint16_t y, int64_t t) {
         if (use_chain) {
             ukvq_train_tick(m, 0, f->qb, f->x_q[0], f->q_work0, f->Q_val[0],
                             f->g_L[0], f->g_R[0], f->g_val[0], f->q_fires[0], s_mid, f->j_slot[0]);
-            uint64_t x1[U_MAX_MW], r3[U_MAX_MW], qv1[U_MAX_MW];
+            uint64_t x1[U_MAX_MW], r3[U_MAX_MW], qv1[U_MAX_MW], qr1[U_MAX_MW];
             u_rotL(mw, m->codes[r->tok[s_mid]], r3, 3);
             for (int z = 0; z < mw; z++) x1[z] = f->x_q[0][z] | r3[z];
-            int gL1, gR1, gV1;
+            int gL1, gR1, gV1, ro1;
             uint8_t f1[U_QC];
-            ukvq_eval_clauses(m, 1, f->qb, x1, qv1, &gL1, &gR1, &gV1, f1);
+            ukvq_eval_clauses(m, 1, f->qb, x1, qv1, qr1, &ro1, &gL1, &gR1, &gV1, f1);
             ukvq_train_tick(m, 1, f->qb, x1, m->codes[r->tok[s_mid]], qv1, gL1, gR1, gV1, f1, s_star, f->j_slot[1]);
         } else if (best_direct >= direct_thr) {
             ukvq_train_tick(m, 0, f->qb, f->x_q[0], f->q_work0, f->Q_val[0],
@@ -2089,15 +2257,14 @@ static void u_learn_kvq(UModel *m, const UFwd *f, uint16_t y, int64_t t) {
 
     /* Case B (non-extractive semantic anchor discovery — 0 schemas, 0 hardcoded words) */
     int s_sem = -1, best_sc = -(1 << 28);
-    for (int k = 0; k < r->n; k++) {
+    for (int k = 0; k < n_win; k++) {
         int s = u_ring_slot(r, k);
-        if (t - r->pos[s] >= m->cfg.W) break;
         if (r->pos[s] >= f->q_min_pos) continue;
-        int dL = ukvq_key_norm(m, f->q_work0, r->lkey[s], r->lpop[s]);
-        int dR = ukvq_key_norm(m, f->q_work0, r->rkey[s], r->rpop[s]);
-        int dm = dL > dR ? dL : dR;
+        int dm = 0;
+        for (int j = 1; j <= r->ln_cnt[s] && k + j < n_win; j++) if ((int)ov_q[k + j] > dm) dm = (int)ov_q[k + j];
+        for (int j = 1; j <= r->rn_cnt[s] && k - j >= 0; j++) if ((int)ov_q[k - j] > dm) dm = (int)ov_q[k - j];
         if (dm < direct_thr) continue;
-        int self_ov = u_pop_and(mw, m->codes[r->tok[s]], f->q_work0);
+        int self_ov = (int)ov_q[k];
         if (self_ov >= self_rej) continue;
         int tf = m->cfg.cache ? (int)r->cntW[(1 << U_DEPTH) - 1 + (int)U_W2LEAF[r->tok[s]]] : 1;
         if (tf >= 3) continue;
@@ -2115,11 +2282,13 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
     uint32_t leaf = U_W2LEAF[target];
     int rg = f->reg, ur = m->cfg.use_regs;
     int rdiv = m->cfg.consolidate ? 1 : 2;  /* full-speed adaptation in fresh domain registers under consolidate=1 */
+    int raw_lv0 = f->lvl[HD_Q0] - (f->rel_on[0] ? 3 : 0);
+    int syn_train = f->syn_on && (m->q_syn_cnt[f->qb] < 16U || raw_lv0 >= 3);
     int syn_only = (f->syn_on && m->q_syn_cnt[f->qb] >= 8U);
     int helpful[2 * U_MAXC + 16];
     if (!syn_only) memset(helpful, 0, (size_t)f->nf * sizeof(int));
     int syn_help[U_MAX_K + U_SYN_C + 8];
-    if (f->syn_on) memset(syn_help, 0, (size_t)f->n_syn * sizeof(int));
+    if (syn_train) memset(syn_help, 0, (size_t)f->n_syn * sizeof(int));
 
     /* Update token-level exact-copy statistics once per query encounter (extractive vs synthesis detector) */
     if (m->cfg.use_kv && f->after_eos && f->q_valid && f->q_owned) {
@@ -2141,21 +2310,23 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
         int n = u_node(d, leaf);
         int32_t e = err[d];
 
-        /* Dedicated tagged collision-proof synthesis weights Ws (per-bucket annealed step, zero prose decay) */
+        /* Dedicated tagged collision-proof synthesis weights Ws (clean high-confidence anchor training) */
         if (f->syn_on) {
-            int skip_syn = (m->cfg.consolidate && f->q_owned && m->kvq.q_seen[f->qb] >= 96U &&
-                            (xorshift64star(&m->rng) & 31ULL) != 0ULL);
-            int sstep = (m->cfg.syn_step * 128) / (128 + (int)m->q_syn_cnt[f->qb]);
-            if (sstep < 3) sstep = 3;
-            for (int k = 0; k < f->n_syn; k++) {
-                uint32_t wi = u_wsidx(m, f->syn_ck[k], n);
-                uint8_t  tg = u_wstag(m, f->syn_ck[k], n);
-                int w = usyn_ws_get(m->syn.Ws, wi, tg);
-                syn_help[k] += (w > 0) ? e : (w < 0 ? -e : 0);
-                if (skip_syn) continue;
-                int mult = (f->syn_cl[k] == 0) ? 48 : 24;   /* faster convergence on frame prior cc==0 */
-                int dw = u_sr_const(m, (int32_t)(((int64_t)e * sstep * mult) / (f->n_syn + 8)), 1);
-                if (dw) usyn_ws_upd(m->syn.Ws, wi, tg, dw, &m->rng);
+            if (syn_train) {
+                int skip_syn = (m->cfg.consolidate && f->q_owned && m->kvq.q_seen[f->qb] >= 96U &&
+                                (xorshift64star(&m->rng) & 31ULL) != 0ULL);
+                int sstep = (m->cfg.syn_step * 128) / (128 + (int)m->q_syn_cnt[f->qb]);
+                if (sstep < 3) sstep = 3;
+                for (int k = 0; k < f->n_syn; k++) {
+                    uint32_t wi = u_wsidx(m, f->syn_ck[k], n);
+                    uint8_t  tg = u_wstag(m, f->syn_ck[k], n);
+                    int w = usyn_ws_get(m->syn.Ws, wi, tg);
+                    syn_help[k] += (w > 0) ? e : (w < 0 ? -e : 0);
+                    if (skip_syn) continue;
+                    int mult = (f->syn_cl[k] == 0) ? 48 : 24;   /* faster convergence on frame prior cc==0 */
+                    int dw = u_sr_const(m, (int32_t)(((int64_t)e * sstep * mult) / (f->n_syn + 8)), 1);
+                    if (dw) usyn_ws_upd(m->syn.Ws, wi, tg, dw, &m->rng);
+                }
             }
             if (syn_only) continue;
         }
@@ -2174,10 +2345,10 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
             if (dw) m->W[wi] = (int8_t)u_clamp(w + dw, -127, 127);
         }
 
-        /* Base + Register-Residual bias with full maturity consolidation */
+        /* Base (tight lock) + Register-Residual (2048/4096 lock: optimal retention + fresh-register plasticity) */
         if (!u_cons_skip(m, &m->bias_base_upd[n], 128U))
             m->bias_base[n] = (int16_t)u_clamp(m->bias_base[n] + u_sr(m, e, m->cfg.bstep), -U_FMAX, U_FMAX);
-        if (ur && !u_cons_skip(m, &m->bias_upd[rg][n], 256U))
+        if (ur && !u_cons_skip(m, &m->bias_upd[rg][n], 2048U))
             m->bias_reg[rg][n] = (int16_t)u_clamp(m->bias_reg[rg][n] + u_sr(m, e, m->cfg.bstep / rdiv), -U_FMAX, U_FMAX);
 
         for (int h = 0; h < U_HEADS; h++) {
@@ -2188,6 +2359,11 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
                 int tk = h - HD_Q0, db = f->dir_bit[h];
                 int etot = m->Qexact_tot[tk][f->qb], ehit = m->Qexact_hit[tk][f->qb];
                 if (etot >= 8 && ehit * 12 < etot) update_g = 0;
+                if (m->cfg.ticks >= 2) {
+                    int otk = 1 - tk;
+                    int otot = m->Qexact_tot[otk][f->qb], ohit = m->Qexact_hit[otk][f->qb];
+                    if (etot >= 8 && otot >= 8 && ohit * etot >= 2 * ehit * otot && ohit * 6 >= otot) update_g = 0;
+                }
                 int nh = m->Qhit[tk][f->qb][db][d], nm = m->Qmiss[tk][f->qb][db][d];
                 if (!m->cfg.consolidate || nh + nm < 24 || (xorshift64star(&m->rng) & 31ULL) == 0ULL) {
                     if (u_bit(d, f->cand_leaf[h]) == u_bit(d, leaf)) nh++; else nm++;
@@ -2202,7 +2378,7 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
                     int16_t *gp = &m->G_base[h][f->after_eos][f->dir_bit[h]][f->lvl[h]][d];
                     *gp = (int16_t)u_clamp(*gp + cdir * u_sr(m, e, m->cfg.gstep), -U_FMAX, U_FMAX);
                 }
-                if (ur && !u_cons_skip(m, &m->G_upd[rg][h][f->after_eos][f->dir_bit[h]][f->lvl[h]], 512U)) {
+                if (ur && !u_cons_skip(m, &m->G_upd[rg][h][f->after_eos][f->dir_bit[h]][f->lvl[h]], 4096U)) {
                     int16_t *gp = &m->G[rg][h][f->after_eos][f->dir_bit[h]][f->lvl[h]][d];
                     *gp = (int16_t)u_clamp(*gp + cdir * u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
                 }
@@ -2213,14 +2389,14 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
             int idx = u_code_delta(m, f->z_med, d, leaf >> (U_DEPTH - d), n);
             if (!u_cons_skip(m, &m->Med_base_upd[d][idx], 256U))
                 m->MedW_base[d][idx] = (int16_t)u_clamp(m->MedW_base[d][idx] + u_sr(m, e, m->cfg.gstep), -U_FMAX, U_FMAX);
-            if (ur && !u_cons_skip(m, &m->Med_upd[rg][d][idx], 512U))
+            if (ur && !u_cons_skip(m, &m->Med_upd[rg][d][idx], 4096U))
                 m->MedW[rg][d][idx] = (int16_t)u_clamp(m->MedW[rg][d][idx] + u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
         }
         if (f->doc_tree_on) {
             int idx = u_code_delta(m, f->z_doc, d, leaf >> (U_DEPTH - d), n);
             if (!u_cons_skip(m, &m->Doc_base_upd[d][idx], 256U))
                 m->DocW_base[d][idx] = (int16_t)u_clamp(m->DocW_base[d][idx] + u_sr(m, e, m->cfg.gstep), -U_FMAX, U_FMAX);
-            if (ur && !u_cons_skip(m, &m->Doc_upd[rg][d][idx], 512U))
+            if (ur && !u_cons_skip(m, &m->Doc_upd[rg][d][idx], 4096U))
                 m->DocW[rg][d][idx] = (int16_t)u_clamp(m->DocW[rg][d][idx] + u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
         }
 
@@ -2237,7 +2413,7 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
                     *fb = (int16_t)u_clamp(*fb + u_sr(m, e, m->cfg.nfstep), -U_FMAX, U_FMAX);
                     *fw = (int16_t)u_clamp(*fw + u_sr(m, (int32_t)(((int64_t)e * U_CLO[n0][n1]) >> 6), m->cfg.nfstep), -32000, 32000);
                 }
-                if (ur && !u_cons_skip(m, &m->NF_upd[rg][hi][k][d][cf], 512U)) {
+                if (ur && !u_cons_skip(m, &m->NF_upd[rg][hi][k][d][cf], 4096U)) {
                     int16_t *fb = &m->NFb[rg][hi][k][d][cf], *fw = &m->NFw[rg][hi][k][d][cf];
                     *fb = (int16_t)u_clamp(*fb + u_sr(m, e, m->cfg.nfstep / rdiv), -U_FMAX, U_FMAX);
                     *fw = (int16_t)u_clamp(*fw + u_sr(m, (int32_t)(((int64_t)e * U_CLO[n0][n1]) >> 6), m->cfg.nfstep / rdiv), -32000, 32000);
@@ -2247,8 +2423,12 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
                 uint16_t cell = tbl[ci], chk = (uint16_t)(f->ngk[k] >> 58);
                 if ((cell >> 10) != chk) {
                     int r0 = (cell >> 5) & 31, r1 = cell & 31;
-                    if (m->cfg.consolidate && r0 + r1 >= 2) continue;
-                    if (r0 + r1 > 1) {
+                    int tot = r0 + r1;
+                    int diff = (r1 > r0) ? (r1 - r0) : (r0 - r1);
+                    if (m->cfg.consolidate) {
+                        /* Protect all informative cells (tot>=3 or pure 2:0/0:2); recycle only 1:1 noise & singletons */
+                        if (tot >= 3 || (tot == 2 && diff == 2)) continue;
+                    } else if (tot > 1) {
                         if ((u_rand12(m) & 3U) == 0U)
                             tbl[ci] = (uint16_t)((cell & 0xFC00U) | ((uint16_t)(r0 >> 1) << 5) | (uint16_t)(r1 >> 1));
                         continue;
@@ -2275,11 +2455,11 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
             if (!u_cons_skip(m, &m->CW_base_upd[2][d][c0][c1], 256U))
                 m->CW_base[2][d][c0][c1] = (int16_t)u_clamp(m->CW_base[2][d][c0][c1] + u_sr(m, e, m->cfg.gstep), -U_FMAX, U_FMAX);
             if (ur) {
-                if (!u_cons_skip(m, &m->CW_upd[rg][0][d][a0][a1], 512U))
+                if (!u_cons_skip(m, &m->CW_upd[rg][0][d][a0][a1], 4096U))
                     m->CW[rg][0][d][a0][a1] = (int16_t)u_clamp(m->CW[rg][0][d][a0][a1] + u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
-                if (!u_cons_skip(m, &m->CW_upd[rg][1][d][b0][b1], 512U))
+                if (!u_cons_skip(m, &m->CW_upd[rg][1][d][b0][b1], 4096U))
                     m->CW[rg][1][d][b0][b1] = (int16_t)u_clamp(m->CW[rg][1][d][b0][b1] + u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
-                if (!u_cons_skip(m, &m->CW_upd[rg][2][d][c0][c1], 512U))
+                if (!u_cons_skip(m, &m->CW_upd[rg][2][d][c0][c1], 4096U))
                     m->CW[rg][2][d][c0][c1] = (int16_t)u_clamp(m->CW[rg][2][d][c0][c1] + u_sr(m, e, m->cfg.gstep / rdiv), -U_FMAX, U_FMAX);
             }
         }
@@ -2311,7 +2491,7 @@ static void u_learn(UModel *m, const UFwd *f, uint16_t target, const int32_t err
     }
 
     /* Occam-capped synthesis Tsetlin clause feedback + Wake-Sleep re-proposal of idle clauses */
-    if (f->syn_on) {
+    if (syn_train) {
         if (m->q_syn_cnt[f->qb] < 65535U) m->q_syn_cnt[f->qb]++;
         /* Wake-Sleep: seed up to 2 untouched clauses per encounter with real active bits of z_mem0 */
         uint16_t act[U_MAX_K];

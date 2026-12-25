@@ -1,0 +1,34 @@
+{
+  "determinism": {
+    "weight_hash": "0xcfa37631a846e7cb",
+    "bpb_x10000": 13185,
+    "bpt_x10000": 78597
+  },
+  "arms": {
+    "u3_4gram": {
+      "model_bytes": 11085426,
+      "W512_us": 8.19,
+      "W2048_us": 8.19
+    },
+    "u3_medctx": {
+      "model_bytes": 13036802,
+      "W512_us": 19.61,
+      "W2048_us": 19.32
+    },
+    "u3_full_k2_m512": {
+      "model_bytes": 13600130,
+      "W512_us": 27.56,
+      "W2048_us": 43.38
+    },
+    "u3_full_k1": {
+      "model_bytes": 14927618,
+      "W512_us": 37.95,
+      "W2048_us": 58.56
+    },
+    "u3_full_k2": {
+      "model_bytes": 14927618,
+      "W512_us": 39.91,
+      "W2048_us": 61.41
+    }
+  }
+}
