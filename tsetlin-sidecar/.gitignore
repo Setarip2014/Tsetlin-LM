@@ -1,0 +1,9 @@
+playA_memd/tm_memd
+playB_spec/tm_drafter
+*.so
+*.dylib
+*.mem1
+*.tmd1
+__pycache__/
+*.pyc
+*.log

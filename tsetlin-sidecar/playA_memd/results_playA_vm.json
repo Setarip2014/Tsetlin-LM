@@ -1,0 +1,59 @@
+{
+  "A1": {
+    "n": 100,
+    "tm_top1_pct": 100.0,
+    "tm_stale_poison_pct": 0.0,
+    "tm_avg_us": 112.85,
+    "cos_top1_pct": 12.0,
+    "cos_stale_poison_pct": 100.0,
+    "cos_avg_us": 171.5056406101212,
+    "rec_top1_pct": 50.0,
+    "rec_stale_poison_pct": 100.0
+  },
+  "A2": {
+    "n": 60,
+    "tm_2hop_clean_pct": 80.0,
+    "tm_stale_leak_pct": 20.0,
+    "rag_1pass_clean_pct": 6.666666666666667
+  },
+  "A3": {
+    "total": 26,
+    "tp": 13,
+    "tn": 12,
+    "fp": 0,
+    "fn": 1,
+    "precision_pct": 100.0,
+    "recall_pct": 92.85714285714286,
+    "f1_pct": 96.2962962962963,
+    "avg_us": 163.65625,
+    "misses": [
+      {
+        "cat": "stale_fact",
+        "type": "FN",
+        "sent": "Make sure our database PostgreSQL connection pool is configured.",
+        "vote": -5
+      }
+    ]
+  },
+  "A4": {
+    "tm_100000": {
+      "ram_mib": 12.20703125,
+      "hop1_ms": 0.758,
+      "hop2_ms": 1.517,
+      "ok": 1
+    },
+    "tm_1000000": {
+      "ram_mib": 122.0703125,
+      "hop1_ms": 14.084,
+      "hop2_ms": 28.168,
+      "ok": 1
+    },
+    "fp32_384d_100k": {
+      "ram_mib": 146.484375,
+      "hop1_ms": 5.590437800856307,
+      "ram_1m_mib": 1464.84375,
+      "ram_1m_1536d_mib": 5859.375
+    }
+  },
+  "persistence_ok": true
+}
