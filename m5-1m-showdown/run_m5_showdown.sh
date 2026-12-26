@@ -10,7 +10,7 @@
 #   bash run_m5_showdown.sh
 #
 # Optional overrides:
-#   TRAIN_TOKENS=10000000  CONT_TOKENS=2000000  THREADS=12  DEVICE=mps  CHAT=1  FORCE=0
+#   TRAIN_TOKENS=10000000  CONT_TOKENS=2000000  THREADS=12  DEVICE=mps  CHAT=1  FORCE_TM=1  FORCE=0
 
 set -euo pipefail
 
@@ -48,17 +48,17 @@ CONT_TOKENS="${CONT_TOKENS:-2000000}"
 DEVICE="${DEVICE:-auto}"
 CHAT="${CHAT:-1}"
 FORCE="${FORCE:-0}"
+FORCE_TM="${FORCE_TM:-0}"
 
 mkdir -p data checkpoints results
 
 echo "========================================================================"
-echo "  M5 Pro 1M-Parameter Showdown | 0-FP Tsetlin vs. Modern Transformer"
+echo "  M5 Pro 1M-Parameter Showdown | 0-FP Tsetlin v2 vs. Modern Transformer"
 echo "  OS=${OS}  CC=${CC_BIN}  THREADS=${THREADS}  TRAIN=${TRAIN_TOKENS} tok  DEVICE=${DEVICE}"
 echo "========================================================================"
 
-# 1. Compile strictly 0-FP C99 binaries (Apple Silicon arm64 or x86_64)
-echo "[1/6] Compiling cb_build_1m and comp_tm_chat (strictly 0-FP) ..."
-"$CC_BIN" -O3 -std=c99 -Wall -Wextra -Werror $ARCH_FLAG -pthread cb_build_1m.c -o cb_build_1m
+# 1. Compile strictly 0-FP C99 binary (Apple Silicon arm64 or x86_64)
+echo "[1/6] Compiling comp_tm_chat v2 (strictly 0-FP) ..."
 "$CC_BIN" -O3 -std=c99 -Wall -Wextra -Werror $ARCH_FLAG -pthread comp_tm_chat.c -o comp_tm_chat
 
 if [ "$OS" = "Darwin" ] && command -v otool >/dev/null 2>&1; then
@@ -71,7 +71,7 @@ elif command -v objdump >/dev/null 2>&1; then
     if [ "$FP_ASM" != "0" ]; then echo "ERROR: FP instructions detected!" >&2; exit 1; fi
 fi
 
-# 2. Prepare pure-chat V=2048 BPE corpus + Reflective SimHash codebook
+# 2. Prepare pure-chat V=2048 BPE corpus
 if [ ! -f "data/train_chat.u16" ] || [ ! -f "data/spm_chat2048.model" ] || [ "$FORCE" = "1" ]; then
     echo "[2/6] Downloading & building clean pure-chat V=2048 BPE corpus (zero TinyStories) ..."
     python3 prep_chat_1m.py --out-dir data --train-tokens "$TRAIN_TOKENS" --val-tokens "$VAL_TOKENS" --cont-tokens "$CONT_TOKENS"
@@ -79,22 +79,27 @@ else
     echo "[2/6] Reusing existing data/ pure-chat corpus (FORCE=1 to rebuild)."
 fi
 
-if [ ! -f "data/cb_chat2048.bin" ] || [ "$FORCE" = "1" ]; then
-    ./cb_build_1m --data data/train_chat.u16 --save data/cb_chat2048.bin --V 2048 --M 512 --K 32 --threads "$THREADS"
+# Auto-upgrade old v1 checkpoint cleanly (reuses data/ and existing Transformer checkpoint!)
+if [ -f "checkpoints/tm_1m.ctm" ] && [ "$FORCE" = "0" ] && [ "$FORCE_TM" = "0" ]; then
+    CK_MAGIC="$(dd if=checkpoints/tm_1m.ctm bs=4 count=1 2>/dev/null | tr -dc 'A-Za-z0-9' || true)"
+    if [ "$CK_MAGIC" != "CTM3" ]; then
+        echo "  [upgrade] Legacy checkpoint (${CK_MAGIC:-unknown}) detected -> upgrading Tsetlin to v2 (reusing data/ & Transformer)."
+        FORCE_TM=1
+    fi
 fi
 
-# 3. Train & benchmark 1M Tsetlin (0-FP, multi-core CPU)
-if [ ! -f "checkpoints/tm_1m.ctm" ] || [ ! -f "results/tm_1m.json" ] || [ "$FORCE" = "1" ]; then
-    echo "[3/6] Training 1M Compositional Tsetlin LM (0-FP, ${THREADS} CPU threads, ${TRAIN_TOKENS} tok) ..."
+# 3. Train & benchmark 1M Tsetlin v2 (0-FP, multi-core CPU)
+if [ ! -f "checkpoints/tm_1m.ctm" ] || [ ! -f "results/tm_1m.json" ] || [ "$FORCE" = "1" ] || [ "$FORCE_TM" = "1" ]; then
+    echo "[3/6] Training 1M 0-FP Tsetlin v2 (${THREADS} CPU threads, ${TRAIN_TOKENS} tok) ..."
     ./comp_tm_chat --threads "$THREADS" --max-train "$TRAIN_TOKENS" --eval-W 256,1024 \
         --save checkpoints/tm_1m.ctm --json results/tm_1m.json --arm tm_1m
 else
-    echo "[3/6] Reusing checkpoints/tm_1m.ctm (FORCE=1 to retrain)."
+    echo "[3/6] Reusing checkpoints/tm_1m.ctm (FORCE_TM=1 or FORCE=1 to retrain)."
 fi
 
-if [ ! -f "results/tm_1m_lat.json" ] || [ "$FORCE" = "1" ]; then
+if [ ! -f "results/tm_1m_lat.json" ] || [ "$FORCE" = "1" ] || [ "$FORCE_TM" = "1" ]; then
     echo "  --> Running idle 1-core Tsetlin decode latency benchmark (W=256,1024) ..."
-    ./comp_tm_chat --load checkpoints/tm_1m.ctm --bench-decode 1000 --eval-W 256,1024 \
+    ./comp_tm_chat --load checkpoints/tm_1m.ctm --bench-decode 500 --eval-W 256,1024 \
         --json results/tm_1m_lat.json --arm tm_1m_lat
 fi
 
@@ -109,7 +114,7 @@ fi
 
 # 5. Zero-Replay Continual Learning Track (Domain A Everyday Chat -> Domain B Factual Q&A)
 echo "[5/6] Running Zero-Replay Continual Learning Track (${CONT_TOKENS} tok/domain) ..."
-if [ ! -f "results/cont_tm_1m.json" ] || [ "$FORCE" = "1" ]; then
+if [ ! -f "results/cont_tm_1m.json" ] || [ "$FORCE" = "1" ] || [ "$FORCE_TM" = "1" ]; then
     ./comp_tm_chat --threads "$THREADS" --continual 1 --consolidate 1 --max-train "$CONT_TOKENS" \
         --json results/cont_tm_1m.json --arm cont_tm_1m
 fi

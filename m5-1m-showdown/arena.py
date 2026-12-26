@@ -269,26 +269,30 @@ def build_report(results_dir: Path, samples: list[dict], out_path: Path) -> str:
         lines.append("")
 
     if tm_lat or (tf and tf.get("decode_ns_per_tok")):
-        lines.append("## 2. Autoregressive Decode Latency (Incremental KV-Cache vs. 0-FP Tree)\n")
-        lines.append("| Context `W` | Tsetlin Tree-Walk (1-Core CPU) | Tsetlin Exact Argmax (1-Core CPU) | Transformer KV (1-Core CPU) | Transformer KV (GPU/MPS) |")
-        lines.append("|---|---:|---:|---:|---:|")
         t_dec = tm_lat.get("decode_ns_per_tok", {}) if tm_lat else {}
         f_dec = tf.get("decode_ns_per_tok", {}) if tf else {}
         f_cpu = f_dec.get("cpu_1core_ns", {})
         f_gpu = f_dec.get("mps_ns", f_dec.get("cuda_ns", {}))
-        for wk in ["W256", "W1024"]:
-            w_ns = t_dec.get(wk, {}).get("walk_ns")
-            g_ns = t_dec.get(wk, {}).get("exact_argmax_ns")
-            c_ns = f_cpu.get(wk)
-            m_ns = f_gpu.get(wk)
+        has_walk = any(bool(t_dec.get(wk, {}).get("walk_ns")) for wk in ["W256", "W1024"])
 
-            def fcell(ns):
-                if not ns:
-                    return "—"
-                us = ns / 1000.0
-                return f"**{us:.1f} µs/t** ({1e6/max(0.01, us):,.0f} tok/s)"
+        def fcell(ns):
+            if not ns:
+                return "—"
+            us = ns / 1000.0
+            return f"**{us:.1f} µs/t** ({1e6/max(0.01, us):,.0f} tok/s)"
 
-            lines.append(f"| `{wk}` | {fcell(w_ns)} | {fcell(g_ns)} | {fcell(c_ns)} | {fcell(m_ns)} |")
+        if has_walk:
+            lines.append("## 2. Autoregressive Decode Latency (Incremental KV-Cache vs. 0-FP Tree)\n")
+            lines.append("| Context `W` | Tsetlin Tree-Walk (1-Core CPU) | Tsetlin Exact Argmax (1-Core CPU) | Transformer KV (1-Core CPU) | Transformer KV (GPU/MPS) |")
+            lines.append("|---|---:|---:|---:|---:|")
+            for wk in ["W256", "W1024"]:
+                lines.append(f"| `{wk}` | {fcell(t_dec.get(wk, {}).get('walk_ns'))} | {fcell(t_dec.get(wk, {}).get('exact_argmax_ns'))} | {fcell(f_cpu.get(wk))} | {fcell(f_gpu.get(wk))} |")
+        else:
+            lines.append("## 2. Autoregressive Decode Latency (0-FP Integer vs. PyTorch KV-Cache)\n")
+            lines.append("| Context `W` | Tsetlin 0-FP Exact Argmax (1-Core CPU) | Transformer KV (1-Core CPU) | Transformer KV (GPU/MPS) |")
+            lines.append("|---|---:|---:|---:|")
+            for wk in ["W256", "W1024"]:
+                lines.append(f"| `{wk}` | {fcell(t_dec.get(wk, {}).get('exact_argmax_ns'))} | {fcell(f_cpu.get(wk))} | {fcell(f_gpu.get(wk))} |")
         lines.append("")
 
     if ctm or ctf:
@@ -421,7 +425,8 @@ def main() -> None:
                 seq = [ID_END, ID_USER] + sp.encode(q, out_type=int) + [ID_ASST] + sp.encode(a, out_type=int) + [ID_END]
                 tm_ms = tm.teach(seq, reps=16)
                 tf_ms = tf.teach(seq, reps=16)
-                print(f"  [taught live] Tsetlin (0-FP consolidated): {tm_ms:.1f} ms | Transformer (AdamW 16 steps): {tf_ms:.1f} ms")
+                tm_str = f"{tm_ms * 1000.0:.1f} µs" if tm_ms < 1.0 else f"{tm_ms:.1f} ms"
+                print(f"  [taught live] Tsetlin (0-FP surgical): {tm_str} | Transformer (AdamW 16 steps): {tf_ms:.1f} ms")
                 print("  Now ask the taught question AND an unrelated chat prompt to compare retention vs. forgetting!")
                 continue
 
