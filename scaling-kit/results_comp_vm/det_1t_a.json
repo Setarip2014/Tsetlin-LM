@@ -1,0 +1,9 @@
+{
+  "arm": "det_1t_a", "V": 16384, "D": 96, "d_core": 384, "moe_mode": 0, "n_exp": 64, "d_ff": 24, "use_attn": 0,
+  "use_nc": 1, "nclog": 21, "use_cache": 1, "threads": 1, "consolidate": 0, "model_bytes": 14143918,
+  "train_tokens": 250000, "train_ms": 23262,
+  "val": {
+  "W512": {"bits_q16": 57766963087, "bytes": 597322, "ntok": 99999, "bpb_x10000": 14756, "bpt_x10000": 88146, "rec_bpb_x10000": 16875, "rec_ntok": 20819, "content_bpb_x10000": 16898, "ns_per_tok": 22433}
+  },
+  "weight_hash": "0x4c68fb4c4234522c"
+}

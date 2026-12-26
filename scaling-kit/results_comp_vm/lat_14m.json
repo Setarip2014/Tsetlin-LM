@@ -1,0 +1,7 @@
+{
+  "arm": "comp_lat_14m", "V": 16384, "D": 96, "d_core": 384, "moe_mode": 0, "model_bytes": 14143918, "decode_ns_per_tok": {
+    "W512": 29704,
+    "W2048": 28548,
+    "W4096": 27934
+  }
+}

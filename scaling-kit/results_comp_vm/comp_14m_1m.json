@@ -1,0 +1,13 @@
+{
+  "arm": "comp_14m_1m", "V": 16384, "D": 96, "d_core": 384, "moe_mode": 0, "n_exp": 64, "d_ff": 24, "use_attn": 0,
+  "use_nc": 1, "nclog": 21, "use_cache": 1, "threads": 4, "consolidate": 0, "model_bytes": 14143918,
+  "train_tokens": 1000000, "train_ms": 32252,
+  "val": {
+  "W512": {"bits_q16": 166406312080, "bytes": 1773511, "ntok": 300394, "bpb_x10000": 14317, "bpt_x10000": 84527, "rec_bpb_x10000": 16278, "rec_ntok": 64090, "content_bpb_x10000": 16290, "ns_per_tok": 22428}
+,
+  "W2048": {"bits_q16": 166090317869, "bytes": 1773511, "ntok": 300394, "bpb_x10000": 14289, "bpt_x10000": 84367, "rec_bpb_x10000": 16029, "rec_ntok": 64090, "content_bpb_x10000": 16254, "ns_per_tok": 21712}
+,
+  "W4096": {"bits_q16": 166349725489, "bytes": 1773511, "ntok": 300394, "bpb_x10000": 14312, "bpt_x10000": 84498, "rec_bpb_x10000": 16094, "rec_ntok": 64090, "content_bpb_x10000": 16285, "ns_per_tok": 26710}
+  },
+  "weight_hash": "0x32421283b9953857"
+}

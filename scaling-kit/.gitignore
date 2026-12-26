@@ -12,6 +12,7 @@ raw_parquet/
 results_desktop*/
 cb_build_scale
 unified_tm_scale
+comp_tm_scale
 bench_tf_decode_scale
 __pycache__/
 *.log

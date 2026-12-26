@@ -2400,6 +2400,7 @@ static void ukvq_train_tick_locked(UWorker *wk, int tick, int qb, const uint64_t
                                    const uint64_t *q_work, const uint64_t *Q_val,
                                    int gL, int gR, int gV, const uint8_t fires[U_QC], int s_target, int s_pred) {
     UModel *m = wk->m;
+    if (m->kvq.q_seen[qb] >= 180U && (xorshift64star(&wk->rng) & 31ULL) != 0ULL) return;
     const URing *r = wk->ring;
     const int M = m->cb_M, mw = m->cb_mw;
     const uint64_t *v_star = m->codes[r->tok[s_target]];

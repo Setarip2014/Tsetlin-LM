@@ -61,8 +61,13 @@ def main() -> None:
     budget_toks = {"6m": 6e6, "25m": 25e6, "100m": 100e6}
     models = [
         ("tm", "Tsetlin (0-FP)"),
+        ("comp", "Comp-TM (0-FP)"),
         ("tf_fp32", "TF (FP32 parity)"),
         ("tf_bf16", "TF (BF16 parity)"),
+    ]
+    present_models = [
+        (mkey, mlabel) for mkey, mlabel in models
+        if any(f"grid_{mkey}_{tier}_{bud}" in data for tier in tiers for bud in budgets)
     ]
 
     lines: list[str] = []
@@ -78,7 +83,7 @@ def main() -> None:
         lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|")
         for tier in tiers:
             for bud in budgets:
-                for mkey, mlabel in models:
+                for mkey, mlabel in present_models:
                     stem = f"grid_{mkey}_{tier}_{bud}"
                     if stem not in data:
                         continue
@@ -100,7 +105,7 @@ def main() -> None:
         lines.append(f"### Scaling Slopes (`{wkey}`, log-log `d log(BPB) / d log(X)`, more negative = steeper scaling)\n")
         lines.append("| Model | Data Slope @ 14m | Data Slope @ 64m | Data Slope @ 256m | Size Slope @ 6M | Size Slope @ 25M | Size Slope @ 100M |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|")
-        for mkey, mlabel in models:
+        for mkey, mlabel in present_models:
             ds = []
             for tier in tiers:
                 xs, ys = [], []
@@ -149,15 +154,50 @@ def main() -> None:
         lines.append("")
 
     # 3. Cold-DRAM 1-Core CPU Decode Latency
+    comp_lat: dict[tuple[str, int], float] = {}
+    for tier in tiers:
+        cd = data.get(f"comp_lat_{tier}")
+        if isinstance(cd, dict) and isinstance(cd.get("decode_ns_per_tok"), dict):
+            for wk, ns in cd["decode_ns_per_tok"].items():
+                if wk.startswith("W") and wk[1:].isdigit():
+                    comp_lat[(tier, int(wk[1:]))] = float(ns) / 1000.0
+
     if "cold_dram_latency" in data:
         lines.append("## Idle 1-Core Cold-DRAM Autoregressive Decode Latency\n")
-        lines.append("| Tier | W | Tsetlin (0-FP) µs/tok | TF FP32 µs/tok | Speedup vs FP32 | TF BF16 µs/tok | Speedup vs BF16 |")
-        lines.append("|---|---|---:|---:|---:|---:|---:|")
-        for r in data["cold_dram_latency"]:
-            tm_us = r["tm_us"]
-            fp_us = r["tf_fp32_us"]
-            bf_us = r["tf_bf16_us"]
-            lines.append(f"| `{r['tier']}` | {r['W']} | **{tm_us:.2f}** | {fp_us:.1f} | **{fp_us / max(0.01, tm_us):.1f}×** | {bf_us:.1f} | **{bf_us / max(0.01, tm_us):.1f}×** |")
+        if comp_lat:
+            lines.append("| Tier | W | Unified-TM (0-FP) µs/tok | Comp-TM (0-FP) µs/tok | TF FP32 µs/tok | Comp vs FP32 | TF BF16 µs/tok | Comp vs BF16 |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|---:|")
+            for r in data["cold_dram_latency"]:
+                tm_us = r["tm_us"]
+                fp_us = r["tf_fp32_us"]
+                bf_us = r["tf_bf16_us"]
+                c_us = comp_lat.get((r["tier"], int(r["W"])))
+                if c_us is not None:
+                    lines.append(f"| `{r['tier']}` | {r['W']} | {tm_us:.2f} | **{c_us:.2f}** | {fp_us:.1f} | **{fp_us / max(0.01, c_us):.1f}×** | {bf_us:.1f} | **{bf_us / max(0.01, c_us):.1f}×** |")
+                else:
+                    lines.append(f"| `{r['tier']}` | {r['W']} | **{tm_us:.2f}** | — | {fp_us:.1f} | — | {bf_us:.1f} | — |")
+        else:
+            lines.append("| Tier | W | Tsetlin (0-FP) µs/tok | TF FP32 µs/tok | Speedup vs FP32 | TF BF16 µs/tok | Speedup vs BF16 |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|")
+            for r in data["cold_dram_latency"]:
+                tm_us = r["tm_us"]
+                fp_us = r["tf_fp32_us"]
+                bf_us = r["tf_bf16_us"]
+                lines.append(f"| `{r['tier']}` | {r['W']} | **{tm_us:.2f}** | {fp_us:.1f} | **{fp_us / max(0.01, tm_us):.1f}×** | {bf_us:.1f} | **{bf_us / max(0.01, tm_us):.1f}×** |")
+        lines.append("")
+    elif comp_lat:
+        lines.append("## Idle 1-Core Cold-DRAM Autoregressive Decode Latency (`Comp-TM 0-FP`)\n")
+        lines.append("| Tier | Size (MiB) | W | Comp-TM (0-FP) µs/tok | tok/s (1-core) |")
+        lines.append("|---|---:|---:|---:|---:|")
+        for tier in tiers:
+            cd = data.get(f"comp_lat_{tier}")
+            if not isinstance(cd, dict):
+                continue
+            mib = cd.get("model_bytes", 0) / 1048576.0
+            for W in [512, 2048, 4096]:
+                c_us = comp_lat.get((tier, W))
+                if c_us is not None:
+                    lines.append(f"| `{tier}` | {mib:.2f} | {W} | **{c_us:.2f}** | {1e6 / max(0.01, c_us):,.0f} |")
         lines.append("")
 
     report = "\n".join(lines)
