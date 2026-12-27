@@ -37,11 +37,13 @@ from adaptor_bridge import (
 
 
 def weight_checksum(model: nn.Module) -> str:
-    """Deterministic SHA-256 over all frozen backbone parameters."""
+    """Deterministic SHA-256 over all frozen backbone parameters (0 extra GPU VRAM!)."""
     h = hashlib.sha256()
     for name, p in sorted(model.named_parameters(), key=lambda kv: kv[0]):
         h.update(name.encode("utf-8"))
-        h.update(p.detach().float().cpu().numpy().tobytes())
+        # Copy raw parameter bytes to CPU before hashing (prevents 2+ GiB FP32 GPU OOM on 7B bf16!)
+        t = p.detach().contiguous().cpu().view(torch.uint8)
+        h.update(t.numpy().tobytes())
     return h.hexdigest()
 
 

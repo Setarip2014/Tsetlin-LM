@@ -41,7 +41,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-import sentencepiece as spm
+try:
+    import sentencepiece as spm
+except ImportError:
+    spm = None  # Only required for local 1M SentencePiece tests, not HuggingFace Qwen2.5!
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

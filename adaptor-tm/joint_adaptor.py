@@ -31,7 +31,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-import sentencepiece as spm
+try:
+    import sentencepiece as spm
+except ImportError:
+    spm = None  # Only required for local 1M J1, not HuggingFace Qwen2.5 J2!
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -711,7 +714,8 @@ def run_j2_qwen25(
     if taps:
         use_taps = list(taps)
     else:
-        use_taps, _ = detect_induction_layers(model, tok, n_tap_layers=6)
+        n_auto = 7 if int(model.config.num_hidden_layers) >= 28 else 6
+        use_taps, _ = detect_induction_layers(model, tok, n_tap_layers=n_auto)
     print(f"  Loaded {model_id}: L={model.config.num_hidden_layers} d={model.config.hidden_size} | tapped_layers={use_taps} | ep_iso={episode_isolate}")
 
     sess = HFAdaptorSession(

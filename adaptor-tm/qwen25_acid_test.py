@@ -655,6 +655,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
         sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=2.8)
 
         hits = 0
+        fact_open = 0
         nlls = []
         base_nlls = []
         generations = []
@@ -666,6 +667,8 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
             o = sess.step(pq[-1], target_id=vids[0], learn=False, adapt_enabled=True, score_base=True)
             if o.top1_pred_adapt == vids[0]:
                 hits += 1
+            if o.beta_gate > -11.5:
+                fact_open += 1
             nlls.append(o.nll_adapt)
             base_nlls.append(o.nll_base)
 
@@ -681,6 +684,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
         sess.core.close()
         _cleanup_device(dev)
         wall = time.perf_counter() - t0
+        fact_open_pct = round(100.0 * fact_open / len(QK1_FACTS), 1)
         res = {
             "name": name,
             "fact_hits": hits,
@@ -688,6 +692,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
             "fact_top1_acc": round(hits / len(QK1_FACTS), 4),
             "fact_nll": round(float(np.mean(nlls)), 4),
             "base_fact_nll": round(float(np.mean(base_nlls)), 4),
+            "fact_gate_open_pct": fact_open_pct,
             "prose_bpb": round(ad_prose_bpb, 4),
             "base_prose_bpb": round(b_prose_bpb, 4),
             "prose_delta_bpb": round(ad_prose_bpb - b_prose_bpb, 4),
@@ -701,7 +706,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
         print(
             f"  [{name:32s}] Acc={hits:2d}/{len(QK1_FACTS)} ({res['fact_top1_acc']*100:5.1f}%) | "
             f"NLL={res['fact_nll']:.3f} (base {res['base_fact_nll']:.3f}) | "
-            f"Prose dBPB={res['prose_delta_bpb']:+.4f} (open={open_pct:4.1f}%) | "
+            f"Prose dBPB={res['prose_delta_bpb']:+.4f} (open F={fact_open_pct:5.1f}% P={open_pct:4.1f}%) | "
             f"slots={st['n_slots']} | q={st['avg_query_us']:.1f}us | {wall:.1f}s",
             flush=True,
         )

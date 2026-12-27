@@ -1461,8 +1461,8 @@ int adaptor_query(
         gate_branch = 0;
         beta_q4 = (int16_t)ctx->static_beta_q4;
         ctx->gate_open_count++;
-    } else if (ctx->gate_pos_updates < 4) {
-        /* Cold-start sharpness prior: exact match (>=44) OR sharp top1-top2 margin / top1-top8 peak */
+    } else if (ctx->gate_pos_updates < 12) {
+        /* Cold-start sharpness prior until GateTM has seen real repeated recall feedback (>=12 pos updates) */
         gate_branch = 1;
         int margin = top1_pop - top2_pop;
         int peak = top1_pop - top8_pop;
@@ -1479,7 +1479,7 @@ int adaptor_query(
         int peak = top1_pop - top8_pop;
         /* Astronomically sharp exact-context match (p < 1e-30) with clear margin/peak and non-negative utility */
         if (top1_pop >= 44 && top1_util >= 0 && (margin >= 3 || peak >= 10 || n_cand == 1)) {
-            eff_vote += 6;
+            eff_vote += 8 + (top1_pop - 44);
         }
         if (eff_vote < 0) {
             beta_q4 = AD_BETA_SILENT_Q4;
@@ -1604,9 +1604,9 @@ int adaptor_feedback(
                             (last_margin >= 4 || ctx->last_n_cand == 1)) ? 1 : 0;
         int exact_trig = (top1_pop >= ctx->conflict_pop || peaked_match) ? 1 : 0;
 
-        /* Neural contradiction: slot either harmed prediction OR failed badly (nll_adapt >= 3.0 nats = 768 Q8) */
-        int neural_fail = (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768) ? 1 : 0;
-        int severe_fail = (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152) ? 1 : 0;
+        /* Neural contradiction: slot did NOT help and either harmed prediction OR failed badly (nll_adapt >= 3.0 nats) */
+        int neural_fail = (!helpful && (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768)) ? 1 : 0;
+        int severe_fail = (!helpful && (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152)) ? 1 : 0;
 
         uint64_t vfeat = 0ULL;
         if (same_ent)                                         vfeat |= (1ULL << 0);
@@ -1645,8 +1645,8 @@ int adaptor_feedback(
 
     /* 2. GateTM Online 1-Bit Counterfactual Update (class-balanced; never over-slammed before positives arrive!) */
     if (ctx->learn_gate && n_ret > 0 && !veto_fired) {
-        uint64_t neg_cap = (ctx->gate_pos_updates < 4ULL)
-            ? (2ULL * ctx->gate_pos_updates + 4ULL)
+        uint64_t neg_cap = (ctx->gate_pos_updates < 12ULL)
+            ? (ctx->gate_pos_updates + 4ULL)
             : (3ULL * (ctx->gate_pos_updates + 4ULL));
         if (helpful) {
             /* Stronger reward for big NLL drops so rare factual hits balance routine negatives */
@@ -1668,7 +1668,7 @@ int adaptor_feedback(
             }
         } else if (nll_base_q8 < ctx->tau_write_q8 && ctx->last_beta_q4 > AD_BETA_SILENT_Q4) {
             /* Base Transformer already knew the answer -> gentle restraint nudge */
-            uint64_t soft_cap = (ctx->gate_pos_updates < 4ULL)
+            uint64_t soft_cap = (ctx->gate_pos_updates < 12ULL)
                 ? (ctx->gate_pos_updates + 3ULL)
                 : (2ULL * (ctx->gate_pos_updates + 4ULL));
             if ((ad_rng_next(&ctx->rng) & 3ULL) == 0 && ctx->gate_neg_updates < soft_cap) {

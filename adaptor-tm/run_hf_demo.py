@@ -107,7 +107,7 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=12)
     ap.add_argument("--stream-gap", type=int, default=1024, help="Distractor tokens pushing facts past W_stm")
     ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers (default: auto 1-pass detection)")
-    ap.add_argument("--n-auto-taps", type=int, default=6)
+    ap.add_argument("--n-auto-taps", type=int, default=7)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--episode-isolate", type=int, default=1, help="1 = hard episode_id isolation (default), 0 = off")
