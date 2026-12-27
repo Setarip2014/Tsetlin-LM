@@ -966,7 +966,7 @@ class HFAdaptorSession:
         self.recommended_tau_write = round(max(1.40, min(2.30, 0.50 * mean_nll)), 2)
         self.recommended_tau_filler = round(self.recommended_tau_write * 1.25, 2)
         self.recommended_gate_open_pop = max(22, min(38, int(bg_p95) + 10))
-        self.recommended_gate_peak_floor = max(12, min(14, self.recommended_gate_open_pop - int(round(bg_mean)) - 3))
+        self.recommended_gate_peak_floor = max(13, min(15, self.recommended_gate_open_pop - int(round(bg_mean)) - 2))
         self.core.set_gate_floors(self.recommended_gate_open_pop, self.recommended_gate_peak_floor)
 
     def _norm_addr_vec(self, h: torch.Tensor) -> torch.Tensor:

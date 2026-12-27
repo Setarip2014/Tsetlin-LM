@@ -212,7 +212,7 @@ class ContiguousEpisodeAdaptor:
         self.tau_write = round(max(1.40, min(2.30, 0.50 * mean_nll)), 2)
         self.tau_filler = round(self.tau_write * 1.25, 2)
         self.gate_open_pop = max(22, min(38, int(bg_p95) + 10))
-        self.gate_peak_floor = max(12, min(14, self.gate_open_pop - int(round(bg_mean)) - 3))
+        self.gate_peak_floor = max(13, min(15, self.gate_open_pop - int(round(bg_mean)) - 2))
         self.core.set_gate_floors(self.gate_open_pop, self.gate_peak_floor)
 
     def _norm_addr(self, h: torch.Tensor) -> torch.Tensor:
