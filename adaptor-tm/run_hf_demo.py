@@ -127,7 +127,8 @@ def main() -> None:
     print(
         f"  Loaded on {sess.device} ({sess.dtype}) | Tapped induction layers ({len(sess.tapped_layers)}): {sess.tapped_layers} / {sess.n_layers} "
         f"(addr_layer={sess.addr_layer}, center={sess.center_addr}) | slot_bytes={sess.quantizer.slot_bytes} B | "
-        f"tau_w={sess.recommended_tau_write:.2f} tau_f={sess.recommended_tau_filler:.2f} | episode_isolate={bool(args.episode_isolate)}"
+        f"tau_w={sess.recommended_tau_write:.2f} tau_f={sess.recommended_tau_filler:.2f} "
+        f"gate_pop={sess.recommended_gate_open_pop} pk={sess.recommended_gate_peak_floor} | episode_isolate={bool(args.episode_isolate)}"
     )
 
     sess.core.configure(

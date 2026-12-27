@@ -121,6 +121,12 @@ def load_adaptor_lib(lib_dir: Path | None = None) -> ctypes.CDLL:
     lib.adaptor_set_slot_tok.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
     lib.adaptor_set_slot_tok.restype = None
 
+    lib.adaptor_set_gate_floors.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+    lib.adaptor_set_gate_floors.restype = None
+
+    lib.adaptor_set_target_tok.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    lib.adaptor_set_target_tok.restype = None
+
     lib.adaptor_last_query_diag.argtypes = [ctypes.c_void_p, ctypes.POINTER(AdaptQueryDiagC)]
     lib.adaptor_last_query_diag.restype = None
 
@@ -439,6 +445,7 @@ class AdaptorCoreBridge:
         nll_adapt: float,
         entity_hash: int = 0,
         rel_hash: int = 0,
+        target_tok_id: int = 0,
     ) -> int:
         b_c = np.ascontiguousarray(b_l, dtype=np.uint64)
         ids_c = np.ascontiguousarray(ret_ids, dtype=np.uint32)
@@ -446,6 +453,8 @@ class AdaptorCoreBridge:
         ids_ptr = ids_c.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)) if n_ret > 0 else None
         nb_q8 = max(0, min(65535, int(round(nll_base * 256.0))))
         na_q8 = max(0, min(65535, int(round(nll_adapt * 256.0))))
+        if target_tok_id:
+            self.lib.adaptor_set_target_tok(self.ptr, int(target_tok_id) & 0xFFFFFFFF)
         return int(self.lib.adaptor_feedback(
             self.ptr,
             b_c.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
@@ -499,6 +508,9 @@ class AdaptorCoreBridge:
 
     def set_slot_tok(self, slot_id: int, tok_id: int) -> None:
         self.lib.adaptor_set_slot_tok(self.ptr, int(slot_id), int(tok_id) & 0xFFFFFFFF)
+
+    def set_gate_floors(self, open_pop: int, peak_floor: int) -> None:
+        self.lib.adaptor_set_gate_floors(self.ptr, int(open_pop), int(peak_floor))
 
     def last_query_diag(self) -> dict:
         d = AdaptQueryDiagC()

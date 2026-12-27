@@ -829,8 +829,13 @@ class HFAdaptorSession:
         self._addr_mu: torch.Tensor | None = None
         self.calib_mean_nll: float = 4.4
         self.calib_std_nll: float = 3.0
+        self.calib_bg_mean: float = 10.0
+        self.calib_bg_p95: int = 15
+        self.calib_bg_max: int = 20
         self.recommended_tau_write: float = 2.2
         self.recommended_tau_filler: float = 2.75
+        self.recommended_gate_open_pop: int = 25
+        self.recommended_gate_peak_floor: int = 12
         self._calibrate_backbone_stats()
         self.reset_stm()
 
@@ -844,12 +849,15 @@ class HFAdaptorSession:
           2. `recommended_tau_write` / `recommended_tau_filler`: relative WriteTM surprise cutoffs
              scaled to the frozen backbone's own baseline NLL (prevents smarter 7B+ backbones from
              under-writing fact tokens).
+          3. `recommended_gate_open_pop` / `recommended_gate_peak_floor`: auto-calibrated GateTM
+             clean-prose POPCNT & peak-SNR floors measured from non-adjacent (|i-j| >= 12) rolling
+             EMA keys on `_DEFAULT_CALIB_PROSE` (strictly disjoint from all eval benchmarks).
         """
         cache = getattr(self.model, "_adaptor_calib_cache", None)
         if cache is None:
             cache = {}
             setattr(self.model, "_adaptor_calib_cache", cache)
-        key = (self.addr_layer,)
+        key = (self.addr_layer, self.center_addr)
         if key not in cache:
             ids = self.tokenizer.encode(_DEFAULT_CALIB_PROSE, add_special_tokens=False)
             inp = torch.tensor([ids], device=self.device, dtype=torch.long)
@@ -862,16 +870,50 @@ class HFAdaptorSession:
             sl = nlls[4:] if nlls.numel() > 8 else nlls
             mean_nll = float(sl.mean().item())
             std_nll = float(sl.std().item()) if sl.numel() > 1 else 2.5
-            del out, h_all, logits, nlls
+
+            # Measure non-adjacent (|i-j| >= 12) clean-prose background POPCNT distribution
+            self._addr_mu = mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
+            hn = self._norm_addr_vec(h_all)
+            ema = None
+            keys_b: list[np.ndarray] = []
+            for t in range(int(hn.shape[0])):
+                ema = hn[t] if ema is None else (0.76 * ema + hn[t])
+                if t >= 4:
+                    keys_b.append(self.addressor.encode(ema))
+            if len(keys_b) >= 24:
+                max_pops = []
+                for i in range(len(keys_b)):
+                    ki = keys_b[i]
+                    best = 0
+                    for j in range(len(keys_b)):
+                        if abs(i - j) < 12:
+                            continue
+                        ov = sum(int(bin(int(x)).count("1")) for x in (ki & keys_b[j]))
+                        if ov > best:
+                            best = ov
+                    max_pops.append(best)
+                bg_mean = float(np.mean(max_pops))
+                bg_p95 = int(round(float(np.percentile(max_pops, 95))))
+                bg_max = int(max(max_pops))
+            else:
+                bg_mean, bg_p95, bg_max = 10.0, 15, 20
+
+            del out, h_all, hn, logits, nlls
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            cache[key] = (mu_cpu, mean_nll, std_nll)
-        mu_cpu, mean_nll, std_nll = cache[key]
+            cache[key] = (mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max)
+        mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max = cache[key]
         self._addr_mu = mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
         self.calib_mean_nll = round(mean_nll, 4)
         self.calib_std_nll = round(std_nll, 4)
+        self.calib_bg_mean = round(bg_mean, 2)
+        self.calib_bg_p95 = int(bg_p95)
+        self.calib_bg_max = int(bg_max)
         self.recommended_tau_write = round(max(1.40, min(2.30, 0.50 * mean_nll)), 2)
         self.recommended_tau_filler = round(self.recommended_tau_write * 1.25, 2)
+        self.recommended_gate_open_pop = max(22, min(38, int(bg_p95) + 10))
+        self.recommended_gate_peak_floor = max(10, min(14, self.recommended_gate_open_pop - int(round(bg_mean)) - 3))
+        self.core.set_gate_floors(self.recommended_gate_open_pop, self.recommended_gate_peak_floor)
 
     def _norm_addr_vec(self, h: torch.Tensor) -> torch.Tensor:
         """
@@ -1218,7 +1260,10 @@ class HFAdaptorSession:
                     if do_probe and logits_probe is not None
                     else nll_adapt
                 )
-                fb_flags = self.core.feedback(b_l, ret_ids, top1_pop, nll_base, nll_fb, entity_hash, rel_hash)
+                fb_flags = self.core.feedback(
+                    b_l, ret_ids, top1_pop, nll_base, nll_fb, entity_hash, rel_hash,
+                    target_tok_id=int(target_id),
+                )
                 if fb_flags & AD_FB_SHOULD_WRITE:
                     self.pending_write = (b_l.copy(), entity_hash, rel_hash, bool(fb_flags & 0x02))
 

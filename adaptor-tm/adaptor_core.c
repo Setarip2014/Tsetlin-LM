@@ -481,6 +481,9 @@ typedef struct {
     int32_t     eps_harm_q8;        /* Harmful spike threshold (default 20 = ~0.08 nats) */
     int32_t     conflict_harm_q8;   /* Neural contradiction harm threshold (default 256 = 1.0 nat) */
     int32_t     gate_open_bias;     /* Cold-start gentle prior before GateTM sees enough positives */
+    int32_t     gate_open_pop;      /* Auto-calibrated clean-prose POPCNT floor (default 25) */
+    int32_t     gate_peak_floor;    /* Auto-calibrated top1-top8 SNR peak floor (default 12) */
+    uint32_t    last_target_tok_id; /* Optional incoming ground-truth token ID for VetoTM/dedup */
     uint16_t    session_id;
     uint32_t    episode_id;         /* Current write episode boundary ID (0 = untagged stream) */
     int32_t     episode_isolate;    /* 1 = restrict Top-k retrieval to winning tagged episode_id */
@@ -974,6 +977,9 @@ void *adaptor_create(uint32_t kv_bytes_per_slot, uint32_t initial_cap, uint64_t 
     ctx->eps_harm_q8      = 20;   /* ~0.08 nats */
     ctx->conflict_harm_q8 = 256;  /* 1.0 nat */
     ctx->gate_open_bias   = 0;
+    ctx->gate_open_pop    = 25;   /* Auto-calibrated clean-prose POPCNT floor */
+    ctx->gate_peak_floor  = 12;   /* Auto-calibrated top1-top8 SNR peak floor */
+    ctx->last_target_tok_id = 0U;
     ctx->session_id       = 1;
     ctx->episode_id       = 0;    /* 0 = untagged stream; >0 enables hard episode isolation */
     ctx->episode_isolate  = 1;
@@ -1023,6 +1029,18 @@ void adaptor_set_slot_tok(void *ptr, uint32_t slot_id, uint32_t tok_id) {
     if (slot_id < ctx->n_slots && ctx->slot_tok_ids) {
         ctx->slot_tok_ids[slot_id] = tok_id;
     }
+}
+
+void adaptor_set_gate_floors(void *ptr, int32_t open_pop, int32_t peak_floor) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (open_pop > 0)   ctx->gate_open_pop   = ad_clamp32(open_pop, 16, 48);
+    if (peak_floor > 0) ctx->gate_peak_floor = ad_clamp32(peak_floor, 6, 24);
+}
+
+void adaptor_set_target_tok(void *ptr, uint32_t tok_id) {
+    if (!ptr) return;
+    ((AdaptCtx *)ptr)->last_target_tok_id = tok_id;
 }
 
 void adaptor_last_query_diag(void *ptr, AdaptQueryDiag *out) {
@@ -1421,7 +1439,8 @@ int adaptor_query(
     uint32_t top1_id = pool[0].id;
     int top1_pop = pool[0].pop;
     int top2_pop = (n_cand >= 2) ? pool[1].pop : 0;
-    int top8_pop = (n_cand >= 8) ? pool[7].pop : pool[n_cand - 1].pop;
+    /* When fewer than 8 slots even passed min_pop, the true 8th-highest slot in the bank is strictly < min_pop */
+    int top8_pop = (n_cand >= 8) ? pool[7].pop : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
     int top1_wscore = pool[0].rscore;
     int top1_util = (int)ctx->meta[top1_id].utility;
     int top1_mat = (int)ctx->meta[top1_id].maturity;
@@ -1462,12 +1481,17 @@ int adaptor_query(
         beta_q4 = (int16_t)ctx->static_beta_q4;
         ctx->gate_open_count++;
     } else if (ctx->gate_pos_updates < 12) {
-        /* Cold-start sharpness prior until GateTM has seen real repeated recall feedback (>=12 pos updates) */
+        /* Cold-start sharpness prior driven by calibrated clean-prose POPCNT & peak SNR floors */
         gate_branch = 1;
         int margin = top1_pop - top2_pop;
-        int peak = top1_pop - top8_pop;
-        if (top1_pop >= 44 || (top1_pop >= 32 && (margin >= 2 || peak >= 8 || n_cand == 1))) {
-            beta_q4 = (int16_t)ad_clamp32(40 + ((top1_pop - 32) << 1), 40, 88);
+        int peak   = top1_pop - top8_pop;
+        int op_th  = ctx->gate_open_pop;
+        int pk_th  = ctx->gate_peak_floor;
+        if (top1_pop >= op_th + 14 ||
+            (top1_pop >= op_th && (peak >= pk_th || n_cand == 1) && (margin >= 2 || peak >= pk_th + 3 || n_cand == 1))) {
+            int snr = (peak > pk_th) ? (peak - pk_th) : 0;
+            int exc = (top1_pop > op_th) ? (top1_pop - op_th) : 0;
+            beta_q4 = (int16_t)ad_clamp32(52 + snr * 2 + exc, 52, 88);
             ctx->gate_open_count++;
         } else {
             beta_q4 = AD_BETA_SILENT_Q4;
@@ -1476,22 +1500,24 @@ int adaptor_query(
     } else {
         gate_branch = 2;
         int margin = top1_pop - top2_pop;
-        int peak = top1_pop - top8_pop;
-        /* Astronomically sharp exact-context match (p < 1e-25) with clear margin/peak and non-negative utility */
+        int peak   = top1_pop - top8_pop;
+        int op_th  = ctx->gate_open_pop;
+        int pk_th  = ctx->gate_peak_floor;
+        /* Sharp calibrated exact-context match (high peak SNR above clean-prose floor) with non-negative utility */
         if (top1_util >= 0 &&
-            ((top1_pop >= 44 && (margin >= 3 || peak >= 10 || n_cand == 1)) ||
-             (top1_pop >= 36 && peak >= 20 && (margin >= 2 || peak >= 24 || n_cand == 1)))) {
-            int bonus = (top1_pop >= 44) ? (8 + (top1_pop - 44)) : (8 + (peak - 20));
-            eff_vote += bonus;
+            ((top1_pop >= op_th + 14 && (margin >= 2 || peak >= pk_th || n_cand == 1)) ||
+             (top1_pop >= op_th && peak >= pk_th + 2 && (margin >= 2 || peak >= pk_th + 4 || n_cand == 1)))) {
+            int floor_v = 4 + ((peak > pk_th) ? (peak - pk_th) : 0) + ((top1_pop > op_th) ? ((top1_pop - op_th) >> 2) : 0);
+            if (eff_vote < floor_v) eff_vote = floor_v;
         }
         if (eff_vote < 0) {
             beta_q4 = AD_BETA_SILENT_Q4;
             ctx->gate_close_count++;
         } else {
-            /* OPEN: overcome ln(W_stm) softmax denominator cleanly (+2.0 .. +5.5 in Q4 = +32..+88) */
-            int sharp = (top1_pop > 28) ? ((top1_pop - 28) * 2) : 0;
-            int bq = 32 + eff_vote * 2 + sharp;
-            beta_q4 = (int16_t)ad_clamp32(bq, 32, 88);
+            /* OPEN: overcome ln(W_stm) softmax denominator cleanly (+3.0 .. +5.5 in Q4 = 48..88) */
+            int snr = (peak > pk_th) ? (peak - pk_th) : 0;
+            int bq = 48 + eff_vote * 2 + snr * 2;
+            beta_q4 = (int16_t)ad_clamp32(bq, 48, 88);
             ctx->gate_open_count++;
         }
     }
@@ -1582,6 +1608,11 @@ int adaptor_feedback(
 
     uint32_t top_id = (n_ret > 0 && ret_ids) ? ret_ids[0] : 0;
     int valid_top = (n_ret > 0 && ret_ids && top_id < ctx->n_slots) ? 1 : 0;
+    uint32_t tgt_tok = ctx->last_target_tok_id;
+    ctx->last_target_tok_id = 0U;
+    uint32_t top_tok = (valid_top && ctx->slot_tok_ids) ? ctx->slot_tok_ids[top_id] : 0U;
+    int tok_mismatch = (valid_top && tgt_tok != 0U && top_tok != 0U && top_tok != tgt_tok) ? 1 : 0;
+    int tok_same     = (valid_top && (tgt_tok == 0U || top_tok == 0U || top_tok == tgt_tok)) ? 1 : 0;
 
     /*
      * 1. VetoTM FIRST (Causal Order): Check for Entity-Tagged OR Schema-Free Neural Conflict
@@ -1601,21 +1632,29 @@ int adaptor_feedback(
         /* Exact-trigger check: direct high overlap OR uniquely peaked cross-session single-entity slot */
         int last_margin = ctx->last_top1_pop - ctx->last_top2_pop;
         int last_peak   = ctx->last_top1_pop - ctx->last_top8_pop;
-        int peak_floor = (ctx->conflict_pop > 44) ? 44 : ctx->conflict_pop;
-        int peaked_match = (valid_top &&
-                            ctx->meta[top_id].session_id != ctx->session_id &&
+        int cross_sess  = (valid_top && ctx->meta[top_id].session_id != ctx->session_id) ? 1 : 0;
+        int peak_floor  = (ctx->conflict_pop > 44) ? 44 : ctx->conflict_pop;
+        int cal_v_pop   = (ctx->gate_open_pop + 6 < peak_floor) ? (ctx->gate_open_pop + 6) : peak_floor;
+        int cal_v_peak  = ctx->gate_peak_floor + 5;
+        int peaked_match = (cross_sess &&
                             ((top1_pop >= peak_floor && (last_margin >= 4 || last_peak >= 12 || ctx->last_n_cand == 1)) ||
-                             (top1_pop >= 38 && last_peak >= 20 && (last_margin >= 4 || ctx->last_n_cand == 1)))) ? 1 : 0;
+                             (top1_pop >= cal_v_pop && last_peak >= cal_v_peak && (last_margin >= 4 || ctx->last_n_cand == 1)))) ? 1 : 0;
         int exact_trig = (top1_pop >= ctx->conflict_pop || peaked_match) ? 1 : 0;
 
-        int cross_sess = (valid_top && ctx->meta[top_id].session_id != ctx->session_id) ? 1 : 0;
-        /* Neural contradiction: slot failed prediction (or on a cross-session exact-trigger reversal,
-         * even if a stale co-hyponym like PostgreSQL->SQLite / HTTP->gRPC slightly lifts category
-         * probability above generic prose, nll_adapt >= 4.5 nats (p < 1.1%) is still a clear miss). */
+        /* Neural contradiction:
+         *  - Standard: slot did NOT help and either harmed prediction OR failed (nll_adapt >= 3.0 nats).
+         *  - Cross-session co-hyponym / token-mismatch override: on a cross-session exact-trigger update
+         *    (e.g. PostgreSQL->SQLite, Ubuntu->OpenBSD, Boston->Austin), smart 7B+ backbones can still get
+         *    slightly lower NLL from a stale co-hyponym (`helpful=1`), so trigger retraction whenever
+         *    (nll_adapt >= 4.5 nats) OR (stored slot_tok_id != incoming target_tok_id AND
+         *    (nll_adapt >= tau_solved OR top1_pop >= dup_pop)). */
+        int cohyp_fail = (cross_sess && exact_trig &&
+                          (nll_adapt_q8 >= 1152 ||
+                           (tok_mismatch && (nll_adapt_q8 >= ctx->tau_solved_q8 || top1_pop >= ctx->dup_pop)))) ? 1 : 0;
         int neural_fail = ((!helpful && (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768)) ||
-                           (cross_sess && exact_trig && nll_adapt_q8 >= 1152)) ? 1 : 0;
+                           cohyp_fail) ? 1 : 0;
         int severe_fail = ((!helpful && (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152)) ||
-                           (cross_sess && exact_trig && nll_adapt_q8 >= 1152)) ? 1 : 0;
+                           cohyp_fail) ? 1 : 0;
 
         uint64_t vfeat = 0ULL;
         if (same_ent)                                         vfeat |= (1ULL << 0);
@@ -1625,7 +1664,7 @@ int adaptor_feedback(
         if (severe_fail)                                      vfeat |= (1ULL << 5);
         if (nll_base_q8 >= ctx->tau_write_q8)                 vfeat |= (1ULL << 6);
         if (valid_top && ctx->meta[top_id].utility < 0)       vfeat |= (1ULL << 7);
-        if (valid_top && ctx->meta[top_id].session_id != ctx->session_id) vfeat |= (1ULL << 8);
+        if (cross_sess)                                       vfeat |= (1ULL << 8);
         if (n_ret > 0)                                        vfeat |= (1ULL << 9);
 
         int vvote = tm64_eval(&ctx->veto_tm, vfeat, NULL);
@@ -1666,7 +1705,7 @@ int adaptor_feedback(
             }
         } else if (harmful) {
             /* Punish false-positive harm on routine prose or weak/medium distractors (not novel exact-template writes) */
-            if (nll_base_q8 < ctx->tau_write_q8 || top1_pop < 42) {
+            if (nll_base_q8 < ctx->tau_write_q8 || top1_pop < ctx->gate_open_pop + 12) {
                 int reps = (harm_q8 >= 128) ? 2 : 1;
                 if (ctx->gate_neg_updates < neg_cap) {
                     for (int r = 0; r < reps && ctx->gate_neg_updates < neg_cap; r++) {
@@ -1728,13 +1767,18 @@ int adaptor_feedback(
             }
             tm64_update(&ctx->route_tm, rfeat, -1, &ctx->rng);
 
-            int nu = (int)ctx->meta[top_id].utility - ((harm_q8 >= 192) ? 4 : 1);
-            ctx->meta[top_id].utility = (int16_t)ad_clamp32(nu, -64, 256);
+            /* Only penalize a slot's persistent utility on routine-prose false positives (nll_base < tau_write);
+             * never blacklist a valid episodic slot just because a different novel entity shared its template! */
+            if (nll_base_q8 < ctx->tau_write_q8) {
+                int nu = (int)ctx->meta[top_id].utility - ((harm_q8 >= 192) ? 4 : 1);
+                ctx->meta[top_id].utility = (int16_t)ad_clamp32(nu, -64, 256);
+            }
         }
     }
 
-    /* 4. WriteTM: Surprise-Gated Allocator Decision */
-    int exact_dup = (!veto_fired && valid_top && top1_pop >= ctx->dup_pop && nll_adapt_q8 < ctx->tau_solved_q8) ? 1 : 0;
+    /* 4. WriteTM: Surprise-Gated Allocator Decision (dedup strictly guarded by tok_same!) */
+    int exact_dup = (!veto_fired && valid_top && tok_same &&
+                     top1_pop >= ctx->dup_pop && nll_adapt_q8 < ctx->tau_solved_q8) ? 1 : 0;
     uint64_t wfeat = 0ULL;
     if (nll_base_q8 >= ctx->tau_write_q8)           wfeat |= (1ULL << 0);
     if (nll_base_q8 >= ctx->tau_write_q8 + 256)     wfeat |= (1ULL << 1);
@@ -1875,6 +1919,12 @@ typedef struct {
     uint64_t gate_neg_updates;
 } AdaptSnapV2Ext;
 
+typedef struct {
+    int32_t  gate_open_pop;
+    int32_t  gate_peak_floor;
+    int32_t  min_pop;
+} AdaptSnapV3Ext;
+
 int adaptor_save(void *ptr, const char *path) {
     if (!ptr || !path) return -1;
     AdaptCtx *ctx = (AdaptCtx *)ptr;
@@ -1883,7 +1933,7 @@ int adaptor_save(void *ptr, const char *path) {
     AdaptSnapHdr hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic       = AD_SNAP_MAGIC;
-    hdr.version     = 2;
+    hdr.version     = 3;
     hdr.n_slots     = ctx->n_slots;
     hdr.n_active    = ctx->n_active;
     hdr.n_retracted = ctx->n_retracted;
@@ -1917,6 +1967,13 @@ int adaptor_save(void *ptr, const char *path) {
         if (fwrite(ctx->episode_ids, sizeof(uint32_t), ctx->n_slots, fp) != ctx->n_slots) ok = 0;
         if (ok && fwrite(ctx->slot_tok_ids, sizeof(uint32_t), ctx->n_slots, fp) != ctx->n_slots) ok = 0;
     }
+    /* ADT1 v3 extension: calibrated GateTM floors & min_pop */
+    AdaptSnapV3Ext v3;
+    memset(&v3, 0, sizeof(v3));
+    v3.gate_open_pop   = ctx->gate_open_pop;
+    v3.gate_peak_floor = ctx->gate_peak_floor;
+    v3.min_pop         = ctx->min_pop;
+    if (ok && fwrite(&v3, sizeof(v3), 1, fp) != 1) ok = 0;
     fclose(fp);
     return ok ? 0 : -1;
 }
@@ -1961,6 +2018,15 @@ int adaptor_load(void *ptr, const char *path) {
         if (ok && hdr.n_slots > 0) {
             if (fread(ctx->episode_ids, sizeof(uint32_t), hdr.n_slots, fp) != hdr.n_slots) ok = 0;
             if (ok && fread(ctx->slot_tok_ids, sizeof(uint32_t), hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+        }
+        if (ok && hdr.version >= 3U) {
+            AdaptSnapV3Ext v3;
+            if (fread(&v3, sizeof(v3), 1, fp) != 1) ok = 0;
+            if (ok) {
+                if (v3.gate_open_pop > 0)   ctx->gate_open_pop   = ad_clamp32(v3.gate_open_pop, 16, 48);
+                if (v3.gate_peak_floor > 0) ctx->gate_peak_floor = ad_clamp32(v3.gate_peak_floor, 6, 24);
+                if (v3.min_pop > 0)         ctx->min_pop         = ad_clamp32(v3.min_pop, 1, 64);
+            }
         }
     } else if (ok && hdr.n_slots > 0) {
         memset(ctx->episode_ids, 0, (size_t)hdr.n_slots * sizeof(uint32_t));

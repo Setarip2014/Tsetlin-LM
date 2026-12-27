@@ -565,14 +565,20 @@ def run_layer_sweep(model, tok, model_id: str, w_stm: int = 256, episode_isolate
             calib_info = {
                 "calib_mean_nll": sess.calib_mean_nll,
                 "calib_std_nll": sess.calib_std_nll,
+                "calib_bg_mean": sess.calib_bg_mean,
+                "calib_bg_p95": sess.calib_bg_p95,
+                "calib_bg_max": sess.calib_bg_max,
                 "tau_write": sess.recommended_tau_write,
                 "tau_filler": sess.recommended_tau_filler,
+                "gate_open_pop": sess.recommended_gate_open_pop,
+                "gate_peak_floor": sess.recommended_gate_peak_floor,
                 "center_addr": sess.center_addr,
             }
             print(
                 f"  Backbone calibration: mean_nll={sess.calib_mean_nll:.3f} (std={sess.calib_std_nll:.2f}) -> "
-                f"tau_write={sess.recommended_tau_write:.2f}, tau_filler={sess.recommended_tau_filler:.2f}, "
-                f"center_addr={sess.center_addr}",
+                f"tau_write={sess.recommended_tau_write:.2f}, tau_filler={sess.recommended_tau_filler:.2f} | "
+                f"bg_p95={sess.calib_bg_p95} (mean={sess.calib_bg_mean:.1f}) -> "
+                f"gate_pop={sess.recommended_gate_open_pop}, gate_pk={sess.recommended_gate_peak_floor}, center={sess.center_addr}",
                 flush=True,
             )
         tw = sess.recommended_tau_write
@@ -652,6 +658,8 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
     )
     cal_tw = sess_ref.recommended_tau_write
     cal_tf = sess_ref.recommended_tau_filler
+    cal_gp = sess_ref.recommended_gate_open_pop
+    cal_pk = sess_ref.recommended_gate_peak_floor
     floor_hits = 0
     floor_nlls = []
     ceil_hits = 0
@@ -678,7 +686,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
     sess_ref.core.close()
     _cleanup_device(dev)
 
-    print(f"  [Calibrated Surprise Cutoffs  ] tau_write={cal_tw:.2f} | tau_filler={cal_tf:.2f} | center_addr=True")
+    print(f"  [Calibrated Cutoffs           ] tau_write={cal_tw:.2f} | tau_filler={cal_tf:.2f} | gate_pop={cal_gp} gate_pk={cal_pk} | center_addr=True")
     print(f"  [Frozen W_stm={w_stm} Floor       ] Acc={floor_hits:2d}/{len(QK1_FACTS)} ({100*floor_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(floor_nlls):.3f} | Base Prose BPB={base_prose_bpb:.4f}")
     print(f"  [Frozen In-Span Ceiling       ] Acc={ceil_hits:2d}/{len(QK1_FACTS)} ({100*ceil_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(ceil_nlls):.3f}", flush=True)
 
@@ -1021,7 +1029,7 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
                         print(
                             f"    [Q-K3 STALE SLIP] {sub} {rel}: predicted={old_v!r} instead of {new_v!r} | "
                             f"ingest(pop={ing.get('top1_pop')},m={ing.get('margin')},pk={ing.get('peak')},veto={ing.get('veto_fired')},ret={ing.get('ret_tok')!r}) | "
-                            f"eval(pop={d['top1_pop']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
+                            f"eval(pop={d['top1_pop']},pk={d['peak']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
                         )
                 elif log_misses:
                     d = s_obj.format_last_diag()
@@ -1030,7 +1038,7 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
                     print(
                         f"    [Q-K3 MISS] {sub} {rel}: predicted={pred_str!r} instead of {new_v!r} | "
                         f"ingest(pop={ing.get('top1_pop')},m={ing.get('margin')},pk={ing.get('peak')},veto={ing.get('veto_fired')}) | "
-                        f"eval(pop={d['top1_pop']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
+                        f"eval(pop={d['top1_pop']},pk={d['peak']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
                     )
                 if len(gens) < 4:
                     g = s_obj.generate(f"Recall: {sub} {rel}", max_new_tokens=6, adapt_enabled=True)
