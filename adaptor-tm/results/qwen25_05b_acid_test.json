@@ -1,0 +1,450 @@
+{
+  "best_tapped_layers": [
+    9,
+    11,
+    13,
+    16,
+    21,
+    22
+  ],
+  "phase0_layer_sweep": {
+    "detect_ms": 298.0,
+    "ranked_layers_ge6": [
+      [
+        16,
+        0.8252
+      ],
+      [
+        11,
+        0.6759
+      ],
+      [
+        9,
+        0.6408
+      ],
+      [
+        22,
+        0.2571
+      ],
+      [
+        13,
+        0.153
+      ],
+      [
+        21,
+        0.1277
+      ],
+      [
+        23,
+        0.1123
+      ],
+      [
+        17,
+        0.0521
+      ],
+      [
+        12,
+        0.0398
+      ],
+      [
+        20,
+        0.0364
+      ],
+      [
+        18,
+        0.0357
+      ],
+      [
+        19,
+        0.0331
+      ]
+    ],
+    "sweep": [
+      {
+        "label": "Blind [12, 18]",
+        "tapped_layers": [
+          12,
+          18
+        ],
+        "slot_bytes": 520,
+        "hits": 0,
+        "total": 6,
+        "acc": 0.0,
+        "mean_nll": 9.8658,
+        "wall_s": 19.0
+      },
+      {
+        "label": "Auto Top-4",
+        "tapped_layers": [
+          9,
+          11,
+          16,
+          22
+        ],
+        "slot_bytes": 1040,
+        "hits": 3,
+        "total": 6,
+        "acc": 0.5,
+        "mean_nll": 2.3954,
+        "wall_s": 19.2
+      },
+      {
+        "label": "Auto Top-6",
+        "tapped_layers": [
+          9,
+          11,
+          13,
+          16,
+          21,
+          22
+        ],
+        "slot_bytes": 1560,
+        "hits": 5,
+        "total": 6,
+        "acc": 0.8333,
+        "mean_nll": 3.1545,
+        "wall_s": 21.2
+      },
+      {
+        "label": "Auto Top-7",
+        "tapped_layers": [
+          9,
+          11,
+          13,
+          16,
+          21,
+          22,
+          23
+        ],
+        "slot_bytes": 1820,
+        "hits": 5,
+        "total": 6,
+        "acc": 0.8333,
+        "mean_nll": 3.1886,
+        "wall_s": 21.7
+      },
+      {
+        "label": "Auto Top-8",
+        "tapped_layers": [
+          9,
+          11,
+          13,
+          16,
+          17,
+          21,
+          22,
+          23
+        ],
+        "slot_bytes": 2080,
+        "hits": 1,
+        "total": 6,
+        "acc": 0.1667,
+        "mean_nll": 9.4054,
+        "wall_s": 23.4
+      }
+    ]
+  },
+  "Q_K1": {
+    "gap_tokens": 2048,
+    "w_stm": 256,
+    "tapped_layers": [
+      9,
+      11,
+      13,
+      16,
+      21,
+      22
+    ],
+    "floor": {
+      "fact_hits": 0,
+      "fact_total": 12,
+      "fact_top1_acc": 0.0,
+      "fact_nll": 10.375,
+      "prose_bpb": 1.0474
+    },
+    "ceiling": {
+      "fact_hits": 12,
+      "fact_total": 12,
+      "fact_top1_acc": 1.0,
+      "fact_nll": 0.221
+    },
+    "post_rope_bug_ablation": {
+      "name": "Ablation: Post-RoPE Bug",
+      "fact_hits": 2,
+      "fact_total": 12,
+      "fact_top1_acc": 0.1667,
+      "fact_nll": 5.682,
+      "base_fact_nll": 10.5448,
+      "prose_bpb": 1.0474,
+      "base_prose_bpb": 1.0474,
+      "prose_delta_bpb": 0.0,
+      "prose_gate_open_pct": 1.9,
+      "slots_written": 1285,
+      "avg_query_us": 75.66,
+      "wall_s": 61.6
+    },
+    "static_cosine_kv": {
+      "name": "Static FP32 Cosine-KV (beta=+2.5)",
+      "fact_hits": 5,
+      "fact_total": 12,
+      "fact_top1_acc": 0.4167,
+      "fact_nll": 3.2499,
+      "prose_bpb": 1.044,
+      "prose_delta_bpb": -0.0034,
+      "slots_written": 1264,
+      "wall_s": 45.0
+    },
+    "adaptor_tm_raw": {
+      "name": "Adaptor-TM Raw Pre-RoPE (0-FP)",
+      "fact_hits": 8,
+      "fact_total": 12,
+      "fact_top1_acc": 0.6667,
+      "fact_nll": 4.3207,
+      "base_fact_nll": 10.4497,
+      "prose_bpb": 1.0542,
+      "base_prose_bpb": 1.0474,
+      "prose_delta_bpb": 0.0068,
+      "prose_gate_open_pct": 6.5,
+      "slots_written": 1285,
+      "avg_query_us": 78.41,
+      "wall_s": 75.7,
+      "sample_generations": [
+        {
+          "prompt": "Recall: Project Kestrel uses database",
+          "target": "DuckDB",
+          "base_gen": "technology to store and retrieve information about the",
+          "adaptor_gen": "technology to store DuckDB data."
+        },
+        {
+          "prompt": "Recall: Analyst Marisol lives in",
+          "target": "Reykjavik",
+          "base_gen": "a country where the exchange rate is",
+          "adaptor_gen": "Reykjavik, Iceland."
+        },
+        {
+          "prompt": "Recall: Vault Calypso assigned code",
+          "target": "terracotta",
+          "base_gen": "to the following function:",
+          "adaptor_gen": "terracotta to the 10"
+        },
+        {
+          "prompt": "Recall: Squad Torrens reports to",
+          "target": "Nadia",
+          "base_gen": "the 10th Battalion,",
+          "adaptor_gen": "the squad leader, who reports to the"
+        },
+        {
+          "prompt": "Recall: Facility Halcyon runs on",
+          "target": "FreeBSD",
+          "base_gen": "a 100% renewable energy",
+          "adaptor_gen": "FreeBSD."
+        },
+        {
+          "prompt": "Recall: Cluster Verbena located in",
+          "target": "Ljubljana",
+          "base_gen": "the eastern part of the state.",
+          "adaptor_gen": "the Ljubljana region of"
+        }
+      ]
+    }
+  },
+  "model": "Qwen/Qwen2.5-0.5B",
+  "params": 494032768,
+  "sha256_before": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+  "sha256_after": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+  "backbone_100pct_frozen": true,
+  "Q_K2": {
+    "static_beta_0": {
+      "label": "Static vpopcntq (beta=0.0)",
+      "heldout_hits": 1,
+      "heldout_acc": 0.1667,
+      "heldout_nll": 3.5255,
+      "all12_hits": 2,
+      "all12_acc": 0.1667,
+      "all12_nll": 3.5364,
+      "clean_prose_bpb": 1.0473,
+      "base_prose_bpb": 1.0474,
+      "prose_fp_delta_bpb": -0.0001,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 517,
+      "wall_s": 37.4
+    },
+    "static_beta_1_5": {
+      "label": "Static vpopcntq (beta=+1.5)",
+      "heldout_hits": 3,
+      "heldout_acc": 0.5,
+      "heldout_nll": 2.5723,
+      "all12_hits": 6,
+      "all12_acc": 0.5,
+      "all12_nll": 2.6604,
+      "clean_prose_bpb": 1.0478,
+      "base_prose_bpb": 1.0474,
+      "prose_fp_delta_bpb": 0.0004,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 517,
+      "wall_s": 39.6
+    },
+    "static_beta_3_0": {
+      "label": "Static vpopcntq (beta=+3.0)",
+      "heldout_hits": 5,
+      "heldout_acc": 0.8333,
+      "heldout_nll": 2.0591,
+      "all12_hits": 8,
+      "all12_acc": 0.6667,
+      "all12_nll": 2.2995,
+      "clean_prose_bpb": 1.0538,
+      "base_prose_bpb": 1.0474,
+      "prose_fp_delta_bpb": 0.0064,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 517,
+      "wall_s": 39.9
+    },
+    "adaptor_tm_learned": {
+      "label": "Adaptor-TM (GateTM+RouteTM ON)",
+      "heldout_hits": 6,
+      "heldout_acc": 1.0,
+      "heldout_nll": 0.7355,
+      "all12_hits": 12,
+      "all12_acc": 1.0,
+      "all12_nll": 0.8713,
+      "clean_prose_bpb": 1.0486,
+      "base_prose_bpb": 1.0474,
+      "prose_fp_delta_bpb": 0.0012,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 12.0,
+      "slots": 583,
+      "wall_s": 65.9
+    }
+  },
+  "Q_K3": {
+    "static_knn_no_retract": {
+      "name": "Static kNN-KV (No Retraction)",
+      "base_forgetting_bpb": 0.0,
+      "dec_hits": 2,
+      "dec_updated_acc": 0.25,
+      "stale_hits": 6,
+      "stale_april_poison_rate": 0.75,
+      "domB_hits": 5,
+      "domB_retention_acc": 0.8333,
+      "domC_hits": 0,
+      "domC_acc": 0.0,
+      "retracted_slots": 0,
+      "active_slots": 460,
+      "sample_generations": [
+        {
+          "prompt": "Recall: Project Apollo uses database",
+          "old": "PostgreSQL",
+          "new": "SQLite",
+          "gen": "SQLite3 targeting modern supers."
+        },
+        {
+          "prompt": "Recall: Analyst Maya lives in",
+          "old": "Seattle",
+          "new": "Denver",
+          "gen": "Seattle, Colorado, and her"
+        },
+        {
+          "prompt": "Recall: Vault Horizon assigned code",
+          "old": "badger",
+          "new": "falcon",
+          "gen": "badger."
+        },
+        {
+          "prompt": "Recall: Squad Griffin reports to",
+          "old": "Arthur",
+          "new": "Elena",
+          "gen": "Elena, the Director of Operations"
+        }
+      ],
+      "snapshot_parity_verified": null,
+      "wall_s": 53.5
+    },
+    "adaptor_tm_neural_veto": {
+      "name": "Adaptor-TM Pure Neural VetoTM",
+      "base_forgetting_bpb": 0.0,
+      "dec_hits": 6,
+      "dec_updated_acc": 0.75,
+      "stale_hits": 0,
+      "stale_april_poison_rate": 0.0,
+      "domB_hits": 6,
+      "domB_retention_acc": 1.0,
+      "domC_hits": 3,
+      "domC_acc": 0.75,
+      "retracted_slots": 32,
+      "active_slots": 425,
+      "sample_generations": [
+        {
+          "prompt": "Recall: Project Apollo uses database",
+          "old": "PostgreSQL",
+          "new": "SQLite",
+          "gen": "SQLite SQLite3"
+        },
+        {
+          "prompt": "Recall: Analyst Maya lives in",
+          "old": "Seattle",
+          "new": "Denver",
+          "gen": "Denver, Colorado."
+        },
+        {
+          "prompt": "Recall: Vault Horizon assigned code",
+          "old": "badger",
+          "new": "falcon",
+          "gen": "birchwood to the"
+        },
+        {
+          "prompt": "Recall: Squad Griffin reports to",
+          "old": "Arthur",
+          "new": "Elena",
+          "gen": "Elena Elena reports to Elena Elena"
+        }
+      ],
+      "snapshot_parity_verified": null,
+      "wall_s": 51.4
+    },
+    "adaptor_tm_tagged_veto": {
+      "name": "Adaptor-TM Entity-Tagged VetoTM",
+      "base_forgetting_bpb": 0.0,
+      "dec_hits": 6,
+      "dec_updated_acc": 0.75,
+      "stale_hits": 0,
+      "stale_april_poison_rate": 0.0,
+      "domB_hits": 6,
+      "domB_retention_acc": 1.0,
+      "domC_hits": 3,
+      "domC_acc": 0.75,
+      "retracted_slots": 32,
+      "active_slots": 425,
+      "sample_generations": [
+        {
+          "prompt": "Recall: Project Apollo uses database",
+          "old": "PostgreSQL",
+          "new": "SQLite",
+          "gen": "SQLite SQLite3"
+        },
+        {
+          "prompt": "Recall: Analyst Maya lives in",
+          "old": "Seattle",
+          "new": "Denver",
+          "gen": "Denver, Colorado."
+        },
+        {
+          "prompt": "Recall: Vault Horizon assigned code",
+          "old": "badger",
+          "new": "falcon",
+          "gen": "birchwood to the"
+        },
+        {
+          "prompt": "Recall: Squad Griffin reports to",
+          "old": "Arthur",
+          "new": "Elena",
+          "gen": "Elena Elena reports to Elena Elena"
+        }
+      ],
+      "snapshot_parity_verified": true,
+      "wall_s": 66.0
+    }
+  }
+}

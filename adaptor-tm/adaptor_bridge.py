@@ -50,8 +50,12 @@ class AdaptStatsC(ctypes.Structure):
         ("writes_count",      ctypes.c_uint64),
         ("dedup_hits",        ctypes.c_uint64),
         ("vetoes_count",      ctypes.c_uint64),
-        ("last_gate_vote",    ctypes.c_int32),
-        ("last_beta_q4",      ctypes.c_int32),
+        ("last_gate_vote",          ctypes.c_int32),
+        ("last_beta_q4",            ctypes.c_int32),
+        ("lsh_index_bytes",         ctypes.c_uint64),
+        ("last_candidates_scanned", ctypes.c_uint64),
+        ("lsh_active",              ctypes.c_uint32),
+        ("lsh_threshold",           ctypes.c_uint32),
     ]
 
 
@@ -77,6 +81,9 @@ def load_adaptor_lib(lib_dir: Path | None = None) -> ctypes.CDLL:
 
     lib.adaptor_destroy.argtypes = [ctypes.c_void_p]
     lib.adaptor_destroy.restype = None
+
+    lib.adaptor_set_lsh.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    lib.adaptor_set_lsh.restype = None
 
     lib.adaptor_reset_bank.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.adaptor_reset_bank.restype = None
@@ -453,7 +460,14 @@ class AdaptorCoreBridge:
             "vetoes_count": int(st.vetoes_count),
             "last_gate_vote": int(st.last_gate_vote),
             "last_beta": round(float(st.last_beta_q4) / 16.0, 3),
+            "lsh_index_bytes": int(st.lsh_index_bytes),
+            "last_candidates_scanned": int(st.last_candidates_scanned),
+            "lsh_active": bool(st.lsh_active),
+            "lsh_threshold": int(st.lsh_threshold),
         }
+
+    def set_lsh(self, threshold: int) -> None:
+        self.lib.adaptor_set_lsh(self.ptr, int(max(0, threshold)))
 
     def save(self, path: str | Path) -> bool:
         return self.lib.adaptor_save(self.ptr, str(path).encode("utf-8")) == 0

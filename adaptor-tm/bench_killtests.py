@@ -426,7 +426,7 @@ def run_k1(
         core = AdaptorCoreBridge(quant.slot_bytes, initial_cap=4096, top_k=top_k)
         core.configure(
             learn_gate=learn_gate, learn_route=learn_route, veto_enabled=1,
-            static_beta=static_beta, min_pop=12, tau_write=tau_write, conflict_pop=40,
+            static_beta=static_beta, min_pop=12, tau_write=tau_write, conflict_pop=48,
         )
         sess = AdaptorStreamSession(
             model, core, addr, quant, w_stm=w_stm, top_k=top_k,

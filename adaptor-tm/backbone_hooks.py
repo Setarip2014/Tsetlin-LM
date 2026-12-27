@@ -616,16 +616,83 @@ class AdaptorStreamSession:
         )
 
 
-# ---------- HuggingFace Qwen2 / Llama Frozen Backend (--backend hf for M5 Pro / RTX 5070 Ti) ----------
+# ---------- HuggingFace Qwen2 / Llama Frozen Backend (CPU / MPS / CUDA) ----------
+
+def _hf_rope_theta(cfg) -> float:
+    rp = getattr(cfg, "rope_parameters", None)
+    if isinstance(rp, dict) and rp.get("rope_theta") is not None:
+        return float(rp["rope_theta"])
+    rs = getattr(cfg, "rope_scaling", None)
+    if isinstance(rs, dict) and rs.get("rope_theta") is not None:
+        return float(rs["rope_theta"])
+    rt = getattr(cfg, "rope_theta", None)
+    if rt is not None:
+        return float(rt)
+    return 1000000.0
+
+
+@torch.no_grad()
+def detect_induction_layers(
+    model,
+    tokenizer,
+    n_tap_layers: int = 7,
+    min_layer: int | None = None,
+) -> tuple[list[int], list[tuple[int, float]]]:
+    """
+    Generic, zero-leakage 1-pass induction-head detector for any frozen HF CausalLM.
+    Runs a single tiny synthetic key-value repetition probe (~0.2s) and ranks layers
+    l >= min_layer by max-head attention onto the repeated value position.
+    """
+    n_layers = int(model.config.num_hidden_layers)
+    lo = (n_layers // 4) if min_layer is None else int(min_layer)
+    device = next(model.parameters()).device
+
+    probe_prefix = "Item alpha has tag"
+    probe_full = "Item alpha has tag cobalt. Item beta has tag quartz. Item gamma has tag bronze. Item alpha has tag"
+    p_pref = tokenizer.encode(probe_prefix, add_special_tokens=False)
+    p_full = tokenizer.encode(probe_full, add_special_tokens=False)
+    val_pos = len(p_pref)
+
+    # Temporarily switch to eager attention if needed to read attention weights cleanly
+    orig_impl = getattr(model.config, "_attn_implementation", None)
+    if orig_impl != "eager" and hasattr(model, "set_attn_implementation"):
+        try:
+            model.set_attn_implementation("eager")
+        except Exception:
+            pass
+    out = model(torch.tensor([p_full], device=device, dtype=torch.long), output_attentions=True)
+    if orig_impl is not None and orig_impl != "eager" and hasattr(model, "set_attn_implementation"):
+        try:
+            model.set_attn_implementation(orig_impl)
+        except Exception:
+            pass
+
+    ranked: list[tuple[float, int]] = []
+    for l, att in enumerate(out.attentions):
+        if l < lo:
+            continue
+        score = float(att[0, :, -1, val_pos].max().item())
+        ranked.append((score, l))
+    ranked.sort(reverse=True)
+    chosen = sorted([l for _, l in ranked[: min(n_tap_layers, len(ranked))]])
+    return chosen, [(l, round(sc, 4)) for sc, l in ranked]
+
 
 class HFAdaptorSession:
     """
-    Frozen HuggingFace Qwen2 / Llama CausalLM wrapper (e.g. Qwen2.5-0.5B / 1.5B on MPS/CUDA).
+    Frozen HuggingFace Qwen2 / Llama CausalLM wrapper (e.g. Qwen2.5-0.5B / 1.5B on CPU/MPS/CUDA).
     Captures exact Pre-RoPE K via self_attn.k_proj, rotates retrieved Top-k K_pre_rope on the fly
-    to anchor offset -W_stm using the model's exact rotary_emb, and injects [K_stm ; RoPE(K_adapt)]
+    to anchor offset -W_stm using the model's exact rope_theta, and injects [K_stm ; RoPE(K_adapt)]
     with additive attention bias [0 ; beta_gate + delta_slot].
 
-    Requires `transformers` installed (on user's MacBook M5 Pro or RTX 5070 Ti desktop).
+    Also supports:
+      - Automatic 1-pass induction-head layer detection (`tapped_layers=None` -> auto-detects Top-K).
+      - Lower-layer drift-free addressing (`addr_layer <= tap0`, strictly untouched by Stage 1 & 2).
+      - StreamingLLM attention-sink preservation (sink_tokens=4) for stable W_stm sliding on Qwen2.
+      - Fast chunked prefill (`prefill_tokens`) with surprise-gated Pre-RoPE KV writing.
+      - Post-RoPE bug ablation (`use_post_rope_bug=True`).
+      - Optional Stage-2 consolidated `DeltaPocket` composition (`delta_pockets`).
+      - Greedy text generation (`generate`) with or without Adaptor-TM.
     """
 
     def __init__(
@@ -635,6 +702,14 @@ class HFAdaptorSession:
         top_k: int = 12,
         device: str = "auto",
         dtype: str = "float16",
+        tapped_layers: list[int] | None = None,
+        n_auto_taps: int = 7,
+        addr_layer: int | None = None,
+        sink_tokens: int = 4,
+        beta_scale: float = 1.0,
+        use_post_rope_bug: bool = False,
+        pretrained_model=None,
+        pretrained_tokenizer=None,
     ):
         from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
 
@@ -656,9 +731,20 @@ class HFAdaptorSession:
         self.dtype = dt
         self.w_stm = int(w_stm)
         self.top_k = int(top_k)
+        self.sink_tokens = max(0, int(sink_tokens))
+        self.beta_scale = float(beta_scale)
+        self.use_post_rope_bug = bool(use_post_rope_bug)
 
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dt).to(dev)
+        self.tokenizer = pretrained_tokenizer if pretrained_tokenizer is not None else AutoTokenizer.from_pretrained(model_id)
+        if pretrained_model is not None:
+            self.model = pretrained_model
+            self.device = next(self.model.parameters()).device
+            self.dtype = next(self.model.parameters()).dtype
+        else:
+            try:
+                self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dt).to(dev)
+            except TypeError:
+                self.model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dt).to(dev)
         self.model.eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
@@ -668,15 +754,21 @@ class HFAdaptorSession:
         self.d_model = int(cfg.hidden_size)
         self.n_heads = int(cfg.num_attention_heads)
         self.n_kv_heads = int(getattr(cfg, "num_key_value_heads", self.n_heads))
-        self.head_dim = self.d_model // self.n_heads
-        self.tapped_layers = sorted(list({self.n_layers // 2, (3 * self.n_layers) // 4}))
+        self.head_dim = int(getattr(cfg, "head_dim", self.d_model // self.n_heads))
+        if tapped_layers is not None:
+            self.tapped_layers = sorted(list(set(int(l) for l in tapped_layers)))
+        else:
+            self.tapped_layers, _ = detect_induction_layers(self.model, self.tokenizer, n_tap_layers=n_auto_taps)
         self.tap0 = self.tapped_layers[0]
-        self.rope_theta = float(getattr(cfg, "rope_theta", 1000000.0))
-        self.inv_freq = build_inv_freq(self.head_dim, theta=self.rope_theta, device=dev)
+        # Address from an untouched lower layer (default 2, strictly <= tap0 -> crisp lexical+local syntax!)
+        self.addr_layer = min(self.tap0, 2 if addr_layer is None else max(0, int(addr_layer)))
+        self.rope_theta = _hf_rope_theta(cfg)
+        self.inv_freq = build_inv_freq(self.head_dim, theta=self.rope_theta, device=self.device)
 
-        self.addressor = DriftFreeAddressor(self.d_model, device=dev)
+        self.addressor = DriftFreeAddressor(self.d_model, device=self.device)
         self.quantizer = KVQuantizer(len(self.tapped_layers), self.n_kv_heads, self.head_dim)
         self.core = AdaptorCoreBridge(self.quantizer.slot_bytes, top_k=top_k)
+        self.calibrator: ExtKVCalibrator | None = None
         self.reset_stm()
 
     def reset_stm(self) -> None:
@@ -699,6 +791,18 @@ class HFAdaptorSession:
         sin = emb.sin().unsqueeze(0).unsqueeze(0).to(x.dtype)
         return (x * cos) + (self._rotate_half(x) * sin)
 
+    def _trim_stm(self, k_stm: torch.Tensor, v_stm: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.w_stm > 0 and k_stm.shape[2] > self.w_stm:
+            s = min(self.sink_tokens, self.w_stm // 4)
+            if s > 0:
+                keep = self.w_stm - s
+                k_stm = torch.cat([k_stm[:, :, :s, :], k_stm[:, :, -keep:, :]], dim=2)
+                v_stm = torch.cat([v_stm[:, :, :s, :], v_stm[:, :, -keep:, :]], dim=2)
+            else:
+                k_stm = k_stm[:, :, -self.w_stm:, :]
+                v_stm = v_stm[:, :, -self.w_stm:, :]
+        return k_stm, v_stm
+
     @torch.no_grad()
     def _run_hf_layer(
         self,
@@ -709,6 +813,7 @@ class HFAdaptorSession:
         beta_gate: float = -12.0,
         delta_slot: torch.Tensor | None = None,
         capture_pre_rope: bool = False,
+        delta_pockets: list[tuple[nn.Module, float]] | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor] | None]:
         layer = self.model.model.layers[layer_idx]
         attn = layer.self_attn
@@ -720,28 +825,33 @@ class HFAdaptorSession:
         k_pre = attn.k_proj(h).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v_raw = attn.v_proj(h).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
-        pos_t = torch.tensor([float(pos_q)], device=self.device, dtype=torch.float32)
+        pos_t = torch.arange(pos_q, pos_q + T, device=self.device, dtype=torch.float32)
         q_rot = self._apply_hf_rope(q_pre, pos_t)
         k_rot = self._apply_hf_rope(k_pre, pos_t)
 
-        cap = (k_pre[0, :, 0, :], v_raw[0, :, 0, :]) if capture_pre_rope else None
+        if capture_pre_rope:
+            k_cap = k_rot[0, :, 0, :] if self.use_post_rope_bug else k_pre[0, :, 0, :]
+            cap = (k_cap, v_raw[0, :, 0, :])
+        else:
+            cap = None
 
         pkv = self.past_kvs[layer_idx]
         if pkv is not None:
             k_stm = torch.cat([pkv[0], k_rot], dim=2)
             v_stm = torch.cat([pkv[1], v_raw], dim=2)
-            if self.w_stm > 0 and k_stm.shape[2] > self.w_stm:
-                k_stm = k_stm[:, :, -self.w_stm:, :]
-                v_stm = v_stm[:, :, -self.w_stm:, :]
+            k_stm, v_stm = self._trim_stm(k_stm, v_stm)
         else:
-            k_stm, v_stm = k_rot, v_raw
+            k_stm, v_stm = self._trim_stm(k_rot, v_raw)
 
         rep = self.n_heads // self.n_kv_heads
-        if ext_kv is not None and ext_kv[0].shape[2] > 0 and beta_gate > -11.5:
+        if ext_kv is not None and ext_kv[0].shape[2] > 0 and beta_gate > -11.5 and T == 1:
             k_ext_in, v_ext_in = ext_kv
             k_len = k_ext_in.shape[2]
-            anchor = torch.full((k_len,), float(pos_q - self.w_stm), device=self.device, dtype=torch.float32)
-            k_ext_rot = self._apply_hf_rope(k_ext_in, anchor)
+            if self.use_post_rope_bug:
+                k_ext_rot = k_ext_in
+            else:
+                anchor = torch.full((k_len,), float(pos_q - self.w_stm), device=self.device, dtype=torch.float32)
+                k_ext_rot = self._apply_hf_rope(k_ext_in, anchor)
             k_all = torch.cat([k_stm, k_ext_rot], dim=2)
             v_all = torch.cat([v_stm, v_ext_in], dim=2)
             if rep > 1:
@@ -749,20 +859,110 @@ class HFAdaptorSession:
                 v_all = v_all.repeat_interleave(rep, dim=1)
             n_stm = k_stm.shape[2]
             bias = torch.zeros((1, 1, 1, n_stm + k_len), device=self.device, dtype=q_rot.dtype)
+            eff_beta = float(beta_gate) * self.beta_scale
             if delta_slot is not None and len(delta_slot) == k_len:
-                bias[0, 0, 0, n_stm:] = float(beta_gate) + delta_slot.to(device=self.device, dtype=q_rot.dtype)
+                bias[0, 0, 0, n_stm:] = eff_beta + delta_slot.to(device=self.device, dtype=q_rot.dtype)
             else:
-                bias[0, 0, 0, n_stm:] = float(beta_gate)
+                bias[0, 0, 0, n_stm:] = eff_beta
             y = F.scaled_dot_product_attention(q_rot, k_all, v_all, attn_mask=bias, is_causal=False)
         else:
             k_use = k_stm.repeat_interleave(rep, dim=1) if rep > 1 else k_stm
             v_use = v_stm.repeat_interleave(rep, dim=1) if rep > 1 else v_stm
-            y = F.scaled_dot_product_attention(q_rot, k_use, v_use, is_causal=False)
+            if T == 1:
+                y = F.scaled_dot_product_attention(q_rot, k_use, v_use, is_causal=False)
+            else:
+                # Exact causal mask over [past_len + T]
+                total_k = k_use.shape[2]
+                past_len = total_k - T
+                mask = torch.zeros((1, 1, T, total_k), device=self.device, dtype=q_rot.dtype)
+                future = torch.triu(torch.ones((T, T), device=self.device, dtype=torch.bool), diagonal=1)
+                mask[:, :, :, past_len:].masked_fill_(future, float("-inf"))
+                y = F.scaled_dot_product_attention(q_rot, k_use, v_use, attn_mask=mask, is_causal=False)
 
         y = y.transpose(1, 2).contiguous().view(B, T, self.d_model)
         x = residual + attn.o_proj(y)
         x = x + layer.mlp(layer.post_attention_layernorm(x))
+        if delta_pockets:
+            for pkt, g in delta_pockets:
+                if str(layer_idx) in pkt.A:
+                    x = x + g * pkt.delta(layer_idx, x)
         return x, (k_stm, v_stm), cap
+
+    @torch.no_grad()
+    def prefill_tokens(
+        self,
+        tok_ids: list[int],
+        chunk_size: int = 64,
+        write_surprise: bool = True,
+        tau_write: float = 2.5,
+        delta_pockets: list[tuple[nn.Module, float]] | None = None,
+    ) -> int:
+        """
+        Fast chunked prefill for long distractor prose streams on CPU/GPU/MPS.
+        Maintains exact sliding W_stm KV cache, exact rolling 0.76 EMA addressing,
+        and writes surprise-gated Pre-RoPE KV slots into the 0-FP C99 arena.
+        Returns number of slots written.
+        """
+        written = 0
+        tap_map = {l: idx for idx, l in enumerate(self.tapped_layers)}
+        n_tok = len(tok_ids)
+        idx = 0
+        while idx < n_tok:
+            ch = tok_ids[idx : min(n_tok, idx + chunk_size)]
+            T = len(ch)
+            pos_start = self.pos
+            x = self.model.model.embed_tokens(torch.tensor([ch], device=self.device, dtype=torch.long))
+            h_addr = x if self.addr_layer == 0 else None
+            for l in range(self.tap0):
+                x, nkv, _ = self._run_hf_layer(l, x, pos_start)
+                self.past_kvs[l] = nkv
+                if l + 1 == self.addr_layer:
+                    h_addr = x
+            h_tap0 = x  # [1, T, d]
+            if h_addr is None:
+                h_addr = h_tap0
+
+            # Update rolling 0.76 EMA across every token in the chunk
+            b_list: list[np.ndarray] = []
+            h_norm = F.normalize(h_addr[0].float(), dim=-1)
+            for t in range(T):
+                self._h_ema = h_norm[t] if self._h_ema is None else (0.76 * self._h_ema + h_norm[t])
+                if write_surprise:
+                    b_list.append(self.addressor.encode(self._h_ema))
+
+            # Capture Pre-RoPE K/V for tapped layers across the chunk
+            cap_k: dict[int, torch.Tensor] = {}
+            cap_v: dict[int, torch.Tensor] = {}
+            xb = h_tap0
+            for l in range(self.tap0, self.n_layers):
+                if write_surprise and l in tap_map:
+                    layer = self.model.model.layers[l]
+                    attn = layer.self_attn
+                    hn = layer.input_layernorm(xb)
+                    kp = attn.k_proj(hn).view(1, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+                    vr = attn.v_proj(hn).view(1, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+                    if self.use_post_rope_bug:
+                        pos_t = torch.arange(pos_start, pos_start + T, device=self.device, dtype=torch.float32)
+                        kp = self._apply_hf_rope(kp, pos_t)
+                    cap_k[l] = kp[0]  # [Hkv, T, hd]
+                    cap_v[l] = vr[0]  # [Hkv, T, hd]
+                xb, nkv, _ = self._run_hf_layer(l, xb, pos_start, delta_pockets=delta_pockets)
+                self.past_kvs[l] = nkv
+
+            if write_surprise and T >= 2:
+                logits = self.model.lm_head(self.model.model.norm(xb))[0]  # [T, V]
+                tgts = torch.tensor(ch[1:], device=self.device, dtype=torch.long)
+                nlls = F.cross_entropy(logits[:-1].float(), tgts, reduction="none").tolist()
+                for t, nll in enumerate(nlls):
+                    if nll >= tau_write:
+                        caps_t = [(cap_k[l][:, t + 1, :], cap_v[l][:, t + 1, :]) for l in self.tapped_layers]
+                        self.core.write(b_list[t], self.quantizer.pack(caps_t))
+                        written += 1
+
+            self.pos += T
+            idx += T
+        self.pending_write = None
+        return written
 
     @torch.no_grad()
     def step(
@@ -774,15 +974,23 @@ class HFAdaptorSession:
         entity_hash: int = 0,
         rel_hash: int = 0,
         score_base: bool = False,
+        probe_when_closed: bool = False,
+        probe_beta: float = 3.0,
+        delta_pockets: list[tuple[nn.Module, float]] | None = None,
     ) -> StepOutcome:
         pos_q = self.pos
         x = self.model.model.embed_tokens(torch.tensor([[int(tok_id)]], device=self.device, dtype=torch.long))
+        h_addr = x if self.addr_layer == 0 else None
         lower_kvs = []
         for l in range(self.tap0):
             x, nkv, _ = self._run_hf_layer(l, x, pos_q)
             lower_kvs.append(nkv)
+            if l + 1 == self.addr_layer:
+                h_addr = x
         h_tap0 = x
-        h_u = F.normalize(h_tap0[0, 0].float(), dim=-1)
+        if h_addr is None:
+            h_addr = h_tap0
+        h_u = F.normalize(h_addr[0, 0].float(), dim=-1)
         self._h_ema = h_u if self._h_ema is None else (0.76 * self._h_ema + h_u)
         b_l = self.addressor.encode(self._h_ema)
 
@@ -797,6 +1005,8 @@ class HFAdaptorSession:
             beta_gate, top1_pop, n_ret = -12.0, 0, 0
 
         ext_kvs = self.quantizer.unpack_batch(raw_kv, n_ret, device=self.device, dtype=self.dtype) if n_ret > 0 else None
+        if ext_kvs is not None and self.calibrator is not None:
+            ext_kvs = [self.calibrator(i, ek, ev) for i, (ek, ev) in enumerate(ext_kvs)]
         delta_t = torch.from_numpy(delta_np) if n_ret > 0 else None
         tap_map = {l: idx for idx, l in enumerate(self.tapped_layers)}
 
@@ -807,7 +1017,10 @@ class HFAdaptorSession:
             xb = h_tap0
             upper_base = []
             for l in range(self.tap0, self.n_layers):
-                xb, nkv, cap = self._run_hf_layer(l, xb, pos_q, capture_pre_rope=(need_capture and l in tap_map))
+                xb, nkv, cap = self._run_hf_layer(
+                    l, xb, pos_q, capture_pre_rope=(need_capture and l in tap_map),
+                    delta_pockets=delta_pockets,
+                )
                 upper_base.append(nkv)
                 if cap is not None:
                     caps.append(cap)
@@ -820,19 +1033,29 @@ class HFAdaptorSession:
             wrote_slot = True
         self.pending_write = None
 
-        if adapt_enabled and n_ret > 0 and beta_gate > -11.5:
+        # Counterfactual probe when GateTM is closed during online learning
+        do_probe = (
+            learn and probe_when_closed and adapt_enabled and target_id is not None
+            and n_ret > 0 and beta_gate <= -11.5 and top1_pop >= 20
+        )
+        run_adapt = (adapt_enabled and n_ret > 0 and beta_gate > -11.5)
+        if run_adapt or do_probe:
+            eff_b = beta_gate if run_adapt else probe_beta
             xa = h_tap0
             upper_adapt = []
             for l in range(self.tap0, self.n_layers):
                 ekv = ext_kvs[tap_map[l]] if (ext_kvs is not None and l in tap_map) else None
                 xa, nkv, _ = self._run_hf_layer(
                     l, xa, pos_q, ext_kv=ekv,
-                    beta_gate=beta_gate if l in tap_map else -12.0,
+                    beta_gate=eff_b if l in tap_map else -12.0,
                     delta_slot=delta_t if l in tap_map else None,
+                    delta_pockets=delta_pockets,
                 )
                 upper_adapt.append(nkv)
-            logits_adapt = self.model.lm_head(self.model.model.norm(xa))[0, 0]
+            logits_probe = self.model.lm_head(self.model.model.norm(xa))[0, 0]
+            logits_adapt = logits_probe if run_adapt else logits_base
         else:
+            logits_probe = logits_base
             logits_adapt = logits_base
             upper_adapt = upper_base
 
@@ -850,8 +1073,44 @@ class HFAdaptorSession:
             if logits_adapt is not None:
                 nll_adapt = float(F.cross_entropy(logits_adapt.unsqueeze(0).float(), tgt).item())
             if learn and adapt_enabled:
-                fb_flags = self.core.feedback(b_l, ret_ids, top1_pop, nll_base, nll_adapt, entity_hash, rel_hash)
+                nll_fb = (
+                    float(F.cross_entropy(logits_probe.unsqueeze(0).float(), tgt).item())
+                    if do_probe and logits_probe is not None
+                    else nll_adapt
+                )
+                fb_flags = self.core.feedback(b_l, ret_ids, top1_pop, nll_base, nll_fb, entity_hash, rel_hash)
                 if fb_flags & AD_FB_SHOULD_WRITE:
                     self.pending_write = (b_l.copy(), entity_hash, rel_hash, bool(fb_flags & 0x02))
 
         return StepOutcome(nll_base, nll_adapt, n_ret, top1_pop, beta_gate, pred_base, pred_adapt, fb_flags, wrote_slot)
+
+    @torch.no_grad()
+    def generate(
+        self,
+        prompt_text: str,
+        max_new_tokens: int = 16,
+        adapt_enabled: bool = True,
+        delta_pockets: list[tuple[nn.Module, float]] | None = None,
+        stop_strings: tuple[str, ...] = ("\n", "."),
+    ) -> str:
+        """Greedy decoding from a fresh STM window, with or without Adaptor-TM / Stage-2 pockets."""
+        self.reset_stm()
+        ids = self.tokenizer.encode(prompt_text, add_special_tokens=False)
+        if not ids:
+            return ""
+        for j in range(len(ids) - 1):
+            self.step(ids[j], target_id=None, learn=False, adapt_enabled=adapt_enabled, delta_pockets=delta_pockets)
+        cur = ids[-1]
+        gen_ids: list[int] = []
+        eos_id = getattr(self.tokenizer, "eos_token_id", None)
+        for _ in range(max_new_tokens):
+            out = self.step(cur, target_id=None, learn=False, adapt_enabled=adapt_enabled, delta_pockets=delta_pockets)
+            nxt = out.top1_pred_adapt if adapt_enabled else out.top1_pred_base
+            if eos_id is not None and nxt == eos_id:
+                break
+            gen_ids.append(nxt)
+            text = self.tokenizer.decode(gen_ids, skip_special_tokens=True)
+            if any(s in text for s in stop_strings):
+                break
+            cur = nxt
+        return self.tokenizer.decode(gen_ids, skip_special_tokens=True)
