@@ -59,6 +59,33 @@ class AdaptStatsC(ctypes.Structure):
     ]
 
 
+class AdaptQueryDiagC(ctypes.Structure):
+    _fields_ = [
+        ("top1_pop",            ctypes.c_int32),
+        ("top2_pop",            ctypes.c_int32),
+        ("top8_pop",            ctypes.c_int32),
+        ("margin",              ctypes.c_int32),
+        ("peak",                ctypes.c_int32),
+        ("n_cand",              ctypes.c_int32),
+        ("n_ret",               ctypes.c_int32),
+        ("gate_vote",           ctypes.c_int32),
+        ("eff_gate_vote",       ctypes.c_int32),
+        ("beta_q4",             ctypes.c_int32),
+        ("gate_branch",         ctypes.c_int32),
+        ("top1_utility",        ctypes.c_int32),
+        ("top1_id",             ctypes.c_uint32),
+        ("top1_episode_id",     ctypes.c_uint32),
+        ("top1_tok_id",         ctypes.c_uint32),
+        ("isolated_episode_id", ctypes.c_uint32),
+        ("top1_flags",          ctypes.c_uint16),
+        ("top1_session_id",     ctypes.c_uint16),
+        ("top1_active",         ctypes.c_uint8),
+        ("pad",                 ctypes.c_uint8 * 3),
+        ("gate_pos_updates",    ctypes.c_uint64),
+        ("gate_neg_updates",    ctypes.c_uint64),
+    ]
+
+
 def load_adaptor_lib(lib_dir: Path | None = None) -> ctypes.CDLL:
     here = lib_dir or Path(__file__).resolve().parent
     is_mac = platform.system() == "Darwin"
@@ -84,6 +111,30 @@ def load_adaptor_lib(lib_dir: Path | None = None) -> ctypes.CDLL:
 
     lib.adaptor_set_lsh.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     lib.adaptor_set_lsh.restype = None
+
+    lib.adaptor_set_episode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    lib.adaptor_set_episode.restype = None
+
+    lib.adaptor_set_episode_isolation.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.adaptor_set_episode_isolation.restype = None
+
+    lib.adaptor_set_slot_tok.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+    lib.adaptor_set_slot_tok.restype = None
+
+    lib.adaptor_last_query_diag.argtypes = [ctypes.c_void_p, ctypes.POINTER(AdaptQueryDiagC)]
+    lib.adaptor_last_query_diag.restype = None
+
+    lib.adaptor_slot_info.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint16),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_int16),
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
+    lib.adaptor_slot_info.restype = ctypes.c_int
 
     lib.adaptor_reset_bank.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.adaptor_reset_bank.restype = None
@@ -414,6 +465,7 @@ class AdaptorCoreBridge:
         entity_hash: int = 0,
         rel_hash: int = 0,
         force_retract: bool = False,
+        tok_id: int = 0,
     ) -> int:
         b_c = np.ascontiguousarray(b_l, dtype=np.uint64)
         kv_c = np.ascontiguousarray(kv_payload, dtype=np.uint8)
@@ -425,7 +477,80 @@ class AdaptorCoreBridge:
             int(rel_hash) & 0xFFFFFFFF,
             1 if force_retract else 0,
         )
-        return int(sid)
+        sid_i = int(sid)
+        if tok_id and sid_i != 0xFFFFFFFF:
+            self.lib.adaptor_set_slot_tok(self.ptr, sid_i, int(tok_id) & 0xFFFFFFFF)
+        return sid_i
+
+    def set_episode(self, episode_id: int) -> None:
+        ep = int(episode_id) & 0xFFFFFFFF
+        self._cur_episode = ep
+        if ep > getattr(self, "_max_episode", 0):
+            self._max_episode = ep
+        self.lib.adaptor_set_episode(self.ptr, ep)
+
+    def next_episode(self) -> int:
+        nxt = getattr(self, "_max_episode", 0) + 1
+        self.set_episode(nxt)
+        return nxt
+
+    def set_episode_isolation(self, enabled: bool) -> None:
+        self.lib.adaptor_set_episode_isolation(self.ptr, 1 if enabled else 0)
+
+    def set_slot_tok(self, slot_id: int, tok_id: int) -> None:
+        self.lib.adaptor_set_slot_tok(self.ptr, int(slot_id), int(tok_id) & 0xFFFFFFFF)
+
+    def last_query_diag(self) -> dict:
+        d = AdaptQueryDiagC()
+        self.lib.adaptor_last_query_diag(self.ptr, ctypes.byref(d))
+        branch_names = {0: "static", 1: "cold_start", 2: "learned"}
+        return {
+            "top1_pop": int(d.top1_pop),
+            "top2_pop": int(d.top2_pop),
+            "top8_pop": int(d.top8_pop),
+            "margin": int(d.margin),
+            "peak": int(d.peak),
+            "n_cand": int(d.n_cand),
+            "n_ret": int(d.n_ret),
+            "gate_vote": int(d.gate_vote),
+            "eff_gate_vote": int(d.eff_gate_vote),
+            "beta": round(float(d.beta_q4) / 16.0, 3),
+            "gate_branch": branch_names.get(int(d.gate_branch), str(d.gate_branch)),
+            "gate_pos_updates": int(d.gate_pos_updates),
+            "gate_neg_updates": int(d.gate_neg_updates),
+            "top1_id": int(d.top1_id),
+            "top1_episode_id": int(d.top1_episode_id),
+            "top1_tok_id": int(d.top1_tok_id),
+            "top1_active": bool(d.top1_active),
+            "top1_flags": int(d.top1_flags),
+            "top1_utility": int(d.top1_utility),
+            "top1_session_id": int(d.top1_session_id),
+            "isolated_episode_id": int(d.isolated_episode_id),
+        }
+
+    def slot_info(self, slot_id: int) -> dict | None:
+        act = ctypes.c_uint8(0)
+        flg = ctypes.c_uint16(0)
+        ep = ctypes.c_uint32(0)
+        tk = ctypes.c_uint32(0)
+        ut = ctypes.c_int16(0)
+        ss = ctypes.c_uint16(0)
+        rc = self.lib.adaptor_slot_info(
+            self.ptr, int(slot_id),
+            ctypes.byref(act), ctypes.byref(flg), ctypes.byref(ep),
+            ctypes.byref(tk), ctypes.byref(ut), ctypes.byref(ss),
+        )
+        if rc != 0:
+            return None
+        return {
+            "slot_id": int(slot_id),
+            "active": bool(act.value),
+            "flags": int(flg.value),
+            "episode_id": int(ep.value),
+            "tok_id": int(tk.value),
+            "utility": int(ut.value),
+            "session_id": int(ss.value),
+        }
 
     def retract_slot(self, slot_id: int) -> None:
         self.lib.adaptor_retract_slot(self.ptr, int(slot_id))

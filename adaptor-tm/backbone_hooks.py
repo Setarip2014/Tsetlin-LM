@@ -673,6 +673,9 @@ def detect_induction_layers(
             continue
         score = float(att[0, :, -1, val_pos].max().item())
         ranked.append((score, l))
+    del out
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     ranked.sort(reverse=True)
     chosen = sorted([l for _, l in ranked[: min(n_tap_layers, len(ranked))]])
     return chosen, [(l, round(sc, 4)) for sc, l in ranked]
@@ -723,9 +726,17 @@ class HFAdaptorSession:
         else:
             dev = torch.device(device)
 
-        dt = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[dtype]
-        if dev.type == "cpu" and dt == torch.float16:
-            dt = torch.float32
+        if dtype == "auto":
+            if dev.type == "cuda":
+                dt = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            elif dev.type == "mps":
+                dt = torch.bfloat16
+            else:
+                dt = torch.float32
+        else:
+            dt = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[dtype]
+            if dev.type == "cpu" and dt == torch.float16:
+                dt = torch.float32
 
         self.device = dev
         self.dtype = dt
@@ -776,6 +787,19 @@ class HFAdaptorSession:
         self.past_kvs: list[tuple[torch.Tensor, torch.Tensor] | None] = [None] * self.n_layers
         self.pending_write: tuple[np.ndarray, int, int, bool] | None = None
         self._h_ema: torch.Tensor | None = None
+
+    def new_episode(self, reset_ema: bool = True, reset_stm: bool = False) -> int:
+        """
+        Mark a hard episode/turn boundary: drops any dangling pending_write from the
+        previous episode, optionally resets EMA/STM so the next episode starts clean,
+        and advances the 0-FP C99 episode_id used for Top-k retrieval isolation.
+        """
+        self.pending_write = None
+        if reset_stm:
+            self.reset_stm()
+        elif reset_ema:
+            self._h_ema = None
+        return self.core.next_episode()
 
     @staticmethod
     def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -956,7 +980,7 @@ class HFAdaptorSession:
                 for t, nll in enumerate(nlls):
                     if nll >= tau_write:
                         caps_t = [(cap_k[l][:, t + 1, :], cap_v[l][:, t + 1, :]) for l in self.tapped_layers]
-                        self.core.write(b_list[t], self.quantizer.pack(caps_t))
+                        self.core.write(b_list[t], self.quantizer.pack(caps_t), tok_id=int(ch[t + 1]))
                         written += 1
 
             self.pos += T
@@ -977,6 +1001,7 @@ class HFAdaptorSession:
         probe_when_closed: bool = False,
         probe_beta: float = 3.0,
         delta_pockets: list[tuple[nn.Module, float]] | None = None,
+        suppress_sids: set[int] | None = None,
     ) -> StepOutcome:
         pos_q = self.pos
         x = self.model.model.embed_tokens(torch.tensor([[int(tok_id)]], device=self.device, dtype=torch.long))
@@ -998,6 +1023,9 @@ class HFAdaptorSession:
         if adapt_enabled:
             ret_ids, _, delta_np, raw_kv, beta_gate, top1_pop = self.core.query(b_l, top_k=self.top_k)
             n_ret = int(len(ret_ids))
+            if suppress_sids and n_ret > 0 and int(ret_ids[0]) in suppress_sids:
+                # Top-1 retrieved slot was already emitted earlier in this generation -> avoid KV echo loop
+                beta_gate = -12.0
         else:
             ret_ids = np.zeros(0, dtype=np.uint32)
             delta_np = np.zeros(0, dtype=np.float32)
@@ -1029,7 +1057,11 @@ class HFAdaptorSession:
         wrote_slot = False
         if self.pending_write is not None and len(caps) == len(self.tapped_layers):
             prev_b, prev_eh, prev_rh, prev_force = self.pending_write
-            self.core.write(prev_b, self.quantizer.pack(caps), entity_hash=prev_eh, rel_hash=prev_rh, force_retract=prev_force)
+            self.core.write(
+                prev_b, self.quantizer.pack(caps),
+                entity_hash=prev_eh, rel_hash=prev_rh, force_retract=prev_force,
+                tok_id=int(tok_id),
+            )
             wrote_slot = True
         self.pending_write = None
 
@@ -1084,6 +1116,13 @@ class HFAdaptorSession:
 
         return StepOutcome(nll_base, nll_adapt, n_ret, top1_pop, beta_gate, pred_base, pred_adapt, fb_flags, wrote_slot)
 
+    def format_last_diag(self) -> dict:
+        """Returns 0-FP C99 last_query_diag enriched with decoded top-1 retrieved token string."""
+        d = self.core.last_query_diag()
+        tid = d.get("top1_tok_id", 0)
+        d["retrieved_tok"] = self.tokenizer.decode([tid]) if (d["n_cand"] > 0 and tid > 0) else ""
+        return d
+
     @torch.no_grad()
     def generate(
         self,
@@ -1095,6 +1134,7 @@ class HFAdaptorSession:
     ) -> str:
         """Greedy decoding from a fresh STM window, with or without Adaptor-TM / Stage-2 pockets."""
         self.reset_stm()
+        self.last_gen_diag: dict | None = None
         ids = self.tokenizer.encode(prompt_text, add_special_tokens=False)
         if not ids:
             return ""
@@ -1102,9 +1142,19 @@ class HFAdaptorSession:
             self.step(ids[j], target_id=None, learn=False, adapt_enabled=adapt_enabled, delta_pockets=delta_pockets)
         cur = ids[-1]
         gen_ids: list[int] = []
+        used_sids: set[int] = set()
         eos_id = getattr(self.tokenizer, "eos_token_id", None)
-        for _ in range(max_new_tokens):
-            out = self.step(cur, target_id=None, learn=False, adapt_enabled=adapt_enabled, delta_pockets=delta_pockets)
+        for step_i in range(max_new_tokens):
+            out = self.step(
+                cur, target_id=None, learn=False, adapt_enabled=adapt_enabled,
+                delta_pockets=delta_pockets, suppress_sids=used_sids if adapt_enabled else None,
+            )
+            if adapt_enabled:
+                d = self.format_last_diag()
+                if step_i == 0:
+                    self.last_gen_diag = d
+                if out.beta_gate > -11.5 and d["n_cand"] > 0:
+                    used_sids.add(int(d["top1_id"]))
             nxt = out.top1_pred_adapt if adapt_enabled else out.top1_pred_base
             if eos_id is not None and nxt == eos_id:
                 break

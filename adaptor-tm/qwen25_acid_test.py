@@ -279,7 +279,7 @@ class StaticHFCosineKV:
     def write(self, h_ema: torch.Tensor, caps: list[tuple[torch.Tensor, torch.Tensor]]) -> None:
         u = F.normalize(h_ema.detach().float().cpu(), dim=-1)
         self.keys.append(u)
-        self.kvs.append([(k.detach().clone(), v.detach().clone()) for k, v in caps])
+        self.kvs.append([(k.detach().cpu().clone(), v.detach().cpu().clone()) for k, v in caps])
         self._dirty = True
 
     def retrieve(self, h_ema: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]] | None:
@@ -436,46 +436,120 @@ class StaticHFCosineKV:
         return (tot_nats / math.log(2.0)) / max(1, tot_bytes)
 
 
+# ---------- Helper: Clean Device/Dtype Resolution & Fact Episode Ingestion ----------
+
+def _resolve_device_dtype(device: str, dtype: str) -> tuple[torch.device, torch.dtype, str]:
+    if device == "auto":
+        if torch.cuda.is_available():
+            dev = torch.device("cuda")
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            dev = torch.device("mps")
+        else:
+            dev = torch.device("cpu")
+    else:
+        dev = torch.device(device)
+
+    if dtype == "auto":
+        if dev.type == "cuda":
+            dt_str = "bfloat16" if torch.cuda.is_bf16_supported() else "float16"
+        elif dev.type == "mps":
+            dt_str = "bfloat16"
+        else:
+            dt_str = "float32"
+    else:
+        dt_str = dtype
+    dt = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[dt_str]
+    if dev.type == "cpu" and dt == torch.float16:
+        dt, dt_str = torch.float32, "float32"
+    return dev, dt, dt_str
+
+
+def _cleanup_device(dev: torch.device) -> None:
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
+
+
+def _ingest_fact_seq(
+    sess: HFAdaptorSession,
+    tok,
+    sub: str,
+    rel: str,
+    val: str,
+    episode_isolate: bool = True,
+    entity_hash: int = 0,
+    rel_hash: int = 0,
+    probe_when_closed: bool = False,
+    probe_beta: float = 3.0,
+) -> None:
+    pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
+    seq = pf + vids + eids
+    if episode_isolate:
+        sess.new_episode(reset_ema=True, reset_stm=False)
+    for j in range(len(seq)):
+        tgt = seq[j + 1] if (j + 1 < len(seq)) else None
+        is_val = (j == len(pf) - 1)
+        sess.step(
+            seq[j],
+            target_id=tgt,
+            learn=(tgt is not None),
+            adapt_enabled=True,
+            entity_hash=entity_hash if is_val else 0,
+            rel_hash=rel_hash if is_val else 0,
+            probe_when_closed=probe_when_closed,
+            probe_beta=probe_beta,
+        )
+    sess.pending_write = None
+
+
 # ---------- Phase 0: Automatic 1-Pass Induction-Head Discovery & Layer Sweep ----------
 
-def run_layer_sweep(model, tok, w_stm: int = 256) -> tuple[list[int], dict]:
+def run_layer_sweep(model, tok, model_id: str, w_stm: int = 256, episode_isolate: bool = True) -> tuple[list[int], dict]:
+    n_layers = int(model.config.num_hidden_layers)
+    n_q = int(model.config.num_attention_heads)
+    n_kv = int(getattr(model.config, "num_key_value_heads", n_q))
+    min_l = max(4, n_layers // 4)
+    blind_pair = [n_layers // 2, (3 * n_layers) // 4]
+    dev = next(model.parameters()).device
+
     print("\n" + "=" * 78)
-    print("  PHASE 0: Qwen2.5-0.5B 1-Pass Automatic Induction-Head Discovery (L=24, GQA 14Q/2KV)")
+    print(f"  PHASE 0: {model_id} 1-Pass Induction-Head Discovery (L={n_layers}, GQA {n_q}Q/{n_kv}KV)")
     print("=" * 78)
     t_det = time.perf_counter()
-    auto7, ranked = detect_induction_layers(model, tok, n_tap_layers=7, min_layer=6)
+    auto7, ranked = detect_induction_layers(model, tok, n_tap_layers=7, min_layer=min_l)
     det_ms = (time.perf_counter() - t_det) * 1000.0
-    print(f"  1-pass generic KV induction detector ({det_ms:.0f} ms) top-10 layers (l>=6): {ranked[:10]}")
+    print(f"  1-pass generic KV induction detector ({det_ms:.0f} ms) top-10 layers (l>={min_l}): {ranked[:10]}")
     auto4 = sorted([l for l, _ in ranked[:4]])
     auto6 = sorted([l for l, _ in ranked[:6]])
     auto8 = sorted([l for l, _ in ranked[:8]])
 
     candidates = [
-        ("Blind [12, 18]",  [12, 18]),
-        ("Auto Top-4",      auto4),
-        ("Auto Top-6",      auto6),
-        ("Auto Top-7",      auto7),
-        ("Auto Top-8",      auto8),
+        (f"Blind {blind_pair}", blind_pair),
+        ("Auto Top-4",          auto4),
+        ("Auto Top-6",          auto6),
+        ("Auto Top-7",          auto7),
+        ("Auto Top-8",          auto8),
     ]
     probe_facts = QK1_FACTS[:6]
     filler = build_filler_tokens(tok, 512, offset=0)
     results = []
-    best_cfg = auto7
+    best_cfg = auto6
     best_score = -1e9
 
     for cname, taps in candidates:
         t0 = time.perf_counter()
         sess = HFAdaptorSession(
-            "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+            model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=2.2)
         for idx, (sub, rel, val) in enumerate(probe_facts):
-            pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
-            seq = pf + vids + eids
-            for j in range(len(seq) - 1):
-                sess.step(seq[j], target_id=seq[j + 1], learn=True, adapt_enabled=True)
+            _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
+            sess.core.set_episode(0)
+            sess._h_ema = None
             sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.2)
+        sess.core.set_episode(0)
+        sess._h_ema = None
         sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=2.8)
 
         hits = 0
@@ -492,6 +566,7 @@ def run_layer_sweep(model, tok, w_stm: int = 256) -> tuple[list[int], dict]:
         mean_nll = float(np.mean(nlls))
         slot_b = sess.quantizer.slot_bytes
         sess.core.close()
+        _cleanup_device(dev)
         rec = {
             "label": cname,
             "tapped_layers": taps,
@@ -504,7 +579,7 @@ def run_layer_sweep(model, tok, w_stm: int = 256) -> tuple[list[int], dict]:
         }
         results.append(rec)
         print(
-            f"  [{cname:14s}] taps={str(taps):32s} | slot={slot_b:4d}B | Acc={hits}/{len(probe_facts)} ({rec['acc']*100:5.1f}%) | "
+            f"  [{cname:16s}] taps={str(taps):32s} | slot={slot_b:4d}B | Acc={hits}/{len(probe_facts)} ({rec['acc']*100:5.1f}%) | "
             f"Mean NLL={mean_nll:6.3f} | {rec['wall_s']:.1f}s",
             flush=True,
         )
@@ -514,20 +589,21 @@ def run_layer_sweep(model, tok, w_stm: int = 256) -> tuple[list[int], dict]:
             best_cfg = taps
 
     print(f"  --> Selected best raw Pre-RoPE tap layers: {best_cfg}", flush=True)
-    return best_cfg, {"detect_ms": round(det_ms, 1), "ranked_layers_ge6": ranked[:12], "sweep": results}
+    return best_cfg, {"detect_ms": round(det_ms, 1), "min_layer": min_l, "ranked_layers": ranked[:12], "sweep": results}
 
 
-# ---------- Phase 1 (Q-K1): 2,048-Token Buried Unseen Facts ----------
+# ---------- Phase 1 (Q-K1): Long-Gap Buried Unseen Facts ----------
 
-def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 2048) -> dict:
+def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_tokens: int = 2048, episode_isolate: bool = True) -> dict:
+    dev = next(model.parameters()).device
     print("\n" + "=" * 78)
-    print(f"  PHASE 1 (Q-K1): Real Qwen2.5-0.5B Buried Unseen Facts (gap={gap_tokens}t, W_stm={w_stm}, taps={taps})")
+    print(f"  PHASE 1 (Q-K1): {model_id} Buried Unseen Facts (gap={gap_tokens}t, W_stm={w_stm}, taps={taps}, ep_iso={episode_isolate})")
     print("=" * 78)
     filler = build_filler_tokens(tok, gap_tokens, offset=2)
 
     # 1. Frozen Floor (W_stm=256, zero memory) & Gold In-Span Ceiling (~180t in-context)
     sess_ref = HFAdaptorSession(
-        "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+        model_id, w_stm=w_stm, top_k=12,
         tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
     floor_hits = 0
@@ -536,7 +612,6 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
     ceil_nlls = []
     for sub, rel, val in QK1_FACTS:
         pf, vids, eids, pq = encode_fact_parts(tok, sub, rel, val)
-        # Floor: query alone after STM flush (fact is >2000t behind W_stm=256!)
         sess_ref.reset_stm()
         for j in range(len(pq) - 1):
             sess_ref.step(pq[j], target_id=None, learn=False, adapt_enabled=False)
@@ -545,7 +620,6 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
             floor_hits += 1
         floor_nlls.append(of.nll_base)
 
-        # Ceiling: fact + 120 filler tokens + query all inside W_stm=256
         sess_ref.reset_stm()
         in_ctx = pf + vids + eids + build_filler_tokens(tok, 100, offset=1) + pq
         sess_ref.prefill_tokens(in_ctx[:-1], chunk_size=64, write_surprise=False)
@@ -556,25 +630,28 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
 
     _, base_prose_bpb, _ = eval_clean_prose_bpb(sess_ref, CLEAN_PROSE_EVAL, adapt_enabled=False)
     sess_ref.core.close()
+    _cleanup_device(dev)
 
-    print(f"  [Frozen Qwen2.5 W_stm={w_stm} Floor] Acc={floor_hits:2d}/{len(QK1_FACTS)} ({100*floor_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(floor_nlls):.3f} | Base Prose BPB={base_prose_bpb:.4f}")
-    print(f"  [Frozen Qwen2.5 In-Span Ceiling ] Acc={ceil_hits:2d}/{len(QK1_FACTS)} ({100*ceil_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(ceil_nlls):.3f}", flush=True)
+    print(f"  [Frozen W_stm={w_stm} Floor       ] Acc={floor_hits:2d}/{len(QK1_FACTS)} ({100*floor_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(floor_nlls):.3f} | Base Prose BPB={base_prose_bpb:.4f}")
+    print(f"  [Frozen In-Span Ceiling       ] Acc={ceil_hits:2d}/{len(QK1_FACTS)} ({100*ceil_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(ceil_nlls):.3f}", flush=True)
 
     # 2. Adaptor-TM Raw Zero-Shot Pre-RoPE (0-FP) AND Post-RoPE Bug Ablation
     def eval_adaptor_variant(name: str, use_post_rope_bug: bool, collect_gens: bool = False) -> dict:
         t0 = time.perf_counter()
         sess = HFAdaptorSession(
-            "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+            model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, use_post_rope_bug=use_post_rope_bug,
             pretrained_model=model, pretrained_tokenizer=tok,
         )
+        sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=1, static_beta=3.0, min_pop=12, tau_write=2.2)
         for idx, (sub, rel, val) in enumerate(QK1_FACTS):
-            pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
-            seq = pf + vids + eids
-            for j in range(len(seq) - 1):
-                sess.step(seq[j], target_id=seq[j + 1], learn=True, adapt_enabled=True)
+            _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
+            sess.core.set_episode(0)
+            sess._h_ema = None
             sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.5)
+        sess.core.set_episode(0)
+        sess._h_ema = None
         sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=2.8)
 
         hits = 0
@@ -602,6 +679,7 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
         ad_prose_bpb, b_prose_bpb, open_pct = eval_clean_prose_bpb(sess, CLEAN_PROSE_EVAL, adapt_enabled=True)
         st = sess.core.stats()
         sess.core.close()
+        _cleanup_device(dev)
         wall = time.perf_counter() - t0
         res = {
             "name": name,
@@ -635,7 +713,7 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
     # 3. Static FP32 Cosine-KV Non-Strawman Baseline
     t0_cos = time.perf_counter()
     sess_cos = HFAdaptorSession(
-        "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+        model_id, w_stm=w_stm, top_k=12,
         tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
     cos_kv = StaticHFCosineKV(sess_cos, top_k=12, fixed_beta=2.5)
@@ -650,6 +728,7 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
         cos_nlls.append(nll)
     cos_prose_bpb = cos_kv.eval_prose_bpb(CLEAN_PROSE_EVAL)
     sess_cos.core.close()
+    _cleanup_device(dev)
     res_cos = {
         "name": "Static FP32 Cosine-KV (beta=+2.5)",
         "fact_hits": cos_hits,
@@ -669,7 +748,7 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
     )
 
     if res_adaptor.get("sample_generations"):
-        print("\n  --- Sample Greedy English Generations (Buried 2,048+ tokens past W_stm=256!) ---")
+        print(f"\n  --- Sample Greedy English Generations (Buried {gap_tokens}+ tokens past W_stm={w_stm}!) ---")
         for g in res_adaptor["sample_generations"]:
             print(f"    Prompt: {g['prompt']!r} (target={g['target']!r})")
             print(f"      Frozen Base : {g['base_gen']!r}")
@@ -679,6 +758,7 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
         "gap_tokens": gap_tokens,
         "w_stm": w_stm,
         "tapped_layers": taps,
+        "episode_isolate": episode_isolate,
         "floor": {"fact_hits": floor_hits, "fact_total": len(QK1_FACTS), "fact_top1_acc": round(floor_hits / len(QK1_FACTS), 4), "fact_nll": round(float(np.mean(floor_nlls)), 4), "prose_bpb": round(base_prose_bpb, 4)},
         "ceiling": {"fact_hits": ceil_hits, "fact_total": len(QK1_FACTS), "fact_top1_acc": round(ceil_hits / len(QK1_FACTS), 4), "fact_nll": round(float(np.mean(ceil_nlls)), 4)},
         "post_rope_bug_ablation": res_post_rope,
@@ -689,29 +769,35 @@ def run_qk1(model, tok, taps: list[int], w_stm: int = 256, gap_tokens: int = 204
 
 # ---------- Phase 2 (Q-K2): GateTM + RouteTM Online Learning vs Hostile Distractors ----------
 
-def run_qk2(model, tok, taps: list[int], w_stm: int = 256) -> dict:
+def run_qk2(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episode_isolate: bool = True) -> dict:
+    dev = next(model.parameters()).device
     print("\n" + "=" * 78)
-    print(f"  PHASE 2 (Q-K2): Real Qwen2.5-0.5B GateTM + RouteTM Learning vs 36 Hostile Distractors")
+    print(f"  PHASE 2 (Q-K2): {model_id} GateTM + RouteTM Learning vs 36 Hostile Distractors")
     print("=" * 78)
     filler_bg = build_filler_tokens(tok, 512, offset=4)
 
     def eval_variant(label: str, learn_gate: int, learn_route: int, static_beta: float, do_online_adapt: bool) -> dict:
         t0 = time.perf_counter()
         sess = HFAdaptorSession(
-            "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+            model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(
             learn_gate=learn_gate, learn_route=learn_route, veto_enabled=0,
             static_beta=static_beta, min_pop=12, tau_write=2.2,
         )
-        # Ingest all 36 hostile near-collision distractors + 12 true facts + background prose (chunked prefill -> 5x faster, exact same Pre-RoPE KVs!)
+        # Ingest all 36 hostile near-collision distractors + 12 true facts + background prose
         for idx, (sub, rel, val) in enumerate(QK2_DISTRACTORS + QK1_FACTS):
             pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
             seq = pf + vids + eids
+            if episode_isolate:
+                sess.new_episode(reset_ema=True, reset_stm=False)
             sess.prefill_tokens(seq, chunk_size=len(seq), write_surprise=True, tau_write=2.2)
             if idx % 4 == 3:
                 sess.reset_stm()
+        sess.core.set_episode(0)
+        sess._h_ema = None
         sess.prefill_tokens(filler_bg, chunk_size=64, write_surprise=True, tau_write=2.8)
 
         # Online 1-bit counterfactual adaptation ONLY on facts[0:6] + disjoint CLEAN_PROSE_TRAIN
@@ -749,6 +835,7 @@ def run_qk2(model, tok, taps: list[int], w_stm: int = 256) -> dict:
         ad_bpb, base_bpb, open_prose = eval_clean_prose_bpb(sess, CLEAN_PROSE_EVAL, adapt_enabled=True)
         st = sess.core.stats()
         sess.core.close()
+        _cleanup_device(dev)
         res = {
             "label": label,
             "heldout_hits": held_hits,
@@ -783,9 +870,10 @@ def run_qk2(model, tok, taps: list[int], w_stm: int = 256) -> dict:
 
 # ---------- Phase 3 (Q-K3): April -> Dec Reversals + Cross-Session ADT1 Snapshot ----------
 
-def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
+def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episode_isolate: bool = True) -> dict:
+    dev = next(model.parameters()).device
     print("\n" + "=" * 78)
-    print(f"  PHASE 3 (Q-K3): Real Qwen2.5-0.5B Continual A->B->C + April->Dec Reversals + ADT1 Snapshot")
+    print(f"  PHASE 3 (Q-K3): {model_id} Continual A->B->C + April->Dec Reversals + ADT1 Snapshot")
     print("=" * 78)
     april_facts = [(s, r, old_v) for s, r, old_v, _ in QK3_APRIL_TO_DEC]
     dec_reversals = [(s, r, new_v) for s, r, _, new_v in QK3_APRIL_TO_DEC]
@@ -793,9 +881,10 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
     def run_variant(label: str, veto_enabled: int, use_entity_tags: bool, learn_gate: int, learn_route: int, test_snapshot: bool = False) -> dict:
         t0 = time.perf_counter()
         sess = HFAdaptorSession(
-            "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+            model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(
             learn_gate=learn_gate, learn_route=learn_route, veto_enabled=veto_enabled,
             static_beta=2.5, min_pop=12, tau_write=2.2,
@@ -806,18 +895,16 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
             sess.core.set_session(sid)
             sess.reset_stm()
             for idx, (sub, rel, val) in enumerate(facts_list):
-                pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
                 eh = fnv1a_32(sub) if use_entity_tags else 0
                 rh = fnv1a_32(rel) if use_entity_tags else 0
-                seq = pf + vids + eids
-                for j in range(len(seq) - 1):
-                    is_val = (j == len(pf) - 1)
-                    sess.step(
-                        seq[j], target_id=seq[j + 1], learn=True, adapt_enabled=True,
-                        entity_hash=eh if is_val else 0,
-                        rel_hash=rh if is_val else 0,
-                        probe_when_closed=True, probe_beta=3.0,
-                    )
+                _ingest_fact_seq(
+                    sess, tok, sub, rel, val,
+                    episode_isolate=episode_isolate,
+                    entity_hash=eh, rel_hash=rh,
+                    probe_when_closed=True, probe_beta=3.0,
+                )
+                sess.core.set_episode(0)
+                sess._h_ema = None
                 sess.prefill_tokens(build_filler_tokens(tok, 24, offset=prose_off + idx), chunk_size=24, write_surprise=True, tau_write=2.8)
 
         # Sequential A -> B -> C (ZERO REPLAY!)
@@ -868,7 +955,7 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
             snap_path = Path("/tmp/qwen25_acid_test.adt1")
             ok_save = sess.core.save(snap_path)
             sess_fresh = HFAdaptorSession(
-                "Qwen/Qwen2.5-0.5B", w_stm=w_stm, top_k=12, device="cpu", dtype="float32",
+                model_id, w_stm=w_stm, top_k=12,
                 tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
             )
             sess_fresh.core.configure(
@@ -886,6 +973,7 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
                 snap_path.unlink()
 
         sess.core.close()
+        _cleanup_device(dev)
         wall = time.perf_counter() - t0
         res = {
             "name": label,
@@ -917,7 +1005,7 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
     r_neu = run_variant("Adaptor-TM Pure Neural VetoTM", 1, False, 1, 1, test_snapshot=False)
     r_tag = run_variant("Adaptor-TM Entity-Tagged VetoTM", 1, True, 1, 1, test_snapshot=True)
 
-    print("\n  --- Sample Qwen2.5-0.5B Reversal Generations (Pure Neural VetoTM) ---")
+    print(f"\n  --- Sample {model_id} Reversal Generations (Pure Neural VetoTM) ---")
     for g in r_neu["sample_generations"]:
         print(f"    {g['prompt']!r} -> {g['gen']!r}  (new={g['new']!r}, retracted_stale={g['old']!r})")
 
@@ -931,29 +1019,39 @@ def run_qk3(model, tok, taps: list[int], w_stm: int = 256) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
+    ap.add_argument("--device", default="auto", help="auto|cuda|mps|cpu")
+    ap.add_argument("--dtype", default="auto", help="auto|bfloat16|float16|float32")
     ap.add_argument("--w-stm", type=int, default=256)
     ap.add_argument("--gap", type=int, default=2048)
     ap.add_argument("--phases", default="0,1,2,3")
     ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers to override Phase 0")
+    ap.add_argument("--episode-isolate", type=int, default=1, help="1 = hard episode_id isolation (default)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out", default="results/qwen25_05b_acid_test.json")
     args = ap.parse_args()
 
-    torch.set_num_threads(args.threads)
+    dev, dt, dt_str = _resolve_device_dtype(args.device, args.dtype)
+    if dev.type == "cpu":
+        torch.set_num_threads(args.threads)
+
     t_all = time.perf_counter()
-    print(f"[Qwen2.5 Acid Test] Loading 100% frozen {args.model} (float32 CPU, threads={args.threads}) ...")
+    print(f"[Qwen2.5 Acid Test] Loading 100% frozen {args.model} (device={dev}, dtype={dt_str}) ...")
     tok = AutoTokenizer.from_pretrained(args.model)
     try:
-        model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32)
+        model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dt).to(dev)
     except TypeError:
-        model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.float32)
+        model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=dt).to(dev)
     model.eval()
     for p in model.parameters():
         p.requires_grad_(False)
 
     sha_before = weight_checksum(model)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"  Loaded {args.model}: params={n_params:,} | L={model.config.num_hidden_layers} d={model.config.hidden_size} Hq={model.config.num_attention_heads} Hkv={model.config.num_key_value_heads} | sha256={sha_before[:16]}")
+    print(
+        f"  Loaded {args.model}: params={n_params:,} | device={dev} dtype={dt_str} | "
+        f"L={model.config.num_hidden_layers} d={model.config.hidden_size} "
+        f"Hq={model.config.num_attention_heads} Hkv={model.config.num_key_value_heads} | sha256={sha_before[:16]}"
+    )
 
     out_p = Path(args.out)
     report: dict = {}
@@ -964,23 +1062,26 @@ def main() -> None:
             report = {}
 
     want = {x.strip() for x in args.phases.split(",") if x.strip()}
+    ep_iso = bool(args.episode_isolate)
     if args.taps:
         best_taps = [int(x) for x in args.taps.split(",") if x.strip()]
-    elif "best_tapped_layers" in report and "0" not in want:
+    elif "best_tapped_layers" in report and report.get("model") == args.model and "0" not in want:
         best_taps = [int(x) for x in report["best_tapped_layers"]]
+    elif "0" not in want:
+        best_taps, _ = detect_induction_layers(model, tok, n_tap_layers=6)
     else:
-        best_taps = [9, 11, 13, 16, 21, 22]
+        best_taps = []
 
     if "0" in want:
-        best_taps, sweep_res = run_layer_sweep(model, tok, w_stm=args.w_stm)
+        best_taps, sweep_res = run_layer_sweep(model, tok, args.model, w_stm=args.w_stm, episode_isolate=ep_iso)
         report["best_tapped_layers"] = best_taps
         report["phase0_layer_sweep"] = sweep_res
     if "1" in want:
-        report["Q_K1"] = run_qk1(model, tok, taps=best_taps, w_stm=args.w_stm, gap_tokens=args.gap)
+        report["Q_K1"] = run_qk1(model, tok, args.model, taps=best_taps, w_stm=args.w_stm, gap_tokens=args.gap, episode_isolate=ep_iso)
     if "2" in want:
-        report["Q_K2"] = run_qk2(model, tok, taps=best_taps, w_stm=args.w_stm)
+        report["Q_K2"] = run_qk2(model, tok, args.model, taps=best_taps, w_stm=args.w_stm, episode_isolate=ep_iso)
     if "3" in want:
-        report["Q_K3"] = run_qk3(model, tok, taps=best_taps, w_stm=args.w_stm)
+        report["Q_K3"] = run_qk3(model, tok, args.model, taps=best_taps, w_stm=args.w_stm, episode_isolate=ep_iso)
 
     sha_after = weight_checksum(model)
     assert sha_before == sha_after, "FATAL: Frozen Qwen2.5 weights changed!"
@@ -988,6 +1089,9 @@ def main() -> None:
 
     report.update({
         "model": args.model,
+        "device": str(dev),
+        "dtype": dt_str,
+        "episode_isolate": ep_iso,
         "params": n_params,
         "sha256_before": sha_before,
         "sha256_after": sha_after,
@@ -996,7 +1100,7 @@ def main() -> None:
     })
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Saved Qwen2.5-0.5B Acid Test report -> {out_p}")
+    print(f"Saved {args.model} Acid Test report -> {out_p}")
 
 
 if __name__ == "__main__":

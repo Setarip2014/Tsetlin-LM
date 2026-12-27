@@ -2,11 +2,18 @@
 """
 run_hf_demo.py — Run Adaptor-TM Stage 1 (0-FP C99 Control Plane + Pre-RoPE Neural KV Bank)
                  directly on a 100% Frozen HuggingFace Qwen2.5 / Llama Backbone
-                 (Apple Silicon M5 Pro MPS or RTX 5070 Ti CUDA).
+                 (Apple Silicon M5 Pro MPS, RTX 5070 Ti CUDA, or CPU).
 
-Example (M5 Pro / RTX 5070 Ti):
-  python3 run_hf_demo.py --model Qwen/Qwen2.5-0.5B --w-stm 256 --stream-gap 4096
-  python3 run_hf_demo.py --model Qwen/Qwen2.5-1.5B --w-stm 256 --snapshot my_qwen.adt1
+Features:
+  - Automatic 1-pass zero-leakage induction-head discovery (`detect_induction_layers`).
+  - Hard `episode_id` boundary isolation (stops cross-fact bleeding like "SeattleNote Vault Horizon..."
+    while preserving single-fact multi-token completions like "Denver, Colorado.").
+  - Full verbose per-query diagnostics: (top1_pop, top2_pop, top8_pop, gate_vote, beta,
+    retrieved_tok, active_status, episode_id, n_ret) to pinpoint GateTM / VetoTM / BPE behavior.
+
+Examples (RTX 5070 Ti / M5 Pro):
+  python3 run_hf_demo.py --model Qwen/Qwen2.5-1.5B --dtype bfloat16 --w-stm 256 --stream-gap 4096
+  python3 run_hf_demo.py --model Qwen/Qwen2.5-7B   --dtype bfloat16 --w-stm 256 --stream-gap 4096
 """
 
 from __future__ import annotations
@@ -14,9 +21,6 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
-
-import torch
-import torch.nn.functional as F
 
 from adaptor_bridge import fnv1a_32
 from backbone_hooks import HFAdaptorSession
@@ -36,6 +40,66 @@ FILLER_PARAGRAPH = (
 )
 
 
+def fmt_diag(d: dict | None) -> str:
+    if not d:
+        return "diag=None"
+    status = "ACTIVE" if d["top1_active"] else ("VETOED" if (d["top1_flags"] & 0x04) else "INACTIVE")
+    return (
+        f"top1_pop={d['top1_pop']} top2={d['top2_pop']} top8={d['top8_pop']} "
+        f"gvote={d['gate_vote']}(eff={d['eff_gate_vote']},{d['gate_branch']},+{d['gate_pos_updates']}/-{d['gate_neg_updates']}) "
+        f"beta={d['beta']:+.2f} ret_sid={d['top1_id']} ret_tok={d['retrieved_tok']!r} "
+        f"status={status} ep={d['top1_episode_id']}(iso={d['isolated_episode_id']}) n_ret={d['n_ret']}"
+    )
+
+
+def ingest_fact_episode(
+    sess: HFAdaptorSession,
+    sub: str,
+    rel: str,
+    val: str,
+    use_episode: bool = True,
+    verbose: bool = True,
+) -> list[int]:
+    """
+    Ingest one bounded fact sentence (`Note: {sub} {rel} {val}.`) cleanly:
+      - Advances episode_id & clears dangling pending_write / EMA tail before the fact.
+      - Steps ALL tokens including trailing '.' so the value's Pre-RoPE K/V flushes
+        inside the episode and never leaks into the next fact!
+    """
+    tok = sess.tokenizer
+    ep = sess.new_episode(reset_ema=True, reset_stm=False) if use_episode else 0
+    pf_ids = tok.encode(f"Note: {sub} {rel}", add_special_tokens=False)
+    ids = tok.encode(f"Note: {sub} {rel} {val}.", add_special_tokens=False)
+    eh, rh = fnv1a_32(sub), fnv1a_32(rel)
+    p_len = len(pf_ids)
+    before_slots = sess.core.stats()["n_slots"]
+    for j in range(len(ids)):
+        tgt = ids[j + 1] if (j + 1 < len(ids)) else None
+        is_val_trigger = (j == p_len - 1)
+        sess.step(
+            ids[j],
+            target_id=tgt,
+            learn=(tgt is not None),
+            adapt_enabled=True,
+            entity_hash=eh if is_val_trigger else 0,
+            rel_hash=rh if is_val_trigger else 0,
+            probe_when_closed=True,
+            probe_beta=3.0,
+        )
+    sess.pending_write = None
+    after_slots = sess.core.stats()["n_slots"]
+    new_sids = list(range(before_slots, after_slots))
+    if verbose:
+        toks_written = []
+        for sid in new_sids:
+            info = sess.core.slot_info(sid)
+            if info:
+                tstr = tok.decode([info["tok_id"]]) if info["tok_id"] else ""
+                toks_written.append(f"#{sid}:{tstr!r}(ep={info['episode_id']})")
+        print(f"    [write ep={ep}] 'Note: {sub} {rel} {val}.' -> wrote {len(new_sids)} slots: {', '.join(toks_written)}")
+    return new_sids
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-0.5B")
@@ -45,18 +109,24 @@ def main() -> None:
     ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers (default: auto 1-pass detection)")
     ap.add_argument("--n-auto-taps", type=int, default=6)
     ap.add_argument("--device", default="auto")
-    ap.add_argument("--dtype", default="float16")
+    ap.add_argument("--dtype", default="auto")
+    ap.add_argument("--episode-isolate", type=int, default=1, help="1 = hard episode_id isolation (default), 0 = off")
+    ap.add_argument("--verbose", type=int, default=1, help="1 = print per-query GateTM/VetoTM/slot diagnostics")
     ap.add_argument("--snapshot", default="", help="Optional .adt1 snapshot path to save/reload")
     args = ap.parse_args()
 
     taps = [int(x) for x in args.taps.split(",") if x.strip()] if args.taps else None
-    print(f"[Adaptor-TM HF] Loading 100% frozen backbone: {args.model} (device={args.device}, W_stm={args.w_stm}) ...")
+    print(f"[Adaptor-TM HF] Loading 100% frozen backbone: {args.model} (device={args.device}, dtype={args.dtype}, W_stm={args.w_stm}) ...")
     sess = HFAdaptorSession(
         args.model, w_stm=args.w_stm, top_k=args.top_k, device=args.device, dtype=args.dtype,
         tapped_layers=taps, n_auto_taps=args.n_auto_taps,
     )
     tok = sess.tokenizer
-    print(f"  Tapped induction layers: {sess.tapped_layers} / {sess.n_layers} (addr_layer={sess.addr_layer}) | slot_bytes={sess.quantizer.slot_bytes} B")
+    sess.core.set_episode_isolation(bool(args.episode_isolate))
+    print(
+        f"  Loaded on {sess.device} ({sess.dtype}) | Tapped induction layers: {sess.tapped_layers} / {sess.n_layers} "
+        f"(addr_layer={sess.addr_layer}) | slot_bytes={sess.quantizer.slot_bytes} B | episode_isolate={bool(args.episode_isolate)}"
+    )
 
     sess.core.configure(
         learn_gate=1, learn_route=1, veto_enabled=1,
@@ -64,19 +134,15 @@ def main() -> None:
         conflict_pop=48, conflict_harm=0.5, session_id=1,
     )
 
-    # Session 1 (April): stream initial facts + long filler past W_stm
+    # Session 1 (April): stream initial facts in isolated episodes + long filler past W_stm
     print("\n[Session 1 — April] Streaming initial facts + filler past W_stm ...")
     t0 = time.perf_counter()
     for s, r, old_v, _ in DEMO_FACTS:
-        ids = tok.encode(f"Note: {s} {r} {old_v}.", add_special_tokens=False)
-        eh, rh = fnv1a_32(s), fnv1a_32(r)
-        p_len = len(tok.encode(f"Note: {s} {r}", add_special_tokens=False))
-        for j in range(len(ids) - 1):
-            sess.step(ids[j], target_id=ids[j + 1], learn=True, adapt_enabled=True,
-                      entity_hash=eh if j == p_len - 1 else 0,
-                      rel_hash=rh if j == p_len - 1 else 0,
-                      probe_when_closed=True, probe_beta=3.0)
+        ingest_fact_episode(sess, s, r, old_v, use_episode=bool(args.episode_isolate), verbose=bool(args.verbose))
 
+    # Background filler prose belongs to untagged episode 0 so it never contaminates fact episodes
+    sess.core.set_episode(0)
+    sess._h_ema = None
     filler_ids = tok.encode(FILLER_PARAGRAPH * max(1, args.stream_gap // 32), add_special_tokens=False)[: args.stream_gap]
     sess.prefill_tokens(filler_ids, chunk_size=64, write_surprise=True, tau_write=2.8)
     print(f"  Ingested {len(filler_ids)} filler tokens in {time.perf_counter() - t0:.1f}s | stats={sess.core.stats()}")
@@ -85,31 +151,28 @@ def main() -> None:
     print("\n[Check 1 — After W_stm Flush] Querying April facts from Adaptor-TM ...")
     for s, r, old_v, _ in DEMO_FACTS:
         prompt = f"Recall: {s} {r}"
-        g_base = sess.generate(prompt, max_new_tokens=8, adapt_enabled=False).strip()
-        g_ad = sess.generate(prompt, max_new_tokens=8, adapt_enabled=True).strip()
+        g_base = sess.generate(prompt, max_new_tokens=10, adapt_enabled=False).strip()
+        g_ad = sess.generate(prompt, max_new_tokens=10, adapt_enabled=True).strip()
         print(f"  {prompt!r} (target={old_v!r})")
         print(f"    Base   : {g_base!r}")
         print(f"    Adaptor: {g_ad!r}")
+        if args.verbose:
+            print(f"    Diag   : {fmt_diag(sess.last_gen_diag)}")
 
     # Session 2 (December): stream superseding fact reversals -> VetoTM retracts April slots!
     print("\n[Session 2 — December] Streaming superseding updates (VetoTM retraction) ...")
     sess.core.set_session(2)
     sess.reset_stm()
     for s, r, _old_v, new_v in DEMO_FACTS:
-        ids = tok.encode(f"Note: {s} {r} {new_v}.", add_special_tokens=False)
-        eh, rh = fnv1a_32(s), fnv1a_32(r)
-        p_len = len(tok.encode(f"Note: {s} {r}", add_special_tokens=False))
-        for j in range(len(ids) - 1):
-            sess.step(ids[j], target_id=ids[j + 1], learn=True, adapt_enabled=True,
-                      entity_hash=eh if j == p_len - 1 else 0,
-                      rel_hash=rh if j == p_len - 1 else 0,
-                      probe_when_closed=True, probe_beta=3.0)
+        ingest_fact_episode(sess, s, r, new_v, use_episode=bool(args.episode_isolate), verbose=bool(args.verbose))
 
     print("\n[Check 2 — After December Reversals] Verifying 0% stale poisoning ...")
     for s, r, old_v, new_v in DEMO_FACTS:
         prompt = f"Recall: {s} {r}"
-        g_ad = sess.generate(prompt, max_new_tokens=8, adapt_enabled=True).strip()
+        g_ad = sess.generate(prompt, max_new_tokens=10, adapt_enabled=True).strip()
         print(f"  {prompt!r} -> Adaptor: {g_ad!r}  (new={new_v!r}, retracted_stale={old_v!r})")
+        if args.verbose:
+            print(f"    Diag   : {fmt_diag(sess.last_gen_diag)}")
 
     if args.snapshot:
         ok = sess.core.save(Path(args.snapshot))

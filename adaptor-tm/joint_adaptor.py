@@ -503,6 +503,7 @@ class HFAdaptLoRABank:
         self.core.configure(learn_gate=0, learn_route=1, veto_enabled=0, static_beta=0.0, min_pop=route_min_pop)
         self.pockets: list[DeltaPocket] = []
         self.slot_to_pocket: list[int] = []
+        self.proto_bins: list[np.ndarray] = []
 
     @torch.no_grad()
     def window_signature(self, tok_ids: list[int]) -> np.ndarray:
@@ -531,12 +532,26 @@ class HFAdaptLoRABank:
         h_mean = F.normalize(x[0].float(), dim=-1).mean(dim=0)
         return self.addressor.encode(h_mean)
 
+    def max_proto_pop(self, tok_ids: list[int]) -> int:
+        if not self.proto_bins:
+            return 0
+        b = self.window_signature(tok_ids[:48])
+        best = 0
+        for p in self.proto_bins:
+            ov = int(sum(int(bin(int(x)).count("1")) for x in (b & p)))
+            if ov > best:
+                best = ov
+        return best
+
     def forward_seq_with_pocket(self, tok_ids: list[int], pocket: DeltaPocket | None) -> torch.Tensor:
         """
         Forward pass for training ONLY a tiny rank-4 DeltaPocket (backbone weights stay requires_grad=False!).
         Computes lower layers 0..tap0-1 under torch.no_grad() (zero memory/compute overhead!), then
         propagates gradients strictly through upper layers tap0..L-1 into pocket.A / pocket.B.
+        Uses activation checkpointing on CUDA so even Qwen2.5-7B fits cleanly inside 16 GB VRAM!
         """
+        from torch.utils.checkpoint import checkpoint as ckpt_fn
+
         s = self.sess
         T = len(tok_ids)
         pos_t = torch.arange(T, device=self.device, dtype=torch.float32)
@@ -566,9 +581,15 @@ class HFAdaptLoRABank:
             x = s.model.model.embed_tokens(torch.tensor([tok_ids], device=self.device, dtype=torch.long))
             for l in range(self.tap0):
                 x = run_layer(l, x)
+        use_ckpt = (torch.is_grad_enabled() and pocket is not None and self.device.type == "cuda")
         x = x.detach()
+        if use_ckpt:
+            x.requires_grad_(True)
         for l in range(self.tap0, s.n_layers):
-            x = run_layer(l, x)
+            if use_ckpt:
+                x = ckpt_fn(lambda _x, _l=l: run_layer(_l, _x), x, use_reentrant=False)
+            else:
+                x = run_layer(l, x)
         return s.model.lm_head(s.model.model.norm(x))[0]
 
     def spawn_and_train_dialect(self, samples: list[list[int]], steps: int = 30, lr: float = 4e-3) -> int:
@@ -578,6 +599,7 @@ class HFAdaptLoRABank:
         # Register 128 B dialect prototypes into 0-FP C99 vpopcntq router
         for seq in samples[: min(16, len(samples))]:
             b = self.window_signature(seq[:48])
+            self.proto_bins.append(b.copy())
             self.core.write(b, np.array([pid], dtype=np.uint32).view(np.uint8))
             self.slot_to_pocket.append(pid)
 
@@ -594,6 +616,8 @@ class HFAdaptLoRABank:
             opt.step()
             pkt.maturity += 1
         pkt.consolidate()
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
         return pid
 
     def route(self, tok_ids: list[int]) -> tuple[list[tuple[DeltaPocket, float]], int, int]:
@@ -648,43 +672,67 @@ def make_hf_dialects(tok) -> tuple[list[list[int]], list[list[int]], list[list[i
     return gen_a(18), gen_a(8), gen_b(18), gen_b(8)
 
 
-def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = None, steps: int = 24) -> dict:
+def run_j2_qwen25(
+    model_id: str = "Qwen/Qwen2.5-0.5B",
+    taps: list[int] | None = None,
+    steps: int = 24,
+    device: str = "auto",
+    dtype: str = "auto",
+    gap_tokens: int = 1024,
+    route_min_pop: int = 40,
+    episode_isolate: bool = True,
+) -> dict:
     from transformers import AutoModelForCausalLM, AutoTokenizer
-    from qwen25_acid_test import CLEAN_PROSE_EVAL, QK1_FACTS, build_filler_tokens, encode_fact_parts
+    from backbone_hooks import detect_induction_layers
+    from qwen25_acid_test import (
+        CLEAN_PROSE_EVAL,
+        QK1_FACTS,
+        _cleanup_device,
+        _ingest_fact_seq,
+        _resolve_device_dtype,
+        build_filler_tokens,
+        encode_fact_parts,
+    )
 
+    dev, dt, dt_str = _resolve_device_dtype(device, dtype)
     print("\n" + "=" * 80)
-    print(f"  KILL-TEST J2: Joint Stage-1 + Stage-2 on REAL 100%-Frozen {model_id}")
+    print(f"  KILL-TEST J2: Joint Stage-1 + Stage-2 on REAL 100%-Frozen {model_id} ({dev}, {dt_str})")
     print("=" * 80)
     tok = AutoTokenizer.from_pretrained(model_id)
     try:
-        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float32)
+        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dt).to(dev)
     except TypeError:
-        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.float32)
+        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dt).to(dev)
     model.eval()
     for p in model.parameters():
         p.requires_grad_(False)
     sha_before = weight_checksum(model)
 
-    use_taps = taps or [9, 11, 13, 16, 21, 22]
+    if taps:
+        use_taps = list(taps)
+    else:
+        use_taps, _ = detect_induction_layers(model, tok, n_tap_layers=6)
+    print(f"  Loaded {model_id}: L={model.config.num_hidden_layers} d={model.config.hidden_size} | tapped_layers={use_taps} | ep_iso={episode_isolate}")
+
     sess = HFAdaptorSession(
-        model_id, w_stm=256, top_k=12, device="cpu", dtype="float32",
+        model_id, w_stm=256, top_k=12,
         tapped_layers=use_taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
+    sess.core.set_episode_isolation(episode_isolate)
     sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=2.2)
 
     a_tr, a_va, b_tr, b_va = make_hf_dialects(tok)
     anchor_ids = tok.encode(CLEAN_PROSE_EVAL, add_special_tokens=False)
 
     # 1. Stage-2: Spawn & consolidate 2 pockets sequentially (Dialect A -> Dialect B, ZERO REPLAY!)
-    # Pretrained 24L hidden states are anisotropic (unrelated prose shares ~26-30/64 bits; matching dialects share ~57-60/64).
     t0 = time.perf_counter()
-    bank = HFAdaptLoRABank(sess, rank=4, alpha=8.0, route_min_pop=40)
+    bank = HFAdaptLoRABank(sess, rank=4, alpha=8.0, route_min_pop=route_min_pop)
     pid_a = bank.spawn_and_train_dialect(a_tr, steps=steps, lr=4e-3)
     pid_b = bank.spawn_and_train_dialect(b_tr, steps=steps, lr=4e-3)
     pocket_kib = sum(p.nbytes() for p in bank.pockets) / 1024.0
-    print(f"  [Qwen2.5 Stage-2] Consolidated 2 pockets ({pid_a}, {pid_b}) in {time.perf_counter()-t0:.1f}s | {pocket_kib:.1f} KiB")
+    print(f"  [Stage-2 Pockets] Consolidated 2 pockets ({pid_a}, {pid_b}) in {time.perf_counter()-t0:.1f}s | {pocket_kib:.1f} KiB")
 
-    # 2. Standard Single LoRA baseline on the exact same Qwen2.5-0.5B tapped layers (Dialect A -> B, ZERO REPLAY!)
+    # 2. Standard Single LoRA baseline on the exact same tapped layers (Dialect A -> B, ZERO REPLAY!)
     t_sl = time.perf_counter()
     single_pkt = DeltaPocket(sess.d_model, use_taps, rank=4, alpha=8.0).to(sess.device)
     opt_sl = torch.optim.AdamW(single_pkt.parameters(), lr=4e-3, weight_decay=0.01)
@@ -699,19 +747,21 @@ def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = 
             torch.nn.utils.clip_grad_norm_(single_pkt.parameters(), 1.0)
             opt_sl.step()
     single_pkt.eval()
-    print(f"  [Qwen2.5 Single LoRA] Trained A -> B zero-replay in {time.perf_counter()-t_sl:.1f}s")
+    _cleanup_device(dev)
+    print(f"  [Single LoRA r=4] Trained A -> B zero-replay in {time.perf_counter()-t_sl:.1f}s")
 
-    # 3. Stage-1: Ingest 8 unseen episodic facts + 1,024 distractor tokens (pushing all facts past W_stm=256!)
+    # 3. Stage-1: Ingest 8 unseen episodic facts + gap_tokens distractor tokens (pushing all facts past W_stm=256!)
     t1 = time.perf_counter()
     j2_facts = QK1_FACTS[:8]
     for idx, (sub, rel, val) in enumerate(j2_facts):
-        pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
-        seq = pf + vids + eids
-        for j in range(len(seq) - 1):
-            sess.step(seq[j], target_id=seq[j + 1], learn=True, adapt_enabled=True)
+        _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
+        sess.core.set_episode(0)
+        sess._h_ema = None
         sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.5)
-    sess.prefill_tokens(build_filler_tokens(tok, 1024, offset=3), chunk_size=64, write_surprise=True, tau_write=2.8)
-    print(f"  [Qwen2.5 Stage-1] Ingested 8 unseen facts + 1,024 filler tokens in {time.perf_counter()-t1:.1f}s | slots={sess.core.stats()['n_slots']}")
+    sess.core.set_episode(0)
+    sess._h_ema = None
+    sess.prefill_tokens(build_filler_tokens(tok, gap_tokens, offset=3), chunk_size=64, write_surprise=True, tau_write=2.8)
+    print(f"  [Stage-1 KV Bank] Ingested 8 unseen facts + {gap_tokens} filler tokens in {time.perf_counter()-t1:.1f}s | slots={sess.core.stats()['n_slots']}")
 
     # 4. Evaluate all 5 modes: Base, Single LoRA, Stage-1 Only, Stage-2 Only, Joint (S1 + S2)!
     @torch.no_grad()
@@ -739,7 +789,6 @@ def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = 
                     route_hits += 1
 
             if not adapt_kv:
-                # Exact bit-identical vectorized causal sequence eval (10x faster on CPU!)
                 pkt_one = pkts[0][0] if pkts else None
                 logits = bank.forward_seq_with_pocket(seq[:-1], pkt_one)
                 tgts = torch.tensor(seq[1:], device=sess.device, dtype=torch.long)
@@ -806,24 +855,25 @@ def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = 
     rA_res = [bank.route(s) for s in a_va]
     rB_res = [bank.route(s) for s in b_va]
     rP_res = [bank.route(s) for s in prose_checks]
+    rP_raw = [bank.max_proto_pop(s) for s in prose_checks]
     rJoint_res = bank.route(tok.encode(tel_prefix + "Recall: Project Kestrel uses database", add_special_tokens=False))
     rA_ok = sum(1 for _, pid, _ in rA_res if pid == pid_a)
     rB_ok = sum(1 for _, pid, _ in rB_res if pid == pid_b)
     rAnc_none = sum(1 for _, pid, _ in rP_res if pid == -1)
     print(
-        f"  [Qwen2.5 Zero-ID Pocket Router] Dialect A={rA_ok}/{len(a_va)} (pop={np.mean([r[2] for r in rA_res]):.1f}) | "
+        f"  [Zero-ID Pocket Router] Dialect A={rA_ok}/{len(a_va)} (pop={np.mean([r[2] for r in rA_res]):.1f}) | "
         f"Dialect B={rB_ok}/{len(b_va)} (pop={np.mean([r[2] for r in rB_res]):.1f}) | "
-        f"Clean Prose Restraint={rAnc_none}/{len(prose_checks)} (max_pop={max(r[2] for r in rP_res)}) | "
+        f"Clean Prose Restraint={rAnc_none}/{len(prose_checks)} (raw_max_pop={max(rP_raw)} < th={route_min_pop}) | "
         f"JointDia+Fact routed_pid={rJoint_res[1]} (pop={rJoint_res[2]})",
         flush=True,
     )
     eval_a, eval_b = a_va[:4], b_va[:4]
     modes_list = [
-        ("Frozen Qwen2.5-0.5B Floor",       "base"),
-        ("Standard Single LoRA (r=4)",      "single_lora"),
-        ("Stage-1 Only (adapt_kv)",         "stage1"),
-        ("Stage-2 Only (adapt_lora)",       "stage2"),
-        ("Joint Adaptor-TM (S1 + S2)",      "joint"),
+        (f"Frozen {model_id.split('/')[-1]} Floor", "base"),
+        ("Standard Single LoRA (r=4)",              "single_lora"),
+        ("Stage-1 Only (adapt_kv)",                 "stage1"),
+        ("Stage-2 Only (adapt_lora)",               "stage2"),
+        ("Joint Adaptor-TM (S1 + S2)",              "joint"),
     ]
     out_modes = {}
     base_anc = None
@@ -865,8 +915,13 @@ def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = 
     print(f"  [J2 Integrity Audit] sha256_before == sha256_after ({sha_after[:16]}) -> 100% FROZEN VERIFIED!")
     bank.core.close()
     sess.core.close()
+    _cleanup_device(dev)
     return {
         "model": model_id,
+        "device": str(dev),
+        "dtype": dt_str,
+        "gap_tokens": gap_tokens,
+        "episode_isolate": episode_isolate,
         "tapped_layers": use_taps,
         "pocket_kib": round(pocket_kib, 1),
         "zero_id_routing": {
@@ -877,7 +932,7 @@ def run_j2_qwen25(model_id: str = "Qwen/Qwen2.5-0.5B", taps: list[int] | None = 
             "dialectB_mean_pop": round(float(np.mean([r[2] for r in rB_res])), 1),
             "prose_restraint_hits": rAnc_none,
             "prose_restraint_total": len(prose_checks),
-            "prose_max_pop": int(max(r[2] for r in rP_res)),
+            "prose_raw_max_pop": int(max(rP_raw)),
             "joint_routed_pid": int(rJoint_res[1]),
             "joint_routed_pop": int(rJoint_res[2]),
         },
@@ -891,12 +946,20 @@ def main() -> None:
     ap.add_argument("--ckpt", default="checkpoints/frozen_tf_1m.pt")
     ap.add_argument("--data-dir", default="../m5-1m-showdown/data")
     ap.add_argument("--tests", default="j1,j2")
-    ap.add_argument("--qwen-taps", default="9,11,13,16,21,22", help="Comma-separated tapped layers for Qwen2.5-0.5B")
+    ap.add_argument("--qwen-model", default="Qwen/Qwen2.5-0.5B")
+    ap.add_argument("--qwen-taps", default="auto", help="'auto' (1-pass induction detector) or comma-separated layers")
+    ap.add_argument("--device", default="auto", help="auto|cuda|mps|cpu")
+    ap.add_argument("--dtype", default="auto", help="auto|bfloat16|float16|float32")
+    ap.add_argument("--gap", type=int, default=1024, help="Distractor tokens burying Stage-1 facts past W_stm=256")
+    ap.add_argument("--route-min-pop", type=int, default=40)
+    ap.add_argument("--episode-isolate", type=int, default=1)
+    ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out", default="results/joint_stage1_stage2.json")
     args = ap.parse_args()
 
-    torch.set_num_threads(args.threads)
+    if args.device == "cpu" or (args.device == "auto" and not torch.cuda.is_available()):
+        torch.set_num_threads(args.threads)
     want = {x.strip().lower() for x in args.tests.split(",")}
     out_p = Path(args.out)
     report: dict = {}
@@ -908,8 +971,19 @@ def main() -> None:
     if "j1" in want:
         report["J1_local_1m"] = run_j1_local(Path(args.ckpt), Path(args.data_dir))
     if "j2" in want:
-        taps = [int(x) for x in args.qwen_taps.split(",") if x.strip()]
-        report["J2_qwen25_05b"] = run_j2_qwen25("Qwen/Qwen2.5-0.5B", taps=taps)
+        taps = None if (not args.qwen_taps or args.qwen_taps.lower() == "auto") else [int(x) for x in args.qwen_taps.split(",") if x.strip()]
+        slug = args.qwen_model.split("/")[-1].lower().replace(".", "").replace("-", "_")
+        key = "J2_qwen25_05b" if slug == "qwen25_05b" else f"J2_{slug}"
+        report[key] = run_j2_qwen25(
+            args.qwen_model,
+            taps=taps,
+            steps=args.steps,
+            device=args.device,
+            dtype=args.dtype,
+            gap_tokens=args.gap,
+            route_min_pop=args.route_min_pop,
+            episode_isolate=bool(args.episode_isolate),
+        )
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(report, indent=2) + "\n")

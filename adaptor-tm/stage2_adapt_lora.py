@@ -71,7 +71,11 @@ class DeltaPocket(nn.Module):
 
     def delta(self, layer_idx: int, x: torch.Tensor) -> torch.Tensor:
         key = str(layer_idx)
-        return (x @ self.A[key].t() @ self.B[key].t()) * self.scale
+        a = self.A[key]
+        b = self.B[key]
+        if x.dtype != a.dtype:
+            return ((x.to(a.dtype) @ a.t() @ b.t()) * self.scale).to(x.dtype)
+        return (x @ a.t() @ b.t()) * self.scale
 
     def consolidate(self) -> None:
         self.consolidated = True
