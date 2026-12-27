@@ -1,0 +1,8 @@
+# Compiled binaries and shared libraries
+libadaptor_core.so
+libadaptor_core.dylib
+adaptor_bench
+*.o
+*.adt1
+__pycache__/
+checkpoints/*.pt

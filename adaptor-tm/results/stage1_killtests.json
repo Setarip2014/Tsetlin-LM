@@ -1,0 +1,225 @@
+{
+  "sha256_before": "359980f3fc3bd3299b73e0ceddbc31b100c2e36c4df2e0674a7ba1561f983e52",
+  "sha256_after": "359980f3fc3bd3299b73e0ceddbc31b100c2e36c4df2e0674a7ba1561f983e52",
+  "backbone_100pct_frozen": true,
+  "w_stm": 256,
+  "top_k": 12,
+  "K1": {
+    "stream_len": 12168,
+    "w_stm": 256,
+    "fact_dist_range": [
+      9061,
+      11037
+    ],
+    "floor_w_stm": {
+      "fact_top1_acc": 0.0,
+      "fact_nll": 6.3795,
+      "prose_bpb": 2.3345
+    },
+    "ceiling_in_ctx": {
+      "fact_top1_acc": 0.7083,
+      "fact_hits": 17,
+      "fact_nll": 2.1632
+    },
+    "ceiling_w_long": {
+      "fact_top1_acc": 0.0,
+      "fact_hits": 0,
+      "fact_nll": 6.7692
+    },
+    "static_cosine_kv": {
+      "name": "Static FP32 Cosine-KV",
+      "fact_top1_acc": 0.25,
+      "fact_hits": 6,
+      "fact_total": 24,
+      "fact_nll": 3.1034,
+      "prose_bpb": 2.4088,
+      "prose_delta_bpb": 0.0743,
+      "slots_written": 2736,
+      "wall_s": 86.05
+    },
+    "adaptor_tm_raw": {
+      "name": "Adaptor-TM Raw Pre-RoPE",
+      "fact_top1_acc": 0.5417,
+      "fact_hits": 13,
+      "fact_total": 24,
+      "fact_nll": 3.1145,
+      "base_fact_top1_acc": 0.0,
+      "base_fact_nll": 6.3795,
+      "prose_bpb": 2.3468,
+      "base_prose_bpb": 2.3345,
+      "prose_delta_bpb": 0.0123,
+      "slots_written": 2721,
+      "avg_query_us": 105.99,
+      "wall_s": 66.33
+    },
+    "post_rope_bug_ablation": {
+      "name": "Ablation: Post-RoPE Bug",
+      "fact_top1_acc": 0.0,
+      "fact_hits": 0,
+      "fact_total": 24,
+      "fact_nll": 6.0527,
+      "base_fact_top1_acc": 0.0,
+      "base_fact_nll": 6.1762,
+      "prose_bpb": 2.3362,
+      "base_prose_bpb": 2.3345,
+      "prose_delta_bpb": 0.0017,
+      "slots_written": 2727,
+      "avg_query_us": 108.26,
+      "wall_s": 65.63
+    },
+    "adaptor_tm_calibrated": null
+  },
+  "K2": {
+    "static_beta_0": {
+      "label": "Static vpopcntq (beta=0.0)",
+      "heldout_fact_acc": 0.25,
+      "heldout_fact_nll": 3.7065,
+      "all_fact_acc": 0.2917,
+      "all_fact_nll": 3.283,
+      "clean_prose_bpb": 2.1249,
+      "base_prose_bpb": 2.1253,
+      "prose_fp_delta_bpb": -0.0004,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 2782
+    },
+    "static_beta_1_5": {
+      "label": "Static vpopcntq (beta=+1.5)",
+      "heldout_fact_acc": 0.25,
+      "heldout_fact_nll": 3.4689,
+      "all_fact_acc": 0.2917,
+      "all_fact_nll": 3.0894,
+      "clean_prose_bpb": 2.1405,
+      "base_prose_bpb": 2.1253,
+      "prose_fp_delta_bpb": 0.0152,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 2682
+    },
+    "static_beta_3_0": {
+      "label": "Static vpopcntq (beta=+3.0)",
+      "heldout_fact_acc": 0.25,
+      "heldout_fact_nll": 3.3892,
+      "all_fact_acc": 0.3333,
+      "all_fact_nll": 2.9724,
+      "clean_prose_bpb": 2.2046,
+      "base_prose_bpb": 2.1253,
+      "prose_fp_delta_bpb": 0.0793,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 100.0,
+      "slots": 2609
+    },
+    "adaptor_tm_learned": {
+      "label": "Adaptor-TM (GateTM+RouteTM ON)",
+      "heldout_fact_acc": 0.5833,
+      "heldout_fact_nll": 3.5473,
+      "all_fact_acc": 0.7917,
+      "all_fact_nll": 1.8403,
+      "clean_prose_bpb": 2.1445,
+      "base_prose_bpb": 2.1253,
+      "prose_fp_delta_bpb": 0.0192,
+      "gate_open_facts_pct": 100.0,
+      "gate_open_prose_pct": 22.8,
+      "slots": 3686
+    }
+  },
+  "K3": {
+    "base_anchor_bpb": 2.121,
+    "lora_baseline": {
+      "name": "Standard LoRA (r=4, Zero Replay)",
+      "base_anchor_forgetting_bpb": 0.1183,
+      "dec_updated_acc": 0.9167,
+      "stale_april_poison_rate": 0.0,
+      "domB_retention_acc": 0.0,
+      "domC_acc": 0.5,
+      "wall_s": 30.36
+    },
+    "static_knn_no_retract": {
+      "name": "Static kNN-KV (No Retraction)",
+      "base_anchor_forgetting_bpb": 0.0,
+      "dec_updated_acc": 0.0833,
+      "stale_april_poison_rate": 0.3333,
+      "domB_retention_acc": 0.5,
+      "domC_acc": 0.0,
+      "retracted_slots": 0,
+      "active_slots": 1727,
+      "wall_s": 18.96
+    },
+    "adaptor_tm_neural_veto": {
+      "name": "Adaptor-TM Pure Neural VetoTM",
+      "base_anchor_forgetting_bpb": 0.0,
+      "dec_updated_acc": 0.3333,
+      "stale_april_poison_rate": 0.0,
+      "domB_retention_acc": 0.625,
+      "domC_acc": 0.375,
+      "retracted_slots": 42,
+      "active_slots": 1661,
+      "wall_s": 22.55
+    },
+    "adaptor_tm_tagged_veto": {
+      "name": "Adaptor-TM Entity-Tagged VetoTM",
+      "base_anchor_forgetting_bpb": 0.0,
+      "dec_updated_acc": 0.5833,
+      "stale_april_poison_rate": 0.0,
+      "domB_retention_acc": 0.625,
+      "domC_acc": 0.375,
+      "retracted_slots": 43,
+      "active_slots": 1660,
+      "wall_s": 18.14
+    }
+  },
+  "K4": {
+    "long_ctx_tf": {
+      "256": {
+        "step_ms": 3.538,
+        "backbone_kv_mib": 1.0
+      },
+      "2048": {
+        "step_ms": 3.453,
+        "backbone_kv_mib": 8.0
+      },
+      "4096": {
+        "step_ms": 8.411,
+        "backbone_kv_mib": 16.0
+      },
+      "8192": {
+        "step_ms": 12.867,
+        "backbone_kv_mib": 32.0
+      },
+      "16384": {
+        "step_ms": 28.72,
+        "backbone_kv_mib": 64.0
+      }
+    },
+    "adaptor_tm": {
+      "1000": {
+        "cpu_lookup_ms": 0.062,
+        "e2e_step_ms": 5.891,
+        "flat_backbone_kv_mib": 1.0,
+        "hot_index_mib": 0.12,
+        "cpu_arena_mib": 0.63
+      },
+      "10000": {
+        "cpu_lookup_ms": 0.195,
+        "e2e_step_ms": 5.228,
+        "flat_backbone_kv_mib": 1.0,
+        "hot_index_mib": 1.23,
+        "cpu_arena_mib": 6.34
+      },
+      "100000": {
+        "cpu_lookup_ms": 1.648,
+        "e2e_step_ms": 7.037,
+        "flat_backbone_kv_mib": 1.0,
+        "hot_index_mib": 12.3,
+        "cpu_arena_mib": 63.42
+      },
+      "1000000": {
+        "cpu_lookup_ms": 16.571,
+        "e2e_step_ms": 22.679,
+        "flat_backbone_kv_mib": 1.0,
+        "hot_index_mib": 123.02,
+        "cpu_arena_mib": 634.19
+      }
+    }
+  }
+}

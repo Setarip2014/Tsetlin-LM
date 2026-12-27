@@ -1,0 +1,43 @@
+{
+  "sha256": "359980f3fc3bd3299b73e0ceddbc31b100c2e36c4df2e0674a7ba1561f983e52",
+  "rank": 4,
+  "steps_per_domain": 90,
+  "frozen_base": {
+    "anchor": 2.213,
+    "domA": 2.2465,
+    "domB": 2.5623,
+    "domC": 4.7898,
+    "avg_3dom": 3.1995
+  },
+  "standard_single_lora": {
+    "anchor_bpb": 2.7142,
+    "anchor_delta": 0.5012,
+    "domA_afterA": 2.2434,
+    "domA_final": 2.7776,
+    "domA_forgetting": 0.5342,
+    "domB_afterB": 2.5497,
+    "domB_final": 3.119,
+    "domB_forgetting": 0.5693,
+    "domC_final": 3.1212,
+    "avg_3dom": 3.0059,
+    "wall_s": 15.46
+  },
+  "adaptor_tm_stage2": {
+    "n_pockets": 3,
+    "pockets_kib": 24.0,
+    "anchor_bpb": 2.2106,
+    "anchor_delta": -0.0024,
+    "domA_afterA": 2.2426,
+    "domA_final": 2.2438,
+    "domA_forgetting": 0.0013,
+    "domA_route_acc": 0.629,
+    "domB_afterB": 2.5526,
+    "domB_final": 2.5578,
+    "domB_forgetting": 0.0052,
+    "domB_route_acc": 0.7097,
+    "domC_final": 3.4169,
+    "domC_route_acc": 1.0,
+    "avg_3dom": 2.7395,
+    "wall_s": 15.43
+  }
+}

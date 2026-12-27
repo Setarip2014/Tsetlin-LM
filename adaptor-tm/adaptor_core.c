@@ -1,0 +1,1560 @@
+/*
+ * adaptor_core.c — Adaptor-TM Stage 1: Strictly 0-FP Pure-Integer C99 Tsetlin Control Plane
+ *                  & Indefinitely Growable CPU Neural KV Bank (libadaptor_core.so / .dylib)
+ *                  (Portable Apple Silicon arm64 macOS & x86_64 Linux; 0 FP, 0 Backprop!)
+ *
+ * Architecture:
+ *   Sits beside a 100% frozen Transformer backbone (eval(), requires_grad_(False)).
+ *   Operates over drift-free 1024-bit sparse binary addresses b_l (64 active bits = 128 B)
+ *   produced by projecting a tapped middle-to-upper layer hidden state h_l through a fixed
+ *   orthogonal sign matrix P.
+ *
+ *   Four Pure-Integer Tsetlin Controllers (int8_t TA states, zero floating-point ops):
+ *     1. GateTM  (Restraint Gate): 64 TA clauses over [retrieval quality || folded b_l]
+ *        -> integer Q4 attention logit bias beta_gate_q4 (-192 = -12.0 silent restraint
+ *        when base Transformer already knows the answer; opens smoothly when helpful).
+ *     2. RouteTM (Associative Router): 1024-bit learned integer salience weights + 48 TA
+ *        cross-association clauses + per-slot consolidated utility -> re-ranks Top-64
+ *        vpopcntq candidates into Top-k active slots + per-slot Q4 biases delta_slot_q4.
+ *     3. WriteTM (Surprise-Gated Allocator): 16 TA clauses + novelty/dedup guard -> only
+ *        allocates a new CPU KV slot when base NLL exceeds tau_write and existing memory
+ *        failed to explain the token (prevents memory bloat).
+ *     4. VetoTM  (Defeasible Retraction & Conflict Guard): 24 TA clauses + O(1) entity
+ *        hash index + schema-free neural counterfactual conflict detector -> flips stale
+ *        slot active bit to 0 so outdated memories never enter attention softmax.
+ *
+ *   Indefinitely Growable CPU Arena (Structure-of-Arrays for hot vpopcntq cache lines):
+ *     - key_bin[i]      (128 B contiguous): 16 x uint64_t (64-of-1024) for hardware POPCNT
+ *     - active_flags[i] (1 B contiguous):   instant skip of retracted/vetoed slots
+ *     - meta[i]         (16 B packed):      entity_hash, rel_hash, flags, utility, maturity, session
+ *     - kv_slab[i]      (kv_bytes cold):    INT8 pre-RoPE K + V payloads + raw uint16 scales
+ *                                           (never touched during scan; gathered for Top-k only!)
+ *
+ * Compile shared library:
+ *   macOS arm64: clang -O3 -std=c99 -Wall -Wextra -Werror -mcpu=native -shared -fPIC adaptor_core.c -o libadaptor_core.dylib
+ *   Linux x86:   gcc   -O3 -std=c99 -Wall -Wextra -Werror -march=native -shared -fPIC adaptor_core.c -o libadaptor_core.so
+ * Compile standalone K4 latency bench CLI:
+ *   gcc -O3 -std=c99 -Wall -Wextra -Werror -march=native -DADAPTOR_CLI adaptor_core.c -o adaptor_bench
+ */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* ---------- Constants ---------- */
+
+#define AD_WORDS_U64        16      /* 1024 bits = 128 B per binary address */
+#define AD_K_ACTIVE         64      /* 64 active bits out of 1024 */
+#define AD_MAX_TOPK         32      /* Max retrieved slots per query */
+#define AD_CAND_POOL        64      /* Stage-A vpopcntq shortlist passed to RouteTM */
+
+#define AD_FLAG_ACTIVE      0x0001U
+#define AD_FLAG_CONSOL      0x0002U
+#define AD_FLAG_VETOED      0x0004U
+
+#define AD_GATE_CLAUSES     64
+#define AD_ROUTE_CLAUSES    48
+#define AD_WRITE_CLAUSES    16
+#define AD_VETO_CLAUSES     24
+#define AD_MAX_CLAUSES      64
+
+#define AD_BETA_SILENT_Q4   (-192)  /* -12.0 in Q4 -> mathematically silent attention bias */
+#define AD_SNAP_MAGIC       0x41445431U /* "ADT1" */
+
+/* Feedback return bitflags */
+#define AD_FB_SHOULD_WRITE  0x01
+#define AD_FB_VETO_FIRED    0x02
+#define AD_FB_HELPFUL       0x04
+#define AD_FB_HARMFUL       0x08
+
+/* ---------- Packed 16-Byte Slot Metadata ---------- */
+
+typedef struct {
+    uint32_t entity_hash;   /* 4 B: optional entity hash (0 = pure neural / untagged) */
+    uint32_t rel_hash;      /* 4 B: optional relation hash (0 = generic) */
+    uint16_t flags;         /* 2 B: ACTIVE | CONSOL | VETOED */
+    int16_t  utility;       /* 2 B: clamped [-256..+2048] online net reward utility */
+    uint16_t maturity;      /* 2 B: consolidation hit counter */
+    uint16_t session_id;    /* 2 B: session / turn epoch */
+} AdaptMeta;
+
+typedef char _chk_adapt_meta_size[(sizeof(AdaptMeta) == 16) ? 1 : -1];
+
+/* ---------- Public Stats Struct (Fixed-Width Integer Only) ---------- */
+
+typedef struct {
+    uint64_t n_slots;
+    uint64_t n_active;
+    uint64_t n_retracted;
+    uint64_t capacity;
+    uint64_t kv_bytes_per_slot;
+    uint64_t key_index_bytes;
+    uint64_t total_arena_bytes;
+    uint64_t queries;
+    uint64_t total_query_ns;
+    uint64_t last_query_ns;
+    uint64_t gate_open_count;
+    uint64_t gate_close_count;
+    uint64_t helpful_count;
+    uint64_t harmful_count;
+    uint64_t neutral_count;
+    uint64_t writes_count;
+    uint64_t dedup_hits;
+    uint64_t vetoes_count;
+    int32_t  last_gate_vote;
+    int32_t  last_beta_q4;
+} AdaptStats;
+
+/* ---------- Pure-Integer Timing, Hash, POPCNT & RNG (0 FP) ---------- */
+
+static inline uint64_t ad_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static inline uint64_t ad_rng_next(uint64_t *st) {
+    uint64_t x = *st;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *st = x;
+    return x * 2685821657736338717ULL;
+}
+
+static inline int ad_popcnt64(uint64_t x) {
+    return __builtin_popcountll(x);
+}
+
+static inline int ad_popcnt_1024(const uint64_t *a, const uint64_t *b) {
+    int s = 0;
+    s += __builtin_popcountll(a[0]  & b[0]);
+    s += __builtin_popcountll(a[1]  & b[1]);
+    s += __builtin_popcountll(a[2]  & b[2]);
+    s += __builtin_popcountll(a[3]  & b[3]);
+    s += __builtin_popcountll(a[4]  & b[4]);
+    s += __builtin_popcountll(a[5]  & b[5]);
+    s += __builtin_popcountll(a[6]  & b[6]);
+    s += __builtin_popcountll(a[7]  & b[7]);
+    s += __builtin_popcountll(a[8]  & b[8]);
+    s += __builtin_popcountll(a[9]  & b[9]);
+    s += __builtin_popcountll(a[10] & b[10]);
+    s += __builtin_popcountll(a[11] & b[11]);
+    s += __builtin_popcountll(a[12] & b[12]);
+    s += __builtin_popcountll(a[13] & b[13]);
+    s += __builtin_popcountll(a[14] & b[14]);
+    s += __builtin_popcountll(a[15] & b[15]);
+    return s;
+}
+
+static inline uint32_t ad_fold32(const uint64_t b[AD_WORDS_U64]) {
+    /*
+     * Fold 1024-bit sparse bitboard (64 active bits -> 2.0 active bits per 32-bit chunk)
+     * into 32 balanced binary features: bit j = 1 iff popcnt(32-bit slice j) >= 2.
+     */
+    uint32_t out = 0;
+    for (int w = 0; w < AD_WORDS_U64; w++) {
+        uint64_t v = b[w];
+        uint32_t lo = (uint32_t)(v & 0xFFFFFFFFULL);
+        uint32_t hi = (uint32_t)(v >> 32);
+        if (__builtin_popcount(lo) >= 2) out |= (1U << (2 * w));
+        if (__builtin_popcount(hi) >= 2) out |= (1U << (2 * w + 1));
+    }
+    return out;
+}
+
+static inline uint64_t ad_ent_key(uint32_t eh, uint32_t rh) {
+    uint64_t k = ((uint64_t)eh << 32) | (uint64_t)rh;
+    k += 0x9E3779B97F4A7C15ULL;
+    k = (k ^ (k >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    k = (k ^ (k >> 27)) * 0x94D049BB133111EBULL;
+    return k ^ (k >> 31);
+}
+
+static inline int32_t ad_clamp32(int32_t v, int32_t lo, int32_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* ---------- Pure-Integer 64-Feature Tsetlin Machine Primitive (0 FP) ---------- */
+
+typedef struct {
+    int32_t  n_clauses;
+    int32_t  half_c;
+    int32_t  n_feat;
+    int32_t  max_inc;
+    int32_t  thresh_T;
+    int32_t  s_inv;       /* Specificity s >= 2: P(forget)=1/s, P(memorize)=(s-1)/s */
+    uint64_t inc_pos[AD_MAX_CLAUSES];
+    uint64_t inc_neg[AD_MAX_CLAUSES];
+    int8_t   ta_pos[AD_MAX_CLAUSES][64];
+    int8_t   ta_neg[AD_MAX_CLAUSES][64];
+} TM64;
+
+static void tm64_init(TM64 *tm, int n_clauses, int n_feat, int max_inc,
+                      int thresh_T, int s_inv, uint64_t *rng) {
+    memset(tm, 0, sizeof(*tm));
+    if (n_clauses > AD_MAX_CLAUSES) n_clauses = AD_MAX_CLAUSES;
+    if (n_feat > 64) n_feat = 64;
+    tm->n_clauses = n_clauses;
+    tm->half_c = n_clauses / 2;
+    tm->n_feat = n_feat;
+    tm->max_inc = max_inc;
+    tm->thresh_T = thresh_T;
+    tm->s_inv = (s_inv < 2) ? 2 : s_inv;
+
+    /* Initialize all TA states slightly excluded (-1 or -2) so clauses start unspecialized */
+    for (int c = 0; c < n_clauses; c++) {
+        for (int f = 0; f < n_feat; f++) {
+            uint64_t r = ad_rng_next(rng);
+            tm->ta_pos[c][f] = (int8_t)(-((int)(r & 1U) + 1));
+            tm->ta_neg[c][f] = (int8_t)(-((int)((r >> 1) & 1U) + 1));
+        }
+        tm->inc_pos[c] = 0ULL;
+        tm->inc_neg[c] = 0ULL;
+    }
+}
+
+static inline int tm64_eval(const TM64 *tm, uint64_t x, uint8_t *fired_out) {
+    int sum = 0;
+    uint64_t nx = ~x;
+    uint64_t mask = (tm->n_feat == 64) ? ~0ULL : ((1ULL << tm->n_feat) - 1ULL);
+    x &= mask;
+    nx &= mask;
+    for (int c = 0; c < tm->n_clauses; c++) {
+        uint64_t ip = tm->inc_pos[c];
+        uint64_t in = tm->inc_neg[c];
+        int f = ((ip | in) != 0ULL && ((x & ip) == ip) && ((nx & in) == in)) ? 1 : 0;
+        if (fired_out) fired_out[c] = (uint8_t)f;
+        if (f) sum += (c < tm->half_c) ? 1 : -1;
+    }
+    return sum;
+}
+
+static inline void tm64_sync_bit(TM64 *tm, int c, int f) {
+    uint64_t bit = 1ULL << f;
+    if (tm->ta_pos[c][f] > 0) tm->inc_pos[c] |= bit;
+    else                      tm->inc_pos[c] &= ~bit;
+    if (tm->ta_neg[c][f] > 0) tm->inc_neg[c] |= bit;
+    else                      tm->inc_neg[c] &= ~bit;
+}
+
+static void tm64_update(TM64 *tm, uint64_t x, int target_y, uint64_t *rng) {
+    /*
+     * Standard pure-integer Tsetlin Machine Type I + Type II feedback with Occam literal cap.
+     * target_y == +1 rewards positive-polarity clauses (0..half_c-1) and penalizes negative ones.
+     * target_y == -1 rewards negative-polarity clauses (half_c..n_clauses-1) and penalizes positive ones.
+     */
+    uint8_t fired[AD_MAX_CLAUSES];
+    int v = tm64_eval(tm, x, fired);
+    int T = tm->thresh_T;
+    int vc = ad_clamp32(v, -T, T);
+    /* Pure-integer feedback probability numerator in [0..2*T] */
+    int num = (target_y > 0) ? (T - vc) : (T + vc);
+    if (num <= 0) return;
+    uint32_t denom = (uint32_t)(2 * T);
+    uint32_t prob_q16 = (uint32_t)(((uint64_t)num << 16) / denom);
+    uint32_t p_forget_q16 = 65536U / (uint32_t)tm->s_inv;
+    uint32_t p_mem_q16 = 65536U - p_forget_q16;
+
+    for (int c = 0; c < tm->n_clauses; c++) {
+        uint64_t r = ad_rng_next(rng);
+        if ((uint32_t)(r & 0xFFFFU) >= prob_q16) continue;
+
+        int is_pos_clause = (c < tm->half_c) ? 1 : 0;
+        int match_pol = ((target_y > 0 && is_pos_clause) || (target_y < 0 && !is_pos_clause)) ? 1 : 0;
+
+        if (match_pol) {
+            /* Type I Feedback */
+            if (fired[c]) {
+                int cur_inc = ad_popcnt64(tm->inc_pos[c]) + ad_popcnt64(tm->inc_neg[c]);
+                for (int f = 0; f < tm->n_feat; f++) {
+                    int bit = (int)((x >> f) & 1ULL);
+                    uint64_t rf = ad_rng_next(rng);
+                    if (bit) {
+                        /* Pos literal true -> memorize (respecting Occam cap) */
+                        if ((uint32_t)(rf & 0xFFFFU) < p_mem_q16) {
+                            if (tm->ta_pos[c][f] > 0 || cur_inc < tm->max_inc) {
+                                int was_in = (tm->ta_pos[c][f] > 0);
+                                if (tm->ta_pos[c][f] < 120) tm->ta_pos[c][f]++;
+                                if (!was_in && tm->ta_pos[c][f] > 0) cur_inc++;
+                            }
+                        }
+                        /* Neg literal false -> forget */
+                        if ((uint32_t)((rf >> 16) & 0xFFFFU) < p_forget_q16) {
+                            if (tm->ta_neg[c][f] > -120) tm->ta_neg[c][f]--;
+                        }
+                    } else {
+                        /* Neg literal true -> memorize (respecting Occam cap) */
+                        if ((uint32_t)(rf & 0xFFFFU) < p_mem_q16) {
+                            if (tm->ta_neg[c][f] > 0 || cur_inc < tm->max_inc) {
+                                int was_in = (tm->ta_neg[c][f] > 0);
+                                if (tm->ta_neg[c][f] < 120) tm->ta_neg[c][f]++;
+                                if (!was_in && tm->ta_neg[c][f] > 0) cur_inc++;
+                            }
+                        }
+                        /* Pos literal false -> forget */
+                        if ((uint32_t)((rf >> 16) & 0xFFFFU) < p_forget_q16) {
+                            if (tm->ta_pos[c][f] > -120) tm->ta_pos[c][f]--;
+                        }
+                    }
+                    tm64_sync_bit(tm, c, f);
+                }
+            } else {
+                /* Clause did not fire (or empty): gently relax toward firing / seed a literal */
+                int cur_inc = ad_popcnt64(tm->inc_pos[c]) + ad_popcnt64(tm->inc_neg[c]);
+                if (cur_inc == 0) {
+                    /* Seed one true literal from x so empty clause wakes up cleanly */
+                    int f = (int)((ad_rng_next(rng)) % (uint64_t)tm->n_feat);
+                    int bit = (int)((x >> f) & 1ULL);
+                    if (bit) tm->ta_pos[c][f] = 2;
+                    else     tm->ta_neg[c][f] = 2;
+                    tm64_sync_bit(tm, c, f);
+                } else {
+                    for (int f = 0; f < tm->n_feat; f++) {
+                        uint64_t rf = ad_rng_next(rng);
+                        if ((uint32_t)(rf & 0xFFFFU) < p_forget_q16) {
+                            if (tm->ta_pos[c][f] > -120) tm->ta_pos[c][f]--;
+                        }
+                        if ((uint32_t)((rf >> 16) & 0xFFFFU) < p_forget_q16) {
+                            if (tm->ta_neg[c][f] > -120) tm->ta_neg[c][f]--;
+                        }
+                        tm64_sync_bit(tm, c, f);
+                    }
+                }
+            }
+        } else {
+            /* Type II Feedback: suppress false firing by including a false literal */
+            if (fired[c]) {
+                int cur_inc = ad_popcnt64(tm->inc_pos[c]) + ad_popcnt64(tm->inc_neg[c]);
+                for (int f = 0; f < tm->n_feat; f++) {
+                    int bit = (int)((x >> f) & 1ULL);
+                    if (bit) {
+                        /* Neg literal is FALSE for x -> push toward include to silence clause */
+                        if (tm->ta_neg[c][f] <= 0 && cur_inc < tm->max_inc + 2) {
+                            tm->ta_neg[c][f]++;
+                            if (tm->ta_neg[c][f] > 0) cur_inc++;
+                            tm64_sync_bit(tm, c, f);
+                        }
+                    } else {
+                        /* Pos literal is FALSE for x -> push toward include to silence clause */
+                        if (tm->ta_pos[c][f] <= 0 && cur_inc < tm->max_inc + 2) {
+                            tm->ta_pos[c][f]++;
+                            if (tm->ta_pos[c][f] > 0) cur_inc++;
+                            tm64_sync_bit(tm, c, f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Entity Hash Table for O(1) Functional Retraction ---------- */
+
+typedef struct {
+    uint64_t key;       /* 0 = empty slot */
+    uint32_t slot_id;   /* Most recent active slot ID for (entity_hash, rel_hash) */
+    uint32_t used;      /* 0 = empty, 1 = occupied */
+} EntHTEntry;
+
+/* ---------- Main Adaptor-TM Context ---------- */
+
+typedef struct {
+    /* Growable CPU Arena (SoA) */
+    uint64_t   *key_bin;        /* [cap * 16] contiguous 128 B hot vpopcntq index */
+    uint8_t    *active_flags;   /* [cap] 1 B fast active flag for inner loop */
+    AdaptMeta  *meta;           /* [cap] 16 B metadata */
+    uint8_t    *kv_slab;        /* [cap * kv_bytes] cold INT8 KV payloads + scales */
+
+    uint32_t    n_slots;
+    uint32_t    n_active;
+    uint32_t    n_retracted;
+    uint32_t    cap;
+    uint32_t    kv_bytes;
+
+    /* Entity hash table */
+    EntHTEntry *ent_ht;
+    uint32_t    ent_ht_cap;     /* Power of 2 */
+    uint32_t    ent_ht_used;
+
+    /* Four Pure-Integer Tsetlin Controllers */
+    TM64        gate_tm;        /* Restraint Gate -> beta_gate_q4 */
+    TM64        route_tm;       /* Cross-association router clauses */
+    TM64        write_tm;       /* Surprise-gated allocator */
+    TM64        veto_tm;        /* Defeasible retraction & conflict guard */
+    int8_t      bit_w[1024];    /* RouteTM per-bit salience adjustments [-12..+32] */
+
+    /* Cached last-query telemetry for local 1-bit feedback */
+    uint64_t    last_gate_feat;
+    int32_t     last_gate_vote;
+    int32_t     last_beta_q4;
+    int32_t     last_top1_pop;
+    int32_t     last_top2_pop;
+    int32_t     last_top8_pop;
+    int32_t     last_n_cand;
+    uint32_t    last_top1_id;
+    int32_t     last_top1_wscore;
+    int32_t     last_route_boost;
+
+    /* Configuration knobs (all pure integer) */
+    int32_t     learn_gate;         /* 1 = GateTM online learning ON, 0 = static beta */
+    int32_t     learn_route;        /* 1 = RouteTM online learning ON, 0 = raw vpopcntq */
+    int32_t     veto_enabled;       /* 1 = VetoTM retraction ON, 0 = static no-retract */
+    int32_t     static_beta_q4;     /* Fixed beta_gate_q4 when learn_gate == 0 (default +16 = +1.0) */
+    int32_t     min_pop;            /* Minimum 1024-bit overlap (default 10; E[rand]=4.0) */
+    int32_t     dup_pop;            /* Dedup threshold for WriteTM (default 52) */
+    int32_t     conflict_pop;       /* Neural conflict overlap threshold (default 34) */
+    int32_t     tau_write_q8;       /* Base NLL surprise threshold in Q8 nats (default 512 = 2.0 nats) */
+    int32_t     tau_solved_q8;      /* Adapt NLL still-unsatisfied threshold (default 384 = 1.5 nats) */
+    int32_t     delta_help_q8;      /* Helpful drop threshold (default 64 = 0.25 nats) */
+    int32_t     eps_harm_q8;        /* Harmful spike threshold (default 20 = ~0.08 nats) */
+    int32_t     conflict_harm_q8;   /* Neural contradiction harm threshold (default 256 = 1.0 nat) */
+    int32_t     gate_open_bias;     /* Cold-start gentle prior before GateTM sees enough positives */
+    uint16_t    session_id;
+
+    /* Stats & RNG */
+    uint64_t    rng;
+    uint64_t    queries;
+    uint64_t    total_query_ns;
+    uint64_t    last_query_ns;
+    uint64_t    gate_open_count;
+    uint64_t    gate_close_count;
+    uint64_t    helpful_count;
+    uint64_t    harmful_count;
+    uint64_t    neutral_count;
+    uint64_t    writes_count;
+    uint64_t    dedup_hits;
+    uint64_t    vetoes_count;
+    uint64_t    gate_pos_updates;
+    uint64_t    gate_neg_updates;
+} AdaptCtx;
+
+/* ---------- Memory Allocation & Arena Growth ---------- */
+
+static void *ad_xcalloc(size_t n, size_t sz) {
+    void *p = calloc(n ? n : 1, sz);
+    if (!p) {
+        fprintf(stderr, "[adaptor_core] OOM calloc(%zu, %zu)\n", n, sz);
+        return NULL;
+    }
+    return p;
+}
+
+static int ad_ent_ht_grow(AdaptCtx *ctx, uint32_t new_cap) {
+    EntHTEntry *nht = (EntHTEntry *)ad_xcalloc(new_cap, sizeof(EntHTEntry));
+    if (!nht) return -1;
+    uint32_t mask = new_cap - 1U;
+    if (ctx->ent_ht) {
+        for (uint32_t i = 0; i < ctx->ent_ht_cap; i++) {
+            if (!ctx->ent_ht[i].used) continue;
+            uint32_t h = (uint32_t)(ctx->ent_ht[i].key & mask);
+            while (nht[h].used) h = (h + 1U) & mask;
+            nht[h] = ctx->ent_ht[i];
+        }
+        free(ctx->ent_ht);
+    }
+    ctx->ent_ht = nht;
+    ctx->ent_ht_cap = new_cap;
+    return 0;
+}
+
+static int ad_ent_ht_find(const AdaptCtx *ctx, uint32_t eh, uint32_t rh, uint32_t *out_slot) {
+    if (eh == 0 && rh == 0) return 0;
+    uint64_t key = ad_ent_key(eh, rh);
+    if (key == 0) key = 1ULL;
+    uint32_t mask = ctx->ent_ht_cap - 1U;
+    uint32_t h = (uint32_t)(key & mask);
+    for (uint32_t probe = 0; probe < ctx->ent_ht_cap; probe++) {
+        if (!ctx->ent_ht[h].used) return 0;
+        if (ctx->ent_ht[h].key == key) {
+            if (out_slot) *out_slot = ctx->ent_ht[h].slot_id;
+            return 1;
+        }
+        h = (h + 1U) & mask;
+    }
+    return 0;
+}
+
+static int ad_ent_ht_put(AdaptCtx *ctx, uint32_t eh, uint32_t rh, uint32_t slot_id) {
+    if (eh == 0 && rh == 0) return 0;
+    if ((ctx->ent_ht_used + 1U) * 2U >= ctx->ent_ht_cap) {
+        if (ad_ent_ht_grow(ctx, ctx->ent_ht_cap * 2U) != 0) return -1;
+    }
+    uint64_t key = ad_ent_key(eh, rh);
+    if (key == 0) key = 1ULL;
+    uint32_t mask = ctx->ent_ht_cap - 1U;
+    uint32_t h = (uint32_t)(key & mask);
+    while (ctx->ent_ht[h].used) {
+        if (ctx->ent_ht[h].key == key) {
+            ctx->ent_ht[h].slot_id = slot_id;
+            return 0;
+        }
+        h = (h + 1U) & mask;
+    }
+    ctx->ent_ht[h].key = key;
+    ctx->ent_ht[h].slot_id = slot_id;
+    ctx->ent_ht[h].used = 1;
+    ctx->ent_ht_used++;
+    return 0;
+}
+
+static int ad_arena_grow(AdaptCtx *ctx, uint32_t new_cap) {
+    uint64_t *nkb = (uint64_t *)realloc(ctx->key_bin, (size_t)new_cap * AD_WORDS_U64 * sizeof(uint64_t));
+    if (!nkb) return -1;
+    ctx->key_bin = nkb;
+
+    uint8_t *naf = (uint8_t *)realloc(ctx->active_flags, (size_t)new_cap * sizeof(uint8_t));
+    if (!naf) return -1;
+    ctx->active_flags = naf;
+
+    AdaptMeta *nmt = (AdaptMeta *)realloc(ctx->meta, (size_t)new_cap * sizeof(AdaptMeta));
+    if (!nmt) return -1;
+    ctx->meta = nmt;
+
+    if (ctx->kv_bytes > 0) {
+        uint8_t *nkv = (uint8_t *)realloc(ctx->kv_slab, (size_t)new_cap * (size_t)ctx->kv_bytes);
+        if (!nkv) return -1;
+        ctx->kv_slab = nkv;
+    }
+
+    if (new_cap > ctx->cap) {
+        uint32_t add = new_cap - ctx->cap;
+        memset(ctx->key_bin + (size_t)ctx->cap * AD_WORDS_U64, 0,
+               (size_t)add * AD_WORDS_U64 * sizeof(uint64_t));
+        memset(ctx->active_flags + ctx->cap, 0, add);
+        memset(ctx->meta + ctx->cap, 0, (size_t)add * sizeof(AdaptMeta));
+    }
+    ctx->cap = new_cap;
+    return 0;
+}
+
+/* ---------- Balanced Pure-Tsetlin Bootstrap for VetoTM & WriteTM ---------- */
+
+static void ad_bootstrap_veto_tm(AdaptCtx *ctx) {
+    /*
+     * 16 binary features for VetoTM:
+     *   bit 0: same_entity_rel (exact functional match on (entity_hash, rel_hash))
+     *   bit 1: explicit_retract flag
+     *   bit 2: high_key_ov (>= conflict_pop, exact same entity+relation trigger!)
+     *   bit 3: very_high_key_ov (>= conflict_pop + 6)
+     *   bit 4: neural_contradiction (retrieved slot either hurt OR failed badly: nll_adapt >= 3.0 nats)
+     *   bit 5: severe_contradiction (harm >= 2*conflict_harm OR nll_adapt >= 4.5 nats)
+     *   bit 6: base_surprised (nll_base_q8 >= tau_write_q8)
+     *   bit 7: slot_utility_neg (meta[old].utility < 0)
+     *   bit 8: different_session (incoming session != slot session)
+     *   bit 9: top1_was_used (slot was actively retrieved)
+     *   bits 10..15: auxiliary context bits
+     *
+     * All non-trigger bits are randomized uniformly so TA clauses learn ONLY the
+     * exact causal conflict triggers (balanced 1:1 positive vs negative -> 0 false vetoes!).
+     */
+    for (int ep = 0; ep < 360; ep++) {
+        uint64_t r1 = ad_rng_next(&ctx->rng);
+        uint64_t aux1 = (r1 & 0xFFECULL); /* Randomize ALL bits except bit 0, 1, 4 */
+        /* Positive 1: exact functional entity+rel update (overrides regardless of bit2/6/9!) */
+        tm64_update(&ctx->veto_tm, (1ULL << 0) | aux1 | ((r1 & 1ULL) << 4), +1, &ctx->rng);
+        /* Negative 1: clean zero-trigger state */
+        uint64_t r2 = ad_rng_next(&ctx->rng);
+        uint64_t aux2 = (r2 & 0xFC00ULL) | ((r2 & 1ULL) << 7) | (((r2 >> 1) & 1ULL) << 8);
+        tm64_update(&ctx->veto_tm, aux2, -1, &ctx->rng);
+
+        /* Positive 2: explicit retraction command */
+        uint64_t r3 = ad_rng_next(&ctx->rng);
+        uint64_t aux3 = (r3 & 0xFFFCULL);
+        tm64_update(&ctx->veto_tm, (1ULL << 1) | aux3, +1, &ctx->rng);
+        /* Negative 2: high overlap WITHOUT contradiction (exact reinforcement: nll_adapt < 3.0!) */
+        uint64_t r4 = ad_rng_next(&ctx->rng);
+        uint64_t aux4 = (r4 & 0xFC00ULL) | ((r4 & 1ULL) << 3) | (((r4 >> 1) & 1ULL) << 7) |
+                        (((r4 >> 2) & 1ULL) << 8);
+        tm64_update(&ctx->veto_tm, (1ULL << 2) | (1ULL << 6) | (1ULL << 9) | aux4, -1, &ctx->rng);
+
+        /* Positive 3: schema-free neural counterfactual conflict (exact trigger overlap + failed prediction + surprise) */
+        uint64_t r5 = ad_rng_next(&ctx->rng);
+        uint64_t aux5 = (r5 & 0xFC00ULL) | ((r5 & 1ULL) << 3) | (((r5 >> 1) & 1ULL) << 5) |
+                        (((r5 >> 2) & 1ULL) << 7) | (((r5 >> 3) & 1ULL) << 8);
+        tm64_update(&ctx->veto_tm, (1ULL << 2) | (1ULL << 4) | (1ULL << 6) | (1ULL << 9) | aux5, +1, &ctx->rng);
+        /* Negative 3: failure on LOW overlap distractor (GateTM should close, NOT veto!) */
+        uint64_t r6 = ad_rng_next(&ctx->rng);
+        uint64_t aux6 = (r6 & 0xFC00ULL) | ((r6 & 1ULL) << 5) | (((r6 >> 1) & 1ULL) << 7) |
+                        (((r6 >> 2) & 1ULL) << 8);
+        tm64_update(&ctx->veto_tm, (1ULL << 4) | (1ULL << 6) | (1ULL << 9) | aux6, -1, &ctx->rng);
+    }
+}
+
+static void ad_bootstrap_write_tm(AdaptCtx *ctx) {
+    /*
+     * 16 binary features for WriteTM:
+     *   bit 0: base_surprised (nll_base_q8 >= tau_write_q8)
+     *   bit 1: base_very_surprised (nll_base_q8 >= tau_write_q8 + 256)
+     *   bit 2: adapt_unsatisfied (nll_adapt_q8 >= tau_solved_q8)
+     *   bit 3: novel_slot (top1_pop < dup_pop)
+     *   bit 4: conflict_just_vetoed (must write the new truth!)
+     *   bit 5: has_entity_tag
+     *   bit 6: adapt_helped_already (nll_adapt_q8 < tau_solved_q8)
+     *   bit 7: exact_dup (top1_pop >= dup_pop && !conflict)
+     */
+    for (int ep = 0; ep < 260; ep++) {
+        uint64_t r1 = ad_rng_next(&ctx->rng);
+        uint64_t aux1 = (r1 & 0xFF00ULL) | ((r1 & 1ULL) << 1) | (((r1 >> 1) & 1ULL) << 5);
+        /* Positive 1: surprised + adapt unsatisfied + novel */
+        tm64_update(&ctx->write_tm, (1ULL << 0) | (1ULL << 2) | (1ULL << 3) | aux1, +1, &ctx->rng);
+        /* Negative 1: base not surprised (already known by frozen Transformer) */
+        uint64_t r2 = ad_rng_next(&ctx->rng);
+        uint64_t aux2 = (r2 & 0xFF00ULL) | ((r2 & 1ULL) << 5) | (((r2 >> 1) & 1ULL) << 6);
+        tm64_update(&ctx->write_tm, (1ULL << 3) | aux2, -1, &ctx->rng);
+
+        /* Positive 2: conflict just vetoed -> always write updated fact */
+        uint64_t r3 = ad_rng_next(&ctx->rng);
+        uint64_t aux3 = (r3 & 0xFF00ULL) | ((r3 & 1ULL) << 1) | (((r3 >> 1) & 1ULL) << 3) |
+                        (((r3 >> 2) & 1ULL) << 5);
+        tm64_update(&ctx->write_tm, (1ULL << 0) | (1ULL << 2) | (1ULL << 4) | aux3, +1, &ctx->rng);
+        /* Negative 2: exact duplicate already solved by Adaptor */
+        uint64_t r4 = ad_rng_next(&ctx->rng);
+        uint64_t aux4 = (r4 & 0xFF00ULL) | ((r4 & 1ULL) << 1) | (((r4 >> 1) & 1ULL) << 5);
+        tm64_update(&ctx->write_tm, (1ULL << 0) | (1ULL << 6) | (1ULL << 7) | aux4, -1, &ctx->rng);
+
+        /* Negative 3: surprised base, but Adaptor already solved it cleanly */
+        uint64_t r5 = ad_rng_next(&ctx->rng);
+        uint64_t aux5 = (r5 & 0xFF00ULL) | ((r5 & 1ULL) << 1) | (((r5 >> 1) & 1ULL) << 5);
+        tm64_update(&ctx->write_tm, (1ULL << 0) | (1ULL << 3) | (1ULL << 6) | aux5, -1, &ctx->rng);
+    }
+}
+
+/* ---------- GateTM Feature Builder (64 Pure-Integer Binary Features) ---------- */
+
+static uint64_t ad_build_gate_feat(
+    const uint64_t b_l[AD_WORDS_U64],
+    int top1_pop, int top2_pop, int top8_pop,
+    int top1_wscore, int top1_util, int top1_mat,
+    int n_cand, int top1_consol, int route_boost
+) {
+    uint64_t f = 0ULL;
+    /* Bits 0..7: Top-1 raw vpopcntq overlap thermometer (E[rand]=4.0, K=64) */
+    static const int pop_th[8] = { 10, 14, 18, 22, 26, 30, 36, 44 };
+    for (int i = 0; i < 8; i++) {
+        if (top1_pop >= pop_th[i]) f |= (1ULL << i);
+    }
+    /* Bits 8..11: Margin between Top-1 and Top-2 overlap (sharpness vs clutter) */
+    int margin = top1_pop - top2_pop;
+    if (margin >= 2)  f |= (1ULL << 8);
+    if (margin >= 4)  f |= (1ULL << 9);
+    if (margin >= 8)  f |= (1ULL << 10);
+    if (margin >= 12) f |= (1ULL << 11);
+
+    /* Bits 12..15: Peakedness Top-1 vs Top-8 overlap */
+    int peak = top1_pop - top8_pop;
+    if (peak >= 4)  f |= (1ULL << 12);
+    if (peak >= 8)  f |= (1ULL << 13);
+    if (peak >= 12) f |= (1ULL << 14);
+    if (peak >= 18) f |= (1ULL << 15);
+
+    /* Bits 16..19: RouteTM weighted overlap ladder (scaled /16 to popcnt units) */
+    int wnorm = top1_wscore >> 4;
+    if (wnorm >= 14) f |= (1ULL << 16);
+    if (wnorm >= 20) f |= (1ULL << 17);
+    if (wnorm >= 28) f |= (1ULL << 18);
+    if (wnorm >= 38) f |= (1ULL << 19);
+
+    /* Bits 20..23: Top-1 slot online utility */
+    if (top1_util > 0)   f |= (1ULL << 20);
+    if (top1_util >= 4)  f |= (1ULL << 21);
+    if (top1_util >= 16) f |= (1ULL << 22);
+    if (top1_util < 0)   f |= (1ULL << 23);
+
+    /* Bits 24..26: Top-1 slot consolidation maturity */
+    if (top1_mat >= 1) f |= (1ULL << 24);
+    if (top1_mat >= 3) f |= (1ULL << 25);
+    if (top1_mat >= 8) f |= (1ULL << 26);
+
+    /* Bits 27..29: Candidate pool density */
+    if (n_cand >= 1)  f |= (1ULL << 27);
+    if (n_cand >= 4)  f |= (1ULL << 28);
+    if (n_cand >= 16) f |= (1ULL << 29);
+
+    /* Bits 30..31: Consolidated flag & RouteTM positive cross-clause boost */
+    if (top1_consol)    f |= (1ULL << 30);
+    if (route_boost > 0) f |= (1ULL << 31);
+
+    /* Bits 32..63: 32 folded semantic-context bits from b_l */
+    uint32_t fold = ad_fold32(b_l);
+    f |= ((uint64_t)fold << 32);
+    return f;
+}
+
+/* ---------- RouteTM Weighted Bitwise Overlap (0 FP) ---------- */
+
+static int ad_weighted_overlap(const uint64_t a[AD_WORDS_U64],
+                               const uint64_t b[AD_WORDS_U64],
+                               const int8_t bit_w[1024]) {
+    int score = 0;
+    for (int w = 0; w < AD_WORDS_U64; w++) {
+        uint64_t m = a[w] & b[w];
+        int base = w << 6;
+        while (m) {
+            int tz = __builtin_ctzll(m);
+            score += 16 + (int)bit_w[base + tz];
+            m &= (m - 1ULL);
+        }
+    }
+    return score;
+}
+
+/* ---------- Public C API ---------- */
+
+void *adaptor_create(uint32_t kv_bytes_per_slot, uint32_t initial_cap, uint64_t seed) {
+    AdaptCtx *ctx = (AdaptCtx *)ad_xcalloc(1, sizeof(AdaptCtx));
+    if (!ctx) return NULL;
+    if (initial_cap < 1024U) initial_cap = 1024U;
+    ctx->kv_bytes = kv_bytes_per_slot;
+    ctx->rng = seed ? seed : 0x5EED1234CAFEBEEFULL;
+
+    if (ad_arena_grow(ctx, initial_cap) != 0) {
+        free(ctx);
+        return NULL;
+    }
+    if (ad_ent_ht_grow(ctx, 2048U) != 0) {
+        free(ctx->key_bin);
+        free(ctx->active_flags);
+        free(ctx->meta);
+        free(ctx->kv_slab);
+        free(ctx);
+        return NULL;
+    }
+
+    tm64_init(&ctx->gate_tm,  AD_GATE_CLAUSES,  64, 6, 16, 4, &ctx->rng);
+    tm64_init(&ctx->route_tm, AD_ROUTE_CLAUSES, 64, 5, 12, 4, &ctx->rng);
+    tm64_init(&ctx->write_tm, AD_WRITE_CLAUSES, 16, 4,  8, 4, &ctx->rng);
+    tm64_init(&ctx->veto_tm,  AD_VETO_CLAUSES,  16, 4, 10, 4, &ctx->rng);
+
+    ad_bootstrap_veto_tm(ctx);
+    ad_bootstrap_write_tm(ctx);
+
+    ctx->learn_gate       = 1;
+    ctx->learn_route      = 1;
+    ctx->veto_enabled     = 1;
+    ctx->static_beta_q4   = 16;   /* +1.0 in Q4 when static */
+    ctx->min_pop          = 10;   /* Safe above E[rand]=4.0 (std=1.9) */
+    ctx->dup_pop          = 52;
+    ctx->conflict_pop     = 48;
+    ctx->tau_write_q8     = 512;  /* 2.0 nats */
+    ctx->tau_solved_q8    = 384;  /* 1.5 nats */
+    ctx->delta_help_q8    = 64;   /* 0.25 nats */
+    ctx->eps_harm_q8      = 20;   /* ~0.08 nats */
+    ctx->conflict_harm_q8 = 256;  /* 1.0 nat */
+    ctx->gate_open_bias   = 0;
+    ctx->session_id       = 1;
+    return ctx;
+}
+
+void adaptor_destroy(void *ptr) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    free(ctx->key_bin);
+    free(ctx->active_flags);
+    free(ctx->meta);
+    free(ctx->kv_slab);
+    free(ctx->ent_ht);
+    free(ctx);
+}
+
+void adaptor_reset_bank(void *ptr, int reset_controllers) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    ctx->n_slots = 0;
+    ctx->n_active = 0;
+    ctx->n_retracted = 0;
+    memset(ctx->active_flags, 0, ctx->cap);
+    memset(ctx->ent_ht, 0, (size_t)ctx->ent_ht_cap * sizeof(EntHTEntry));
+    ctx->ent_ht_used = 0;
+    if (reset_controllers) {
+        memset(ctx->bit_w, 0, sizeof(ctx->bit_w));
+        tm64_init(&ctx->gate_tm,  AD_GATE_CLAUSES,  64, 6, 16, 4, &ctx->rng);
+        tm64_init(&ctx->route_tm, AD_ROUTE_CLAUSES, 64, 5, 12, 4, &ctx->rng);
+        tm64_init(&ctx->write_tm, AD_WRITE_CLAUSES, 16, 4,  8, 4, &ctx->rng);
+        tm64_init(&ctx->veto_tm,  AD_VETO_CLAUSES,  16, 4, 10, 4, &ctx->rng);
+        ad_bootstrap_veto_tm(ctx);
+        ad_bootstrap_write_tm(ctx);
+        ctx->gate_pos_updates = 0;
+        ctx->gate_neg_updates = 0;
+    }
+}
+
+void adaptor_configure(
+    void *ptr,
+    int32_t learn_gate,
+    int32_t learn_route,
+    int32_t veto_enabled,
+    int32_t static_beta_q4,
+    int32_t min_pop,
+    int32_t tau_write_q8,
+    int32_t conflict_pop,
+    int32_t conflict_harm_q8,
+    uint16_t session_id
+) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (learn_gate >= 0)       ctx->learn_gate = learn_gate;
+    if (learn_route >= 0)      ctx->learn_route = learn_route;
+    if (veto_enabled >= 0)     ctx->veto_enabled = veto_enabled;
+    if (static_beta_q4 > -999) ctx->static_beta_q4 = static_beta_q4;
+    if (min_pop > 0)           ctx->min_pop = min_pop;
+    if (tau_write_q8 > 0)      ctx->tau_write_q8 = tau_write_q8;
+    if (conflict_pop > 0)      ctx->conflict_pop = conflict_pop;
+    if (conflict_harm_q8 > 0)  ctx->conflict_harm_q8 = conflict_harm_q8;
+    if (session_id > 0)        ctx->session_id = session_id;
+}
+
+void adaptor_set_session(void *ptr, uint16_t session_id) {
+    if (!ptr) return;
+    ((AdaptCtx *)ptr)->session_id = session_id;
+}
+
+void adaptor_retract_slot(void *ptr, uint32_t slot_id) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (slot_id >= ctx->n_slots) return;
+    if (ctx->active_flags[slot_id]) {
+        ctx->active_flags[slot_id] = 0;
+        ctx->meta[slot_id].flags &= (uint16_t)(~AD_FLAG_ACTIVE);
+        ctx->meta[slot_id].flags |= (uint16_t)AD_FLAG_VETOED;
+        if (ctx->n_active > 0) ctx->n_active--;
+        ctx->n_retracted++;
+        ctx->vetoes_count++;
+    }
+}
+
+int adaptor_retract_entity(void *ptr, uint32_t entity_hash, uint32_t rel_hash) {
+    if (!ptr) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (entity_hash == 0 && rel_hash == 0) return 0;
+    int retracted = 0;
+    uint32_t old_slot = 0;
+    if (ad_ent_ht_find(ctx, entity_hash, rel_hash, &old_slot)) {
+        if (old_slot < ctx->n_slots && ctx->active_flags[old_slot]) {
+            adaptor_retract_slot(ctx, old_slot);
+            retracted++;
+        }
+    }
+    return retracted;
+}
+
+/* ---------- Core Query: Stage-A vpopcntq Scan + Stage-B RouteTM + GateTM + Zero-Copy Gather ---------- */
+
+typedef struct {
+    uint32_t id;
+    int32_t  pop;
+    int32_t  rscore;
+    int32_t  rboost;
+} CandItem;
+
+int adaptor_query(
+    void *ptr,
+    const uint64_t b_l[AD_WORDS_U64],
+    int top_k,
+    uint32_t *out_ids,
+    int32_t *out_scores,
+    int16_t *out_delta_q4,
+    uint8_t *out_kv_buf,
+    int16_t *out_beta_q4,
+    int32_t *out_top1_pop
+) {
+    if (!ptr || !b_l) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    uint64_t t0 = ad_now_ns();
+
+    if (top_k <= 0) top_k = 8;
+    if (top_k > AD_MAX_TOPK) top_k = AD_MAX_TOPK;
+
+    uint32_t n = ctx->n_slots;
+    if (n == 0 || ctx->n_active == 0) {
+        if (out_beta_q4) *out_beta_q4 = AD_BETA_SILENT_Q4;
+        if (out_top1_pop) *out_top1_pop = 0;
+        ctx->last_beta_q4 = AD_BETA_SILENT_Q4;
+        ctx->last_top1_pop = 0;
+        ctx->last_n_cand = 0;
+        ctx->gate_close_count++;
+        ctx->queries++;
+        uint64_t dt = ad_now_ns() - t0;
+        ctx->last_query_ns = dt;
+        ctx->total_query_ns += dt;
+        return 0;
+    }
+
+    /* Stage A: Hardware vpopcntq scan over contiguous 128 B key_bin[], skipping vetoed slots */
+    CandItem pool[AD_CAND_POOL];
+    int n_cand = 0;
+    int min_in_pool = ctx->min_pop;
+    int min_pos = 0;
+
+    const uint64_t *kb = ctx->key_bin;
+    const uint8_t  *af = ctx->active_flags;
+
+    /* Copy query into local registers/stack for tightest loop */
+    uint64_t q0  = b_l[0],  q1  = b_l[1],  q2  = b_l[2],  q3  = b_l[3];
+    uint64_t q4  = b_l[4],  q5  = b_l[5],  q6  = b_l[6],  q7  = b_l[7];
+    uint64_t q8  = b_l[8],  q9  = b_l[9],  q10 = b_l[10], q11 = b_l[11];
+    uint64_t q12 = b_l[12], q13 = b_l[13], q14 = b_l[14], q15 = b_l[15];
+
+    for (uint32_t i = 0; i < n; i++) {
+        if (!af[i]) continue;
+        const uint64_t *k = kb + ((size_t)i << 4);
+        int pop = __builtin_popcountll(q0  & k[0])  + __builtin_popcountll(q1  & k[1])  +
+                  __builtin_popcountll(q2  & k[2])  + __builtin_popcountll(q3  & k[3])  +
+                  __builtin_popcountll(q4  & k[4])  + __builtin_popcountll(q5  & k[5])  +
+                  __builtin_popcountll(q6  & k[6])  + __builtin_popcountll(q7  & k[7])  +
+                  __builtin_popcountll(q8  & k[8])  + __builtin_popcountll(q9  & k[9])  +
+                  __builtin_popcountll(q10 & k[10]) + __builtin_popcountll(q11 & k[11]) +
+                  __builtin_popcountll(q12 & k[12]) + __builtin_popcountll(q13 & k[13]) +
+                  __builtin_popcountll(q14 & k[14]) + __builtin_popcountll(q15 & k[15]);
+        if (pop < min_in_pool) continue;
+
+        if (n_cand < AD_CAND_POOL) {
+            pool[n_cand].id = i;
+            pool[n_cand].pop = pop;
+            pool[n_cand].rscore = 0;
+            pool[n_cand].rboost = 0;
+            n_cand++;
+            if (n_cand == AD_CAND_POOL) {
+                min_pos = 0;
+                min_in_pool = pool[0].pop;
+                for (int j = 1; j < AD_CAND_POOL; j++) {
+                    if (pool[j].pop < min_in_pool) {
+                        min_in_pool = pool[j].pop;
+                        min_pos = j;
+                    }
+                }
+            }
+        } else if (pop > min_in_pool) {
+            pool[min_pos].id = i;
+            pool[min_pos].pop = pop;
+            min_pos = 0;
+            min_in_pool = pool[0].pop;
+            for (int j = 1; j < AD_CAND_POOL; j++) {
+                if (pool[j].pop < min_in_pool) {
+                    min_in_pool = pool[j].pop;
+                    min_pos = j;
+                }
+            }
+        }
+    }
+
+    if (n_cand == 0) {
+        if (out_beta_q4) *out_beta_q4 = AD_BETA_SILENT_Q4;
+        if (out_top1_pop) *out_top1_pop = 0;
+        ctx->last_beta_q4 = AD_BETA_SILENT_Q4;
+        ctx->last_top1_pop = 0;
+        ctx->last_n_cand = 0;
+        ctx->gate_close_count++;
+        ctx->queries++;
+        uint64_t dt = ad_now_ns() - t0;
+        ctx->last_query_ns = dt;
+        ctx->total_query_ns += dt;
+        return 0;
+    }
+
+    /* Stage B: RouteTM learned re-ranking over Top-64 candidates */
+    uint32_t q_fold = ad_fold32(b_l);
+    for (int j = 0; j < n_cand; j++) {
+        uint32_t sid = pool[j].id;
+        if (ctx->learn_route) {
+            const uint64_t *k = kb + ((size_t)sid << 4);
+            int w_ov = ad_weighted_overlap(b_l, k, ctx->bit_w);
+            uint32_t c_fold = ad_fold32(k);
+            uint64_t rfeat = ((uint64_t)q_fold << 32) | (uint64_t)c_fold;
+            int rvote = tm64_eval(&ctx->route_tm, rfeat, NULL);
+            int util_bonus = (int)ctx->meta[sid].utility * 2;
+            pool[j].rboost = rvote;
+            pool[j].rscore = w_ov + rvote * 6 + util_bonus;
+        } else {
+            /* Static untrained vpopcntq baseline (K2 toggle OFF) */
+            pool[j].rboost = 0;
+            pool[j].rscore = pool[j].pop << 4;
+        }
+    }
+
+    /* Partial insertion sort of Top-k (and up to 8 for GateTM peakedness telemetry) */
+    int need_sort = (top_k > 8) ? top_k : 8;
+    if (need_sort > n_cand) need_sort = n_cand;
+    for (int i = 0; i < need_sort; i++) {
+        int best = i;
+        for (int j = i + 1; j < n_cand; j++) {
+            if (pool[j].rscore > pool[best].rscore ||
+                (pool[j].rscore == pool[best].rscore && pool[j].id > pool[best].id)) {
+                best = j;
+            }
+        }
+        if (best != i) {
+            CandItem tmp = pool[i];
+            pool[i] = pool[best];
+            pool[best] = tmp;
+        }
+    }
+
+    int n_ret = (n_cand < top_k) ? n_cand : top_k;
+    uint32_t top1_id = pool[0].id;
+    int top1_pop = pool[0].pop;
+    int top2_pop = (n_cand >= 2) ? pool[1].pop : 0;
+    int top8_pop = (n_cand >= 8) ? pool[7].pop : pool[n_cand - 1].pop;
+    int top1_wscore = pool[0].rscore;
+    int top1_util = (int)ctx->meta[top1_id].utility;
+    int top1_mat = (int)ctx->meta[top1_id].maturity;
+    int top1_consol = (ctx->meta[top1_id].flags & AD_FLAG_CONSOL) ? 1 : 0;
+
+    /* Stage C: GateTM Restraint Gate -> integer Q4 beta_gate_q4 */
+    uint64_t gfeat = ad_build_gate_feat(
+        b_l, top1_pop, top2_pop, top8_pop,
+        top1_wscore, top1_util, top1_mat,
+        n_cand, top1_consol, pool[0].rboost
+    );
+    int gvote = tm64_eval(&ctx->gate_tm, gfeat, NULL);
+    int16_t beta_q4;
+    if (!ctx->learn_gate) {
+        beta_q4 = (int16_t)ctx->static_beta_q4;
+        ctx->gate_open_count++;
+    } else if (ctx->gate_pos_updates < 4) {
+        /* Cold-start sharpness prior until GateTM has observed real positive recall events */
+        int margin = top1_pop - top2_pop;
+        if (top1_pop >= 32 && (margin >= 2 || n_cand == 1)) {
+            beta_q4 = (int16_t)ad_clamp32(40 + ((top1_pop - 32) << 1), 40, 88);
+            ctx->gate_open_count++;
+        } else {
+            beta_q4 = AD_BETA_SILENT_Q4;
+            ctx->gate_close_count++;
+        }
+    } else {
+        int eff_vote = gvote;
+        /* Astronomically sharp exact-context match (p < 1e-30) with clear margin and non-negative utility */
+        if (top1_pop >= 44 && top1_util >= 0 && (top1_pop - top2_pop >= 3 || n_cand == 1)) {
+            eff_vote += 6;
+        }
+        if (eff_vote < 0) {
+            beta_q4 = AD_BETA_SILENT_Q4;
+            ctx->gate_close_count++;
+        } else {
+            /* OPEN: overcome ln(W_stm) softmax denominator cleanly (+2.0 .. +5.5 in Q4 = +32..+88) */
+            int sharp = (top1_pop > 28) ? ((top1_pop - 28) * 2) : 0;
+            int bq = 32 + eff_vote * 2 + sharp;
+            beta_q4 = (int16_t)ad_clamp32(bq, 32, 88);
+            ctx->gate_open_count++;
+        }
+    }
+
+    /* Stage D: Emit Top-k IDs, relative RouteTM per-slot biases, and zero-copy KV payload gather */
+    int best_rs = pool[0].rscore;
+    for (int j = 0; j < n_ret; j++) {
+        uint32_t sid = pool[j].id;
+        if (out_ids) out_ids[j] = sid;
+        if (out_scores) out_scores[j] = pool[j].rscore;
+        if (out_delta_q4) {
+            if (ctx->learn_route) {
+                /* Sharp relative Q4 bias: winner gets 0, off-by-one/distractor slots suppressed [-8.0..0.0] */
+                int diff = best_rs - pool[j].rscore; /* >= 0 */
+                int dq = -(diff >> 2);
+                out_delta_q4[j] = (int16_t)ad_clamp32(dq, -128, 0);
+            } else {
+                out_delta_q4[j] = 0;
+            }
+        }
+        if (out_kv_buf && ctx->kv_bytes > 0) {
+            memcpy(out_kv_buf + (size_t)j * (size_t)ctx->kv_bytes,
+                   ctx->kv_slab + (size_t)sid * (size_t)ctx->kv_bytes,
+                   (size_t)ctx->kv_bytes);
+        }
+    }
+
+    ctx->last_gate_feat   = gfeat;
+    ctx->last_gate_vote   = gvote;
+    ctx->last_beta_q4     = beta_q4;
+    ctx->last_top1_pop    = top1_pop;
+    ctx->last_top2_pop    = top2_pop;
+    ctx->last_top8_pop    = top8_pop;
+    ctx->last_n_cand      = n_cand;
+    ctx->last_top1_id     = top1_id;
+    ctx->last_top1_wscore = top1_wscore;
+    ctx->last_route_boost = pool[0].rboost;
+
+    if (out_beta_q4) *out_beta_q4 = beta_q4;
+    if (out_top1_pop) *out_top1_pop = top1_pop;
+
+    ctx->queries++;
+    uint64_t dt = ad_now_ns() - t0;
+    ctx->last_query_ns = dt;
+    ctx->total_query_ns += dt;
+    return n_ret;
+}
+
+/* ---------- Local 1-Bit Counterfactual Online Learning Update (0 Backprop, 0 FP) ---------- */
+
+int adaptor_feedback(
+    void *ptr,
+    const uint64_t b_l[AD_WORDS_U64],
+    const uint32_t *ret_ids,
+    int n_ret,
+    int32_t top1_pop,
+    int32_t nll_base_q8,
+    int32_t nll_adapt_q8,
+    uint32_t entity_hash,
+    uint32_t rel_hash
+) {
+    if (!ptr || !b_l) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    int out_flags = 0;
+
+    int32_t gain_q8 = nll_base_q8 - nll_adapt_q8; /* > 0 means Adaptor LOWERED loss! */
+    int32_t harm_q8 = nll_adapt_q8 - nll_base_q8; /* > 0 means Adaptor HURT loss! */
+    int helpful = (n_ret > 0 && gain_q8 >= ctx->delta_help_q8) ? 1 : 0;
+    int harmful = (n_ret > 0 && harm_q8 >= ctx->eps_harm_q8) ? 1 : 0;
+
+    if (helpful) {
+        out_flags |= AD_FB_HELPFUL;
+        ctx->helpful_count++;
+    } else if (harmful) {
+        out_flags |= AD_FB_HARMFUL;
+        ctx->harmful_count++;
+    } else {
+        ctx->neutral_count++;
+    }
+
+    uint32_t top_id = (n_ret > 0 && ret_ids) ? ret_ids[0] : 0;
+    int valid_top = (n_ret > 0 && ret_ids && top_id < ctx->n_slots) ? 1 : 0;
+
+    /* 1. GateTM Online 1-Bit Counterfactual Update (class-balanced!) */
+    if (ctx->learn_gate && n_ret > 0) {
+        if (helpful) {
+            /* Stronger reward for big NLL drops so rare factual hits balance routine negatives */
+            int reps = (gain_q8 >= 512) ? 3 : ((gain_q8 >= 192) ? 2 : 1);
+            for (int r = 0; r < reps; r++) {
+                tm64_update(&ctx->gate_tm, ctx->last_gate_feat, +1, &ctx->rng);
+                ctx->gate_pos_updates++;
+            }
+        } else if (harmful) {
+            /* Punish false-positive harm on routine prose or weak/medium distractors (not novel exact-template writes) */
+            if (nll_base_q8 < ctx->tau_write_q8 || top1_pop < 46) {
+                int reps = (harm_q8 >= 128) ? 2 : 1;
+                if (ctx->gate_neg_updates <= 3 * (ctx->gate_pos_updates + 4)) {
+                    for (int r = 0; r < reps; r++) {
+                        tm64_update(&ctx->gate_tm, ctx->last_gate_feat, -1, &ctx->rng);
+                        ctx->gate_neg_updates++;
+                    }
+                }
+            }
+        } else if (nll_base_q8 < ctx->tau_write_q8 && ctx->last_beta_q4 > AD_BETA_SILENT_Q4) {
+            /* Base Transformer already knew the answer -> gentle restraint nudge */
+            if ((ad_rng_next(&ctx->rng) & 3ULL) == 0 &&
+                ctx->gate_neg_updates <= 2 * (ctx->gate_pos_updates + 4)) {
+                tm64_update(&ctx->gate_tm, ctx->last_gate_feat, -1, &ctx->rng);
+                ctx->gate_neg_updates++;
+            }
+        }
+    }
+
+    /* 2. RouteTM Online Update (bit salience + cross-association TA clauses + slot utility) */
+    if (ctx->learn_route && valid_top) {
+        const uint64_t *tk = ctx->key_bin + ((size_t)top_id << 4);
+        uint32_t q_fold = ad_fold32(b_l);
+        uint32_t c_fold = ad_fold32(tk);
+        uint64_t rfeat = ((uint64_t)q_fold << 32) | (uint64_t)c_fold;
+
+        if (helpful) {
+            int step = (gain_q8 >= 256) ? 2 : 1;
+            for (int w = 0; w < AD_WORDS_U64; w++) {
+                uint64_t m = b_l[w] & tk[w];
+                int base = w << 6;
+                while (m) {
+                    int tz = __builtin_ctzll(m);
+                    int nw = (int)ctx->bit_w[base + tz] + step;
+                    ctx->bit_w[base + tz] = (int8_t)ad_clamp32(nw, -6, 16);
+                    m &= (m - 1ULL);
+                }
+            }
+            tm64_update(&ctx->route_tm, rfeat, +1, &ctx->rng);
+
+            /* Increment slot utility & consolidation maturity */
+            int nu = (int)ctx->meta[top_id].utility + ((gain_q8 >= 256) ? 4 : 2);
+            ctx->meta[top_id].utility = (int16_t)ad_clamp32(nu, -64, 256);
+            if (ctx->meta[top_id].maturity < 65000U) ctx->meta[top_id].maturity++;
+            if (ctx->meta[top_id].maturity >= 3U) {
+                ctx->meta[top_id].flags |= AD_FLAG_CONSOL;
+            }
+        } else if (harmful) {
+            for (int w = 0; w < AD_WORDS_U64; w++) {
+                uint64_t m = b_l[w] & tk[w];
+                int base = w << 6;
+                while (m) {
+                    int tz = __builtin_ctzll(m);
+                    int nw = (int)ctx->bit_w[base + tz] - 1;
+                    ctx->bit_w[base + tz] = (int8_t)ad_clamp32(nw, -6, 16);
+                    m &= (m - 1ULL);
+                }
+            }
+            tm64_update(&ctx->route_tm, rfeat, -1, &ctx->rng);
+
+            int nu = (int)ctx->meta[top_id].utility - ((harm_q8 >= 192) ? 4 : 1);
+            ctx->meta[top_id].utility = (int16_t)ad_clamp32(nu, -64, 256);
+        }
+    }
+
+    /* 3. VetoTM: Check for Entity-Tagged OR Schema-Free Neural Counterfactual Conflict */
+    int veto_fired = 0;
+    if (ctx->veto_enabled) {
+        int same_ent = 0;
+        uint32_t ent_old_slot = 0;
+        if ((entity_hash != 0 || rel_hash != 0) &&
+            ad_ent_ht_find(ctx, entity_hash, rel_hash, &ent_old_slot)) {
+            if (ent_old_slot < ctx->n_slots && ctx->active_flags[ent_old_slot]) {
+                same_ent = 1;
+            }
+        }
+        /* Neural contradiction: slot either harmed prediction OR failed badly (nll_adapt >= 3.0 nats = 768 Q8)
+         * despite matching the EXACT same trigger (top1_pop >= conflict_pop)! */
+        int neural_fail = (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768) ? 1 : 0;
+        int severe_fail = (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152) ? 1 : 0;
+
+        uint64_t vfeat = 0ULL;
+        if (same_ent)                                         vfeat |= (1ULL << 0);
+        if (top1_pop >= ctx->conflict_pop)                    vfeat |= (1ULL << 2);
+        if (top1_pop >= ctx->conflict_pop + 6)                vfeat |= (1ULL << 3);
+        if (neural_fail)                                      vfeat |= (1ULL << 4);
+        if (severe_fail)                                      vfeat |= (1ULL << 5);
+        if (nll_base_q8 >= ctx->tau_write_q8)                 vfeat |= (1ULL << 6);
+        if (valid_top && ctx->meta[top_id].utility < 0)       vfeat |= (1ULL << 7);
+        if (valid_top && ctx->meta[top_id].session_id != ctx->session_id) vfeat |= (1ULL << 8);
+        if (n_ret > 0)                                        vfeat |= (1ULL << 9);
+
+        int vvote = tm64_eval(&ctx->veto_tm, vfeat, NULL);
+        if (vvote > 0) {
+            if (same_ent) {
+                adaptor_retract_slot(ctx, ent_old_slot);
+                veto_fired = 1;
+            }
+            if (valid_top && top1_pop >= ctx->conflict_pop &&
+                neural_fail && nll_base_q8 >= ctx->tau_write_q8) {
+                /* Retract all retrieved active slots sharing this contradicted exact-trigger context */
+                for (int j = 0; j < n_ret; j++) {
+                    uint32_t sid = ret_ids[j];
+                    if (sid < ctx->n_slots && ctx->active_flags[sid]) {
+                        int spop = ad_popcnt_1024(b_l, ctx->key_bin + ((size_t)sid << 4));
+                        if (spop >= ctx->conflict_pop) {
+                            adaptor_retract_slot(ctx, sid);
+                            veto_fired = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (veto_fired) out_flags |= AD_FB_VETO_FIRED;
+
+    /* 4. WriteTM: Surprise-Gated Allocator Decision */
+    /* Only count as an exact duplicate if the existing slot ACTUALLY solved the prediction (nll_adapt < tau_solved)! */
+    int exact_dup = (!veto_fired && valid_top && top1_pop >= ctx->dup_pop && nll_adapt_q8 < ctx->tau_solved_q8) ? 1 : 0;
+    uint64_t wfeat = 0ULL;
+    if (nll_base_q8 >= ctx->tau_write_q8)           wfeat |= (1ULL << 0);
+    if (nll_base_q8 >= ctx->tau_write_q8 + 256)     wfeat |= (1ULL << 1);
+    if (nll_adapt_q8 >= ctx->tau_solved_q8)         wfeat |= (1ULL << 2);
+    if (top1_pop < ctx->dup_pop || veto_fired)      wfeat |= (1ULL << 3);
+    if (veto_fired)                                 wfeat |= (1ULL << 4);
+    if (entity_hash != 0 || rel_hash != 0)          wfeat |= (1ULL << 5);
+    if (nll_adapt_q8 < ctx->tau_solved_q8 && n_ret > 0) wfeat |= (1ULL << 6);
+    if (exact_dup)                                  wfeat |= (1ULL << 7);
+
+    int wvote = tm64_eval(&ctx->write_tm, wfeat, NULL);
+    int should_write = 0;
+    if (veto_fired && nll_base_q8 >= ctx->tau_write_q8) {
+        should_write = 1;
+    } else if (wvote > 0 && nll_base_q8 >= ctx->tau_write_q8 && nll_adapt_q8 >= ctx->tau_solved_q8) {
+        if (exact_dup) {
+            if (ctx->meta[top_id].maturity < 65000U) ctx->meta[top_id].maturity++;
+            ctx->dedup_hits++;
+        } else {
+            should_write = 1;
+        }
+    }
+    if (should_write) out_flags |= AD_FB_SHOULD_WRITE;
+    return out_flags;
+}
+
+/* ---------- Allocate & Write New Slot (With Functional Veto Check) ---------- */
+
+uint32_t adaptor_write(
+    void *ptr,
+    const uint64_t b_l[AD_WORDS_U64],
+    const uint8_t *kv_payload,
+    uint32_t entity_hash,
+    uint32_t rel_hash,
+    int force_retract
+) {
+    if (!ptr || !b_l) return UINT32_MAX;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+
+    /* Functional entity retraction on write if VetoTM is enabled */
+    if ((ctx->veto_enabled || force_retract) && (entity_hash != 0 || rel_hash != 0)) {
+        adaptor_retract_entity(ctx, entity_hash, rel_hash);
+    }
+
+    if (ctx->n_slots >= ctx->cap) {
+        uint32_t next_cap = ctx->cap * 2U;
+        if (ad_arena_grow(ctx, next_cap) != 0) return UINT32_MAX;
+    }
+
+    uint32_t sid = ctx->n_slots++;
+    memcpy(ctx->key_bin + ((size_t)sid << 4), b_l, AD_WORDS_U64 * sizeof(uint64_t));
+    ctx->active_flags[sid] = 1;
+    ctx->meta[sid].entity_hash = entity_hash;
+    ctx->meta[sid].rel_hash    = rel_hash;
+    ctx->meta[sid].flags       = AD_FLAG_ACTIVE;
+    ctx->meta[sid].utility     = 0;
+    ctx->meta[sid].maturity    = 1;
+    ctx->meta[sid].session_id  = ctx->session_id;
+
+    if (kv_payload && ctx->kv_bytes > 0) {
+        memcpy(ctx->kv_slab + (size_t)sid * (size_t)ctx->kv_bytes, kv_payload, (size_t)ctx->kv_bytes);
+    }
+    if (entity_hash != 0 || rel_hash != 0) {
+        ad_ent_ht_put(ctx, entity_hash, rel_hash, sid);
+    }
+
+    ctx->n_active++;
+    ctx->writes_count++;
+    return sid;
+}
+
+/* ---------- Stats & Binary Persistence (Magic "ADT1") ---------- */
+
+void adaptor_stats(void *ptr, AdaptStats *out) {
+    if (!ptr || !out) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    memset(out, 0, sizeof(*out));
+    out->n_slots           = ctx->n_slots;
+    out->n_active          = ctx->n_active;
+    out->n_retracted       = ctx->n_retracted;
+    out->capacity          = ctx->cap;
+    out->kv_bytes_per_slot = ctx->kv_bytes;
+    out->key_index_bytes   = (uint64_t)ctx->n_slots * (AD_WORDS_U64 * sizeof(uint64_t) + 1ULL);
+    out->total_arena_bytes = (uint64_t)ctx->n_slots *
+                             (AD_WORDS_U64 * sizeof(uint64_t) + 1ULL + sizeof(AdaptMeta) + (uint64_t)ctx->kv_bytes);
+    out->queries           = ctx->queries;
+    out->total_query_ns    = ctx->total_query_ns;
+    out->last_query_ns     = ctx->last_query_ns;
+    out->gate_open_count   = ctx->gate_open_count;
+    out->gate_close_count  = ctx->gate_close_count;
+    out->helpful_count     = ctx->helpful_count;
+    out->harmful_count     = ctx->harmful_count;
+    out->neutral_count     = ctx->neutral_count;
+    out->writes_count      = ctx->writes_count;
+    out->dedup_hits        = ctx->dedup_hits;
+    out->vetoes_count      = ctx->vetoes_count;
+    out->last_gate_vote    = ctx->last_gate_vote;
+    out->last_beta_q4      = ctx->last_beta_q4;
+}
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t n_slots;
+    uint32_t n_active;
+    uint32_t n_retracted;
+    uint32_t kv_bytes;
+    uint16_t session_id;
+    uint16_t pad;
+    uint64_t rng;
+} AdaptSnapHdr;
+
+int adaptor_save(void *ptr, const char *path) {
+    if (!ptr || !path) return -1;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return -1;
+    AdaptSnapHdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic       = AD_SNAP_MAGIC;
+    hdr.version     = 1;
+    hdr.n_slots     = ctx->n_slots;
+    hdr.n_active    = ctx->n_active;
+    hdr.n_retracted = ctx->n_retracted;
+    hdr.kv_bytes    = ctx->kv_bytes;
+    hdr.session_id  = ctx->session_id;
+    hdr.rng         = ctx->rng;
+
+    int ok = 1;
+    if (fwrite(&hdr, sizeof(hdr), 1, fp) != 1) ok = 0;
+    if (ok && fwrite(&ctx->gate_tm,  sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fwrite(&ctx->route_tm, sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fwrite(&ctx->write_tm, sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fwrite(&ctx->veto_tm,  sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fwrite(ctx->bit_w, sizeof(ctx->bit_w), 1, fp) != 1) ok = 0;
+    if (ok && ctx->n_slots > 0) {
+        if (fwrite(ctx->key_bin, AD_WORDS_U64 * sizeof(uint64_t), ctx->n_slots, fp) != ctx->n_slots) ok = 0;
+        if (ok && fwrite(ctx->active_flags, 1, ctx->n_slots, fp) != ctx->n_slots) ok = 0;
+        if (ok && fwrite(ctx->meta, sizeof(AdaptMeta), ctx->n_slots, fp) != ctx->n_slots) ok = 0;
+        if (ok && ctx->kv_bytes > 0 &&
+            fwrite(ctx->kv_slab, ctx->kv_bytes, ctx->n_slots, fp) != ctx->n_slots) ok = 0;
+    }
+    fclose(fp);
+    return ok ? 0 : -1;
+}
+
+int adaptor_load(void *ptr, const char *path) {
+    if (!ptr || !path) return -1;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    AdaptSnapHdr hdr;
+    if (fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != AD_SNAP_MAGIC || hdr.kv_bytes != ctx->kv_bytes) {
+        fclose(fp);
+        return -1;
+    }
+    if (hdr.n_slots > ctx->cap) {
+        uint32_t ncap = ctx->cap;
+        while (ncap < hdr.n_slots) ncap *= 2U;
+        if (ad_arena_grow(ctx, ncap) != 0) { fclose(fp); return -1; }
+    }
+    int ok = 1;
+    if (fread(&ctx->gate_tm,  sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fread(&ctx->route_tm, sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fread(&ctx->write_tm, sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fread(&ctx->veto_tm,  sizeof(TM64), 1, fp) != 1) ok = 0;
+    if (ok && fread(ctx->bit_w, sizeof(ctx->bit_w), 1, fp) != 1) ok = 0;
+    if (ok && hdr.n_slots > 0) {
+        if (fread(ctx->key_bin, AD_WORDS_U64 * sizeof(uint64_t), hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+        if (ok && fread(ctx->active_flags, 1, hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+        if (ok && fread(ctx->meta, sizeof(AdaptMeta), hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+        if (ok && ctx->kv_bytes > 0 &&
+            fread(ctx->kv_slab, ctx->kv_bytes, hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+    }
+    fclose(fp);
+    if (!ok) return -1;
+
+    ctx->n_slots     = hdr.n_slots;
+    ctx->n_active    = hdr.n_active;
+    ctx->n_retracted = hdr.n_retracted;
+    ctx->session_id  = hdr.session_id;
+    ctx->rng         = hdr.rng;
+
+    /* Rebuild entity hash table from active slots */
+    memset(ctx->ent_ht, 0, (size_t)ctx->ent_ht_cap * sizeof(EntHTEntry));
+    ctx->ent_ht_used = 0;
+    for (uint32_t i = 0; i < ctx->n_slots; i++) {
+        if (ctx->active_flags[i] && (ctx->meta[i].entity_hash != 0 || ctx->meta[i].rel_hash != 0)) {
+            ad_ent_ht_put(ctx, ctx->meta[i].entity_hash, ctx->meta[i].rel_hash, i);
+        }
+    }
+    return 0;
+}
+
+/* ---------- Standalone CLI Benchmark (K4 Cold-RAM Indefinite Growth Sweep) ---------- */
+
+#ifdef ADAPTOR_CLI
+
+static void gen_sparse64(uint64_t out[AD_WORDS_U64], uint64_t *rng) {
+    memset(out, 0, AD_WORDS_U64 * sizeof(uint64_t));
+    int set = 0;
+    while (set < AD_K_ACTIVE) {
+        uint32_t bit = (uint32_t)(ad_rng_next(rng) & 1023U);
+        uint64_t mask = 1ULL << (bit & 63U);
+        if (!(out[bit >> 6] & mask)) {
+            out[bit >> 6] |= mask;
+            set++;
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    uint32_t kv_bytes = 520; /* 2 tapped layers x (128B K + 128B V + 4B scales) */
+    int top_k = 12;
+    int max_slots = 1000000;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--kv-bytes") == 0 && i + 1 < argc) kv_bytes = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) top_k = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--max-slots") == 0 && i + 1 < argc) max_slots = atoi(argv[++i]);
+    }
+
+    printf("========================================================================\n");
+    printf("  Adaptor-TM K4 Cold-RAM Scaling Bench (0-FP C99, kv_bytes=%u, top_k=%d)\n",
+           kv_bytes, top_k);
+    printf("========================================================================\n");
+
+    const uint32_t tiers[] = { 1000U, 10000U, 100000U, 1000000U };
+    int n_tiers = 4;
+    void *ctx = adaptor_create(kv_bytes, 1024U, 0xA11CE5EEDULL);
+    if (!ctx) return 1;
+
+    uint64_t rng = 0x123456789ABCDEF0ULL;
+    uint64_t key[AD_WORDS_U64];
+    uint8_t *dummy_kv = (uint8_t *)calloc(1, kv_bytes ? kv_bytes : 1);
+    uint8_t *out_kv   = (uint8_t *)calloc((size_t)top_k, kv_bytes ? kv_bytes : 1);
+    uint32_t out_ids[AD_MAX_TOPK];
+    int32_t  out_scores[AD_MAX_TOPK];
+    int16_t  out_delta[AD_MAX_TOPK];
+    int16_t  beta_q4 = 0;
+    int32_t  top1_pop = 0;
+
+    /* Plant 8 needle keys so queries always find real matches + exercise full RouteTM/GateTM/gather */
+    uint64_t needles[8][AD_WORDS_U64];
+    for (int j = 0; j < 8; j++) gen_sparse64(needles[j], &rng);
+
+    uint32_t cur = 0;
+    uint64_t sink = 0;
+    for (int ti = 0; ti < n_tiers; ti++) {
+        uint32_t target = tiers[ti];
+        if ((int)target > max_slots) break;
+
+        uint64_t tw0 = ad_now_ns();
+        while (cur < target) {
+            if (cur < 8U) {
+                memcpy(key, needles[cur], sizeof(key));
+            } else {
+                gen_sparse64(key, &rng);
+            }
+            dummy_kv[0] = (uint8_t)(cur & 0xFFU);
+            adaptor_write(ctx, key, dummy_kv, 0, 0, 0);
+            cur++;
+        }
+        uint64_t tw_ms = (ad_now_ns() - tw0) / 1000000ULL;
+
+        int n_q = (target >= 1000000U) ? 40 : ((target >= 100000U) ? 200 : 1000);
+        /* Warmup */
+        for (int q = 0; q < 5; q++) {
+            int nr = adaptor_query(ctx, needles[q & 7], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
+            sink += (uint64_t)nr + (uint64_t)out_kv[0];
+        }
+
+        uint64_t tq0 = ad_now_ns();
+        for (int q = 0; q < n_q; q++) {
+            int nr = adaptor_query(ctx, needles[q & 7], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
+            sink += (uint64_t)nr + (uint64_t)out_ids[0] + (uint64_t)out_kv[0] + (uint64_t)(uint16_t)beta_q4;
+        }
+        uint64_t tq_ns = ad_now_ns() - tq0;
+        uint64_t us_x10 = (tq_ns / (uint64_t)n_q) / 100ULL;
+
+        AdaptStats st;
+        adaptor_stats(ctx, &st);
+        uint64_t hot_kib   = st.key_index_bytes / 1024ULL;
+        uint64_t total_mib = st.total_arena_bytes / (1024ULL * 1024ULL);
+        uint64_t total_kib = st.total_arena_bytes / 1024ULL;
+
+        printf("slots=%7u | hot_idx=%6llu KiB | total_ram=%4llu MiB (%7llu KiB) | "
+               "query=%4llu.%llu us/step | top1_pop=%2d | fill=%llums\n",
+               target,
+               (unsigned long long)hot_kib,
+               (unsigned long long)total_mib,
+               (unsigned long long)total_kib,
+               (unsigned long long)(us_x10 / 10ULL),
+               (unsigned long long)(us_x10 % 10ULL),
+               top1_pop,
+               (unsigned long long)tw_ms);
+    }
+    printf("Done (sink=%llu)\n", (unsigned long long)sink);
+    free(dummy_kv);
+    free(out_kv);
+    adaptor_destroy(ctx);
+    return 0;
+}
+
+#endif /* ADAPTOR_CLI */
