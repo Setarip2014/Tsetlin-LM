@@ -508,13 +508,17 @@ class HFAdaptLoRABank:
         alpha: float = 12.0,
         route_min_pop: int = 0,
         center_sig: bool = True,
+        sig_layer: int | None = None,
     ):
         self.sess = sess
         self.model = sess.model
         self.d_model = sess.d_model
         self.tapped = sorted(list(pocket_layers)) if pocket_layers is not None else list(sess.tapped_layers)
-        self.sig_layer = sess.tap0
-        self.tap0 = min(self.tapped) if self.tapped else sess.tap0
+        if sig_layer is not None:
+            self.sig_layer = int(sig_layer)
+        else:
+            self.sig_layer = sess.tap0 if sess.tap0 > 0 else max(4, sess.n_layers // 3)
+        self.tap0 = min(self.tapped) if self.tapped else self.sig_layer
         self.device = sess.device
         self.rank = rank
         self.alpha = alpha
@@ -752,6 +756,8 @@ def run_j2_qwen25(
     route_min_pop: int = 0,
     s2_attach: str = "upper3",
     episode_isolate: bool = True,
+    vprefix_mode: bool = True,
+    quant_int8: bool = True,
 ) -> dict:
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from backbone_hooks import _DEFAULT_CALIB_PROSE, detect_induction_layers
@@ -768,7 +774,7 @@ def run_j2_qwen25(
 
     dev, dt, dt_str = _resolve_device_dtype(device, dtype)
     print("\n" + "=" * 80)
-    print(f"  KILL-TEST J2: Joint Stage-1 + Stage-2 on REAL 100%-Frozen {model_id} ({dev}, {dt_str})")
+    print(f"  KILL-TEST J2: Joint Stage-1 + Stage-2 on REAL 100%-Frozen {model_id} ({dev}, {dt_str}, vprefix={vprefix_mode}, int8={quant_int8})")
     print("=" * 80)
     tok = AutoTokenizer.from_pretrained(model_id)
     try:
@@ -798,12 +804,17 @@ def run_j2_qwen25(
 
     sess = HFAdaptorSession(
         model_id, w_stm=256, top_k=12,
-        tapped_layers=use_taps, pretrained_model=model, pretrained_tokenizer=tok,
+        tapped_layers=(None if vprefix_mode else use_taps),
+        vprefix_mode=vprefix_mode,
+        quant_int8=quant_int8,
+        vprefix_beta=0.0,
+        pretrained_model=model, pretrained_tokenizer=tok,
     )
     tw = sess.recommended_tau_write
     tf = sess.recommended_tau_filler
+    s1_desc = f"All-L(0..{n_layers-1}) VPrefix-{'INT8' if quant_int8 else 'BF16'}" if vprefix_mode else f"Partial({len(use_taps)})={use_taps}"
     print(
-        f"  Loaded {model_id}: L={n_layers} d={model.config.hidden_size} | S1 taps ({len(use_taps)})={use_taps} | "
+        f"  Loaded {model_id}: L={n_layers} d={model.config.hidden_size} | S1={s1_desc} | "
         f"S2 attach={s2_attach} layers={pocket_layers} (r={s2_rank}) | tau_w={tw:.2f} tau_f={tf:.2f} | ep_iso={episode_isolate}"
     )
 
@@ -815,7 +826,11 @@ def run_j2_qwen25(
 
     # 1. Stage-2: Spawn & consolidate 2 pockets sequentially (Dialect A -> Dialect B, ZERO REPLAY!)
     t0 = time.perf_counter()
-    bank = HFAdaptLoRABank(sess, pocket_layers=pocket_layers, rank=s2_rank, alpha=s2_alpha, route_min_pop=route_min_pop)
+    s2_sig_layer = min(use_taps) if use_taps else max(4, n_layers // 3)
+    bank = HFAdaptLoRABank(
+        sess, pocket_layers=pocket_layers, rank=s2_rank, alpha=s2_alpha,
+        route_min_pop=route_min_pop, sig_layer=s2_sig_layer,
+    )
     pid_a = bank.spawn_and_train_dialect(a_tr, steps=steps, lr=s2_lr)
     pid_b = bank.spawn_and_train_dialect(b_tr, steps=steps, lr=s2_lr)
     pocket_kib = sum(p.nbytes() for p in bank.pockets) / 1024.0
@@ -832,7 +847,7 @@ def run_j2_qwen25(
         th_note = f"manual th={eff_th}"
     print(f"  [Stage-2 Pockets] Consolidated 2 pockets ({pid_a}, {pid_b}) in {time.perf_counter()-t0:.1f}s | {pocket_kib:.1f} KiB | {th_note}")
 
-    # 2. Standard Single LoRA baseline on the exact same Stage-1 tapped layers (Dialect A -> B, ZERO REPLAY!)
+    # 2. Standard Single LoRA baseline on the exact same induction layers (Dialect A -> B, ZERO REPLAY!)
     t_sl = time.perf_counter()
     single_pkt = DeltaPocket(sess.d_model, use_taps, rank=4, alpha=8.0).to(sess.device)
     opt_sl = torch.optim.AdamW(single_pkt.parameters(), lr=4e-3, weight_decay=0.01)
@@ -855,13 +870,16 @@ def run_j2_qwen25(
     j2_facts = QK1_FACTS[:8]
     for idx, (sub, rel, val) in enumerate(j2_facts):
         _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
+        sess.finalize_episode()
         sess.core.set_episode(0)
         sess._h_ema = None
         sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=round(tw * 1.12, 2))
+    sess.finalize_episode()
     sess.core.set_episode(0)
     sess._h_ema = None
-    sess.prefill_tokens(build_filler_tokens(tok, gap_tokens, offset=3), chunk_size=64, write_surprise=True, tau_write=tf)
-    print(f"  [Stage-1 KV Bank] Ingested 8 unseen facts + {gap_tokens} filler tokens in {time.perf_counter()-t1:.1f}s | slots={sess.core.stats()['n_slots']}")
+    sess.prefill_tokens(build_filler_tokens(tok, gap_tokens, offset=3), chunk_size=(16 if vprefix_mode else 64), write_surprise=True, tau_write=tf)
+    ep_info = f" | ep_kv={sess.ep_store_mib():.1f}MiB" if vprefix_mode else ""
+    print(f"  [Stage-1 KV Bank] Ingested 8 unseen facts + {gap_tokens} filler tokens in {time.perf_counter()-t1:.1f}s | slots={sess.core.stats()['n_slots']}{ep_info}")
 
     # 4. Evaluate all 5 modes: Base, Single LoRA, Stage-1 Only, Stage-2 Only, Joint (S1 + S2)!
     @torch.no_grad()
@@ -1020,9 +1038,11 @@ def run_j2_qwen25(
         "model": model_id,
         "device": str(dev),
         "dtype": dt_str,
+        "vprefix_mode": vprefix_mode,
+        "quant_int8": quant_int8,
         "gap_tokens": gap_tokens,
         "episode_isolate": episode_isolate,
-        "tapped_layers": use_taps,
+        "tapped_layers": list(range(n_layers)) if vprefix_mode else use_taps,
         "s2_attach": s2_attach,
         "s2_pocket_layers": pocket_layers,
         "s2_rank": s2_rank,
@@ -1058,6 +1078,8 @@ def main() -> None:
     ap.add_argument("--device", default="auto", help="auto|cuda|mps|cpu")
     ap.add_argument("--dtype", default="auto", help="auto|bfloat16|float16|float32")
     ap.add_argument("--gap", type=int, default=1024, help="Distractor tokens burying Stage-1 facts past W_stm=256")
+    ap.add_argument("--vprefix", type=int, default=1, help="1 = All-Layer Non-Destructive VPrefix-Replay (default), 0 = legacy v3 partial-layer")
+    ap.add_argument("--int8", type=int, default=1, help="1 = Symmetric INT8 episode KV (default), 0 = full BF16/FP32")
     ap.add_argument("--route-min-pop", type=int, default=0, help="0 = auto-calibrate on disjoint clean prose (default)")
     ap.add_argument("--episode-isolate", type=int, default=1)
     ap.add_argument("--steps", type=int, default=24)
@@ -1091,6 +1113,8 @@ def main() -> None:
             route_min_pop=args.route_min_pop,
             s2_attach=args.s2_attach,
             episode_isolate=bool(args.episode_isolate),
+            vprefix_mode=bool(args.vprefix),
+            quant_int8=bool(args.int8),
         )
 
     out_p.parent.mkdir(parents=True, exist_ok=True)

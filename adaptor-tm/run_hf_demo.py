@@ -44,11 +44,12 @@ def fmt_diag(d: dict | None) -> str:
     if not d:
         return "diag=None"
     status = "ACTIVE" if d["top1_active"] else ("VETOED" if (d["top1_flags"] & 0x04) else "INACTIVE")
+    vp_s = f" mounted_ep={d['mounted_ep']} kv={d['ep_kv_mib']:.1f}MiB" if "mounted_ep" in d else ""
     return (
         f"top1_pop={d['top1_pop']} top2={d['top2_pop']} top8={d['top8_pop']} "
         f"gvote={d['gate_vote']}(eff={d['eff_gate_vote']},{d['gate_branch']},+{d['gate_pos_updates']}/-{d['gate_neg_updates']}) "
         f"beta={d['beta']:+.2f} ret_sid={d['top1_id']} ret_tok={d['retrieved_tok']!r} "
-        f"status={status} ep={d['top1_episode_id']}(iso={d['isolated_episode_id']}) n_ret={d['n_ret']}"
+        f"status={status} ep={d['top1_episode_id']}(iso={d['isolated_episode_id']}) n_ret={d['n_ret']}{vp_s}"
     )
 
 
@@ -63,8 +64,8 @@ def ingest_fact_episode(
     """
     Ingest one bounded fact sentence (`Note: {sub} {rel} {val}.`) cleanly:
       - Advances episode_id & clears dangling pending_write / EMA tail before the fact.
-      - Steps ALL tokens including trailing '.' so the value's Pre-RoPE K/V flushes
-        inside the episode and never leaks into the next fact!
+      - Steps ALL tokens including trailing '.' so the full contiguous Pre-RoPE K/V span
+        commits cleanly into the INT8 episode store (zero Swiss-cheese gaps!).
     """
     tok = sess.tokenizer
     ep = sess.new_episode(reset_ema=True, reset_stm=False) if use_episode else 0
@@ -86,6 +87,7 @@ def ingest_fact_episode(
             probe_when_closed=True,
             probe_beta=3.0,
         )
+    sess.finalize_episode()
     sess.pending_write = None
     after_slots = sess.core.stats()["n_slots"]
     new_sids = list(range(before_slots, after_slots))
@@ -106,27 +108,33 @@ def main() -> None:
     ap.add_argument("--w-stm", type=int, default=256)
     ap.add_argument("--top-k", type=int, default=12)
     ap.add_argument("--stream-gap", type=int, default=1024, help="Distractor tokens pushing facts past W_stm")
-    ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers (default: auto 1-pass detection)")
-    ap.add_argument("--n-auto-taps", type=int, default=0, help="0 = auto 90%%-mass cumulative induction selection (default)")
+    ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers (default: all layers in vprefix mode)")
+    ap.add_argument("--n-auto-taps", type=int, default=0, help="0 = auto 90%%-mass induction selection (for --vprefix 0)")
+    ap.add_argument("--vprefix", type=int, default=1, help="1 = All-Layer Non-Destructive VPrefix-Replay (default), 0 = legacy v3 partial-layer")
+    ap.add_argument("--int8", type=int, default=1, help="1 = Symmetric INT8 episode KV (default), 0 = full BF16/FP32")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--episode-isolate", type=int, default=1, help="1 = hard episode_id isolation (default), 0 = off")
     ap.add_argument("--verbose", type=int, default=1, help="1 = print per-query GateTM/VetoTM/slot diagnostics")
-    ap.add_argument("--snapshot", default="", help="Optional .adt1 snapshot path to save/reload")
+    ap.add_argument("--snapshot", default="", help="Optional .adt1 snapshot path to save (+ .epkv in vprefix mode)")
     args = ap.parse_args()
 
     taps = [int(x) for x in args.taps.split(",") if x.strip()] if args.taps else None
     n_auto = None if args.n_auto_taps <= 0 else args.n_auto_taps
-    print(f"[Adaptor-TM HF] Loading 100% frozen backbone: {args.model} (device={args.device}, dtype={args.dtype}, W_stm={args.w_stm}) ...")
+    use_vp = bool(args.vprefix)
+    use_q8 = bool(args.int8)
+    print(f"[Adaptor-TM HF] Loading 100% frozen backbone: {args.model} (device={args.device}, dtype={args.dtype}, W_stm={args.w_stm}, vprefix={use_vp}, int8={use_q8}) ...")
     sess = HFAdaptorSession(
         args.model, w_stm=args.w_stm, top_k=args.top_k, device=args.device, dtype=args.dtype,
         tapped_layers=taps, n_auto_taps=n_auto,
+        vprefix_mode=use_vp, quant_int8=use_q8, vprefix_beta=0.0,
     )
     tok = sess.tokenizer
     sess.core.set_episode_isolation(bool(args.episode_isolate))
+    layer_desc = f"ALL ({len(sess.tapped_layers)}/{sess.n_layers}) VPrefix-{'INT8' if use_q8 else 'BF16'}" if use_vp else f"{len(sess.tapped_layers)}/{sess.n_layers}: {sess.tapped_layers}"
     print(
-        f"  Loaded on {sess.device} ({sess.dtype}) | Tapped induction layers ({len(sess.tapped_layers)}): {sess.tapped_layers} / {sess.n_layers} "
-        f"(addr_layer={sess.addr_layer}, center={sess.center_addr}) | slot_bytes={sess.quantizer.slot_bytes} B | "
+        f"  Loaded on {sess.device} ({sess.dtype}) | Layers: {layer_desc} "
+        f"(addr_layer={sess.addr_layer}, center={sess.center_addr}) | index_kv_bytes={0 if use_vp else sess.quantizer.slot_bytes} B | "
         f"tau_w={sess.recommended_tau_write:.2f} tau_f={sess.recommended_tau_filler:.2f} "
         f"gate_pop={sess.recommended_gate_open_pop} pk={sess.recommended_gate_peak_floor} | episode_isolate={bool(args.episode_isolate)}"
     )
@@ -143,12 +151,12 @@ def main() -> None:
     for s, r, old_v, _ in DEMO_FACTS:
         ingest_fact_episode(sess, s, r, old_v, use_episode=bool(args.episode_isolate), verbose=bool(args.verbose))
 
-    # Background filler prose belongs to untagged episode 0 so it never contaminates fact episodes
     sess.core.set_episode(0)
     sess._h_ema = None
     filler_ids = tok.encode(FILLER_PARAGRAPH * max(1, args.stream_gap // 32), add_special_tokens=False)[: args.stream_gap]
-    sess.prefill_tokens(filler_ids, chunk_size=64, write_surprise=True, tau_write=sess.recommended_tau_filler)
-    print(f"  Ingested {len(filler_ids)} filler tokens in {time.perf_counter() - t0:.1f}s | stats={sess.core.stats()}")
+    sess.prefill_tokens(filler_ids, chunk_size=(16 if use_vp else 64), write_surprise=True, tau_write=sess.recommended_tau_filler)
+    kv_note = f" | episodes={len(sess.episodes)} ep_kv={sess.ep_store_mib():.1f} MiB" if use_vp else ""
+    print(f"  Ingested {len(filler_ids)} filler tokens in {time.perf_counter() - t0:.1f}s{kv_note} | stats={sess.core.stats()}")
 
     # Query after facts scrolled completely out of W_stm!
     print("\n[Check 1 — After W_stm Flush] Querying April facts from Adaptor-TM ...")
@@ -178,8 +186,8 @@ def main() -> None:
             print(f"    Diag   : {fmt_diag(sess.last_gen_diag)}")
 
     if args.snapshot:
-        ok = sess.core.save(Path(args.snapshot))
-        print(f"\nSaved Adaptor-TM snapshot -> {args.snapshot} (ok={ok})")
+        ok = sess.save_snapshot(Path(args.snapshot))
+        print(f"\nSaved Adaptor-TM snapshot -> {args.snapshot} (ok={ok}, ep_kv_mib={sess.ep_store_mib():.1f})")
     print("Final Adaptor-TM stats:", sess.core.stats())
 
 

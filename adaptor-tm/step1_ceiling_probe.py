@@ -212,7 +212,7 @@ class ContiguousEpisodeAdaptor:
         self.tau_write = round(max(1.40, min(2.30, 0.50 * mean_nll)), 2)
         self.tau_filler = round(self.tau_write * 1.25, 2)
         self.gate_open_pop = max(22, min(38, int(bg_p95) + 10))
-        self.gate_peak_floor = max(10, min(14, self.gate_open_pop - int(round(bg_mean)) - 3))
+        self.gate_peak_floor = max(12, min(14, self.gate_open_pop - int(round(bg_mean)) - 3))
         self.core.set_gate_floors(self.gate_open_pop, self.gate_peak_floor)
 
     def _norm_addr(self, h: torch.Tensor) -> torch.Tensor:
@@ -231,6 +231,9 @@ class ContiguousEpisodeAdaptor:
         self._clause_toks = []
         self._replayed_ep = None
         self._replayed_pop = 0
+        self._mounted_ep_len = 0
+        self._clause_base_kvs: list[tuple[torch.Tensor, torch.Tensor] | None] = [None] * self.n_layers
+        self._clause_base_pos: int = 0
         self._addr_pos = 0
         self._addr_past_kvs = [None] * self.addr_layer
         self._caches_diverged = False
@@ -249,15 +252,16 @@ class ContiguousEpisodeAdaptor:
         return (x * cos) + (self._rotate_half(x) * sin)
 
     def _trim_stm(self, k_stm: torch.Tensor, v_stm: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.w_stm > 0 and k_stm.shape[2] > self.w_stm:
-            s = min(self.sink_tokens, self.w_stm // 4)
-            if s > 0:
-                keep = self.w_stm - s
+        limit = self.w_stm + getattr(self, "_mounted_ep_len", 0)
+        if self.w_stm > 0 and k_stm.shape[2] > limit:
+            s = min(self.sink_tokens, self.w_stm // 4) + getattr(self, "_mounted_ep_len", 0)
+            if s > 0 and s < limit:
+                keep = limit - s
                 k_stm = torch.cat([k_stm[:, :, :s, :], k_stm[:, :, -keep:, :]], dim=2)
                 v_stm = torch.cat([v_stm[:, :, :s, :], v_stm[:, :, -keep:, :]], dim=2)
             else:
-                k_stm = k_stm[:, :, -self.w_stm :, :]
-                v_stm = v_stm[:, :, -self.w_stm :, :]
+                k_stm = k_stm[:, :, -limit :, :]
+                v_stm = v_stm[:, :, -limit :, :]
         return k_stm, v_stm
 
     def _unpack_episode_kv(self, ep_id: int) -> dict[int, tuple[torch.Tensor, torch.Tensor]] | None:
@@ -369,28 +373,37 @@ class ContiguousEpisodeAdaptor:
         clause_toks: list[int],
         ep_kv: dict[int, tuple[torch.Tensor, torch.Tensor]],
         beta_ext: float = 0.0,
-    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
+        prior_kvs: list[tuple[torch.Tensor, torch.Tensor] | None] | None = None,
+        base_pos: int = 0,
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int]:
         """
-        Virtual-Prefix Clause Replay (0 extra parameters, 100% frozen backbone, 1 batched forward pass!):
-        Runs ONLY the short active query clause `clause_toks` (typically 4-16 tokens) directly over
-        the ALREADY-CACHED all-layer Pre-RoPE episode KV rotated to positions `[0..m-1]`, placing the
-        clause contiguously at `[m .. m+C-1]` (exact native in-span RoPE geometry at beta=0.0!).
-        Returns (last_token_logits, combined_past_kvs[L]) so subsequent generated tokens continue
-        attending natively to `[ep_kv ; clause_kv]` with ZERO further replays!
+        Non-Destructive Virtual-Prefix Clause Replay (0 extra parameters, 100% frozen backbone!):
+        Mounts the ALREADY-CACHED all-layer Pre-RoPE episode KV at virtual prefix positions `[-m..-1]`
+        (strictly before position 0 -> zero RoPE collision with prior STM context!), preserves any
+        existing prior-sentence STM context `prior_kvs[l]` untouched at `[0..base_pos-1]`, and runs
+        ONE short batched forward pass of `clause_toks` at `[base_pos .. base_pos+C-1]`.
+        By RoPE translation invariance, on standalone queries (`base_pos == 0`), `[-m..-1]` + `[0..C-1]`
+        is mathematically identical to `[0..m-1]` + `[m..m+C-1]`!
+        Returns (last_token_logits, combined_past_kvs[L], mounted_ep_len).
         """
         C = len(clause_toks)
         sample_k = next(iter(ep_kv.values()))[0]
         m = int(sample_k.shape[2])
-        ep_pos = torch.arange(0, m, device=self.device, dtype=torch.float32)
-        cl_pos = torch.arange(m, m + C, device=self.device, dtype=torch.float32)
+        ep_pos = torch.arange(-m, 0, device=self.device, dtype=torch.float32)
+        cl_pos = torch.arange(base_pos, base_pos + C, device=self.device, dtype=torch.float32)
         rep = self.n_heads // self.n_kv_heads
 
-        # Causal mask over [m cached episode tokens (all visible) ; C clause tokens (causal)]
-        mask = torch.zeros((1, 1, C, m + C), device=self.device, dtype=self.dtype)
+        s_prev = 0
+        if prior_kvs is not None and prior_kvs[0] is not None:
+            s_prev = int(prior_kvs[0][0].shape[2])
+        prefix_len = m + s_prev
+
+        # Causal mask over [m episode tokens (all visible) ; s_prev prior STM tokens (all visible) ; C clause tokens (causal)]
+        mask = torch.zeros((1, 1, C, prefix_len + C), device=self.device, dtype=self.dtype)
         if abs(beta_ext) > 1e-6:
             mask[:, :, :, :m] = float(beta_ext)
         future = torch.triu(torch.ones((C, C), device=self.device, dtype=torch.bool), diagonal=1)
-        mask[:, :, :, m:].masked_fill_(future, float("-inf"))
+        mask[:, :, :, prefix_len:].masked_fill_(future, float("-inf"))
 
         x = self.model.model.embed_tokens(torch.tensor([clause_toks], device=self.device, dtype=torch.long))
         out_kvs: list[tuple[torch.Tensor, torch.Tensor]] = []
@@ -404,25 +417,36 @@ class ContiguousEpisodeAdaptor:
             v_raw = attn.v_proj(h).view(1, C, self.n_kv_heads, self.head_dim).transpose(1, 2)
             q_rot = self._apply_rope(q_pre, cl_pos)
             k_rot = self._apply_rope(k_pre, cl_pos)
+
+            pk = prior_kvs[l] if (prior_kvs is not None and prior_kvs[l] is not None) else None
             if l in ep_kv:
                 k_ep_in, v_ep_in = ep_kv[l]
                 k_ep_rot = self._apply_rope(k_ep_in, ep_pos)
-                k_cat = torch.cat([k_ep_rot, k_rot], dim=2)
-                v_cat = torch.cat([v_ep_in, v_raw], dim=2)
+                if pk is not None:
+                    k_cat = torch.cat([k_ep_rot, pk[0], k_rot], dim=2)
+                    v_cat = torch.cat([v_ep_in, pk[1], v_raw], dim=2)
+                else:
+                    k_cat = torch.cat([k_ep_rot, k_rot], dim=2)
+                    v_cat = torch.cat([v_ep_in, v_raw], dim=2)
                 k_use = k_cat.repeat_interleave(rep, dim=1) if rep > 1 else k_cat
                 v_use = v_cat.repeat_interleave(rep, dim=1) if rep > 1 else v_cat
                 y = F.scaled_dot_product_attention(q_rot, k_use, v_use, attn_mask=mask, is_causal=False)
                 out_kvs.append((k_cat, v_cat))
             else:
-                k_use = k_rot.repeat_interleave(rep, dim=1) if rep > 1 else k_rot
-                v_use = v_raw.repeat_interleave(rep, dim=1) if rep > 1 else v_raw
+                if pk is not None:
+                    k_cat = torch.cat([pk[0], k_rot], dim=2)
+                    v_cat = torch.cat([pk[1], v_raw], dim=2)
+                else:
+                    k_cat, v_cat = k_rot, v_raw
+                k_use = k_cat.repeat_interleave(rep, dim=1) if rep > 1 else k_cat
+                v_use = v_cat.repeat_interleave(rep, dim=1) if rep > 1 else v_cat
                 y = F.scaled_dot_product_attention(q_rot, k_use, v_use, attn_mask=mask[:, :, :, m:], is_causal=False)
-                out_kvs.append((k_rot, v_raw))
+                out_kvs.append((k_cat, v_cat))
             y = y.transpose(1, 2).contiguous().view(1, C, self.d_model)
             x = res + attn.o_proj(y)
             x = x + layer.mlp(layer.post_attention_layernorm(x))
         logits_last = self.model.lm_head(self.model.model.norm(x))[0, -1]
-        return logits_last, out_kvs
+        return logits_last, out_kvs, m
 
     def _retract_episode_slots(self, stale_ep: int) -> None:
         """Retract all C99 index slots belonging to a VetoTM-superseded episode."""
@@ -527,7 +551,7 @@ class ContiguousEpisodeAdaptor:
                 if run_ad or do_probe:
                     ep_kv = self._unpack_episode_kv(ret_ep)
                     if ep_kv is not None and self.replay_clause and t >= 2:
-                        logits_ad, _ = self._replay_clause_over_episode(tok_ids[: t + 1], ep_kv, beta_ext=0.0)
+                        logits_ad, _, _ = self._replay_clause_over_episode(tok_ids[: t + 1], ep_kv, beta_ext=0.0)
                     else:
                         eff_b = (self.beta_override if (self.beta_override is not None and run_ad) else (beta_gate if run_ad else probe_beta))
                         xa = self.model.model.embed_tokens(torch.tensor([[tid]], device=self.device, dtype=torch.long))
@@ -586,9 +610,11 @@ class ContiguousEpisodeAdaptor:
         """
         pos_q = self.pos
         addr_pos = self._addr_pos
+        if len(self._clause_toks) >= 48 and self._replayed_ep is None:
+            self._clause_base_kvs = list(self.past_kvs)
+            self._clause_base_pos = pos_q
+            self._clause_toks = []
         self._clause_toks.append(int(tok_id))
-        if len(self._clause_toks) > 24:
-            self._clause_toks = self._clause_toks[-24:]
         emb = self.model.model.embed_tokens(torch.tensor([[int(tok_id)]], device=self.device, dtype=torch.long))
 
         # 100% drift-free lower pass (0..addr_layer-1) using clean frozen _addr_past_kvs
@@ -641,20 +667,22 @@ class ContiguousEpisodeAdaptor:
 
         if self.replay_clause:
             # Whenever GateTM opens on a DIFFERENT active episode at the current (fullest-context!) token,
-            # replay the clause over that winning episode — so earlier prefix matches can never pin a stale episode
-            # whose value-predicting slot was cleanly retracted by 0-FP VetoTM!
+            # replay the clause non-destructively over [ep_kv(-m..-1) ; prior_stm ; clause]
             need_replay = (gate_open and ep_kv is not None and ret_ep != self._replayed_ep)
             if need_replay:
                 b_ext = 0.0 if self.beta_override is None else float(self.beta_override)
-                logits_ad, comb_kvs = self._replay_clause_over_episode(self._clause_toks, ep_kv, beta_ext=b_ext)
+                logits_ad, comb_kvs, m_len = self._replay_clause_over_episode(
+                    self._clause_toks, ep_kv, beta_ext=b_ext,
+                    prior_kvs=self._clause_base_kvs, base_pos=self._clause_base_pos,
+                )
                 self.past_kvs = comb_kvs
+                self._mounted_ep_len = m_len
                 self._replayed_ep = ret_ep
                 self._replayed_pop = int(top1_pop)
                 self._caches_diverged = True
-                self.pos = int(comb_kvs[0][0].shape[2])
+                self.pos = self._clause_base_pos + len(self._clause_toks)
                 active_mem = True
             else:
-                # Standard 1-token step over self.past_kvs (which either has no episode OR already has _replayed_ep mounted!)
                 if caches_synced:
                     xb = x_addr
                     step_kvs = list(addr_kvs)
@@ -686,7 +714,6 @@ class ContiguousEpisodeAdaptor:
                 self.past_kvs = ad_kvs
                 self._caches_diverged = True
             else:
-                # Single-step mode keeps STM clean
                 xb = x_addr if caches_synced else emb
                 base_kvs = list(addr_kvs) if caches_synced else []
                 for l in range(self.addr_layer if caches_synced else 0, self.n_layers):
@@ -713,6 +740,15 @@ class ContiguousEpisodeAdaptor:
             active_mem = False
 
         if is_sent_end:
+            if self._mounted_ep_len > 0:
+                m = self._mounted_ep_len
+                self.past_kvs = [
+                    (pk[0][:, :, m:, :], pk[1][:, :, m:, :]) if (pk is not None and pk[0].shape[2] > m) else pk
+                    for pk in self.past_kvs
+                ]
+                self._mounted_ep_len = 0
+            self._clause_base_kvs = list(self.past_kvs)
+            self._clause_base_pos = self.pos
             self._clause_toks = []
             self._replayed_ep = None
             self._replayed_pop = 0
