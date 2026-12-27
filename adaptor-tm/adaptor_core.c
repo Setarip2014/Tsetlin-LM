@@ -1477,9 +1477,12 @@ int adaptor_query(
         gate_branch = 2;
         int margin = top1_pop - top2_pop;
         int peak = top1_pop - top8_pop;
-        /* Astronomically sharp exact-context match (p < 1e-30) with clear margin/peak and non-negative utility */
-        if (top1_pop >= 44 && top1_util >= 0 && (margin >= 3 || peak >= 10 || n_cand == 1)) {
-            eff_vote += 8 + (top1_pop - 44);
+        /* Astronomically sharp exact-context match (p < 1e-25) with clear margin/peak and non-negative utility */
+        if (top1_util >= 0 &&
+            ((top1_pop >= 44 && (margin >= 3 || peak >= 10 || n_cand == 1)) ||
+             (top1_pop >= 36 && peak >= 20 && (margin >= 2 || peak >= 24 || n_cand == 1)))) {
+            int bonus = (top1_pop >= 44) ? (8 + (top1_pop - 44)) : (8 + (peak - 20));
+            eff_vote += bonus;
         }
         if (eff_vote < 0) {
             beta_q4 = AD_BETA_SILENT_Q4;
@@ -1597,16 +1600,22 @@ int adaptor_feedback(
         }
         /* Exact-trigger check: direct high overlap OR uniquely peaked cross-session single-entity slot */
         int last_margin = ctx->last_top1_pop - ctx->last_top2_pop;
+        int last_peak   = ctx->last_top1_pop - ctx->last_top8_pop;
         int peak_floor = (ctx->conflict_pop > 44) ? 44 : ctx->conflict_pop;
         int peaked_match = (valid_top &&
                             ctx->meta[top_id].session_id != ctx->session_id &&
-                            top1_pop >= peak_floor &&
-                            (last_margin >= 4 || ctx->last_n_cand == 1)) ? 1 : 0;
+                            ((top1_pop >= peak_floor && (last_margin >= 4 || last_peak >= 12 || ctx->last_n_cand == 1)) ||
+                             (top1_pop >= 38 && last_peak >= 20 && (last_margin >= 4 || ctx->last_n_cand == 1)))) ? 1 : 0;
         int exact_trig = (top1_pop >= ctx->conflict_pop || peaked_match) ? 1 : 0;
 
-        /* Neural contradiction: slot did NOT help and either harmed prediction OR failed badly (nll_adapt >= 3.0 nats) */
-        int neural_fail = (!helpful && (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768)) ? 1 : 0;
-        int severe_fail = (!helpful && (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152)) ? 1 : 0;
+        int cross_sess = (valid_top && ctx->meta[top_id].session_id != ctx->session_id) ? 1 : 0;
+        /* Neural contradiction: slot failed prediction (or on a cross-session exact-trigger reversal,
+         * even if a stale co-hyponym like PostgreSQL->SQLite / HTTP->gRPC slightly lifts category
+         * probability above generic prose, nll_adapt >= 4.5 nats (p < 1.1%) is still a clear miss). */
+        int neural_fail = ((!helpful && (harm_q8 >= ctx->conflict_harm_q8 || nll_adapt_q8 >= 768)) ||
+                           (cross_sess && exact_trig && nll_adapt_q8 >= 1152)) ? 1 : 0;
+        int severe_fail = ((!helpful && (harm_q8 >= ctx->conflict_harm_q8 * 2 || nll_adapt_q8 >= 1152)) ||
+                           (cross_sess && exact_trig && nll_adapt_q8 >= 1152)) ? 1 : 0;
 
         uint64_t vfeat = 0ULL;
         if (same_ent)                                         vfeat |= (1ULL << 0);

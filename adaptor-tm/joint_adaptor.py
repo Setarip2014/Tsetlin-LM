@@ -487,37 +487,81 @@ def run_j1_local(ckpt_path: Path, data_dir: Path, rank: int = 4, steps: int = 90
 
 class HFAdaptLoRABank:
     """
-    Stage-2 growable consolidated rank-4 residual pockets attached directly to a 100%-frozen
+    Stage-2 growable consolidated low-rank residual pockets attached directly to a 100%-frozen
     HuggingFace Qwen2.5 / Llama model, routed via the exact same 0-FP C99 vpopcntq addressor!
+
+    Key multi-scale properties:
+      - Decoupled attachment (`pocket_layers`): attaches strictly to upper post-induction MLP
+        layers (e.g., [L-3, L-2, L-1]) so core induction heads' Q_t stay inside the 100% exact
+        frozen backbone coordinate frame when Stage-1 and Stage-2 fire simultaneously!
+      - Reference-centered `window_signature`: subtracts fixed generic prose mean + +-3*RMS clamp
+        at untouched lower layer `sig_layer` -> 40+ bit dialect-vs-prose separation across 0.5B..7B.
+      - Auto-calibrated `route_min_pop`: measures clean-prose ceiling on disjoint calibration prose
+        and sets `route_min_pop = clean_max + margin` (zero hand-tuned thresholds across models).
     """
 
-    def __init__(self, sess: HFAdaptorSession, rank: int = 4, alpha: float = 8.0, route_min_pop: int = 20):
+    def __init__(
+        self,
+        sess: HFAdaptorSession,
+        pocket_layers: list[int] | None = None,
+        rank: int = 6,
+        alpha: float = 12.0,
+        route_min_pop: int = 0,
+        center_sig: bool = True,
+    ):
         self.sess = sess
         self.model = sess.model
         self.d_model = sess.d_model
-        self.tapped = list(sess.tapped_layers)
-        self.tap0 = sess.tap0
+        self.tapped = sorted(list(pocket_layers)) if pocket_layers is not None else list(sess.tapped_layers)
+        self.sig_layer = sess.tap0
+        self.tap0 = min(self.tapped) if self.tapped else sess.tap0
         self.device = sess.device
         self.rank = rank
         self.alpha = alpha
-        self.route_min_pop = route_min_pop
+        self.center_sig = bool(center_sig)
+        self.route_min_pop = int(route_min_pop) if int(route_min_pop) > 0 else 24
+        self.calib_clean_max_pop: int | None = None
         self.addressor = DriftFreeAddressor(self.d_model, seed=20261229, device=self.device)
         self.core = AdaptorCoreBridge(kv_bytes_per_slot=4, initial_cap=256, seed=20261229, top_k=8)
-        self.core.configure(learn_gate=0, learn_route=1, veto_enabled=0, static_beta=0.0, min_pop=route_min_pop)
+        self.core.configure(learn_gate=0, learn_route=1, veto_enabled=0, static_beta=0.0, min_pop=self.route_min_pop)
         self.pockets: list[DeltaPocket] = []
         self.slot_to_pocket: list[int] = []
         self.proto_bins: list[np.ndarray] = []
+        self._sig_mu: torch.Tensor | None = None
+        if self.center_sig:
+            self._init_sig_mu()
+
+    @torch.no_grad()
+    def _init_sig_mu(self) -> None:
+        from backbone_hooks import _DEFAULT_CALIB_PROSE
+
+        cache = getattr(self.model, "_adaptor_win_mu_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(self.model, "_adaptor_win_mu_cache", cache)
+        key = (self.sig_layer,)
+        if key not in cache:
+            ids = self.sess.tokenizer.encode(_DEFAULT_CALIB_PROSE, add_special_tokens=False)
+            inp = torch.tensor([ids], device=self.device, dtype=torch.long)
+            out = self.model(inp, output_hidden_states=True, use_cache=False)
+            h_all = out.hidden_states[self.sig_layer][0].float()
+            mu_cpu = (h_all[1:] if h_all.shape[0] > 2 else h_all).mean(dim=0).detach().cpu()
+            del out, h_all
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+            cache[key] = mu_cpu
+        self._sig_mu = cache[key].to(device=self.device, dtype=torch.float32)
 
     @torch.no_grad()
     def window_signature(self, tok_ids: list[int]) -> np.ndarray:
-        """Compute drift-free 128 B signature from untouched lower layers 0..tap0-1."""
+        """Compute drift-free, reference-centered 128 B signature from untouched lower layers 0..sig_layer-1."""
         s = self.sess
         x = s.model.model.embed_tokens(torch.tensor([tok_ids], device=self.device, dtype=torch.long))
         T = len(tok_ids)
         pos_t = torch.arange(T, device=self.device, dtype=torch.float32)
         mask = torch.triu(torch.full((1, 1, T, T), float("-inf"), device=self.device, dtype=x.dtype), diagonal=1)
         rep = s.n_heads // s.n_kv_heads
-        for l in range(self.tap0):
+        for l in range(self.sig_layer):
             layer = s.model.model.layers[l]
             attn = layer.self_attn
             res = x
@@ -532,7 +576,12 @@ class HFAdaptLoRABank:
             y = y.transpose(1, 2).contiguous().view(1, T, s.d_model)
             x = res + attn.o_proj(y)
             x = x + layer.mlp(layer.post_attention_layernorm(x))
-        h_mean = F.normalize(x[0].float(), dim=-1).mean(dim=0)
+        hf = x[0].float()
+        if self._sig_mu is not None:
+            hf = hf - self._sig_mu
+            rms = torch.sqrt(torch.mean(hf * hf, dim=-1, keepdim=True) + 1e-8)
+            hf = torch.clamp(hf, -3.0 * rms, 3.0 * rms)
+        h_mean = F.normalize(hf, dim=-1).mean(dim=0)
         return self.addressor.encode(h_mean)
 
     def max_proto_pop(self, tok_ids: list[int]) -> int:
@@ -546,11 +595,24 @@ class HFAdaptLoRABank:
                 best = ov
         return best
 
+    def calibrate_route_threshold(self, calib_seqs: list[list[int]], margin: int = 6) -> tuple[int, int]:
+        """
+        Zero-leakage Phase-0 auto-calibration of `route_min_pop`:
+        measures max prototype overlap on disjoint clean calibration prose and sets
+        `route_min_pop = clamp(clean_max + margin, 16, 48)`.
+        """
+        clean_pops = [self.max_proto_pop(seq) for seq in calib_seqs if len(seq) >= 12]
+        clean_max = max(clean_pops) if clean_pops else 12
+        self.calib_clean_max_pop = int(clean_max)
+        self.route_min_pop = max(16, min(48, int(clean_max) + int(margin)))
+        self.core.configure(learn_gate=0, learn_route=1, veto_enabled=0, static_beta=0.0, min_pop=self.route_min_pop)
+        return int(clean_max), self.route_min_pop
+
     def forward_seq_with_pocket(self, tok_ids: list[int], pocket: DeltaPocket | None) -> torch.Tensor:
         """
-        Forward pass for training ONLY a tiny rank-4 DeltaPocket (backbone weights stay requires_grad=False!).
-        Computes lower layers 0..tap0-1 under torch.no_grad() (zero memory/compute overhead!), then
-        propagates gradients strictly through upper layers tap0..L-1 into pocket.A / pocket.B.
+        Forward pass for training ONLY a tiny low-rank DeltaPocket (backbone weights stay requires_grad=False!).
+        Computes layers 0..start_l-1 under torch.no_grad() (zero memory/compute overhead!), then
+        propagates gradients strictly through upper layers start_l..L-1 into pocket.A / pocket.B.
         Uses activation checkpointing on CUDA so even Qwen2.5-7B fits cleanly inside 16 GB VRAM!
         """
         from torch.utils.checkpoint import checkpoint as ckpt_fn
@@ -580,22 +642,27 @@ class HFAdaptLoRABank:
                 x_out = x_out + pocket.delta(l, x_out)
             return x_out
 
+        if pocket is not None and len(pocket.A) > 0:
+            start_l = min(int(k) for k in pocket.A.keys())
+        else:
+            start_l = s.n_layers
+
         with torch.no_grad():
             x = s.model.model.embed_tokens(torch.tensor([tok_ids], device=self.device, dtype=torch.long))
-            for l in range(self.tap0):
+            for l in range(start_l):
                 x = run_layer(l, x)
         use_ckpt = (torch.is_grad_enabled() and pocket is not None and self.device.type == "cuda")
         x = x.detach()
         if use_ckpt:
             x.requires_grad_(True)
-        for l in range(self.tap0, s.n_layers):
+        for l in range(start_l, s.n_layers):
             if use_ckpt:
                 x = ckpt_fn(lambda _x, _l=l: run_layer(_l, _x), x, use_reentrant=False)
             else:
                 x = run_layer(l, x)
         return s.model.lm_head(s.model.model.norm(x))[0]
 
-    def spawn_and_train_dialect(self, samples: list[list[int]], steps: int = 30, lr: float = 4e-3) -> int:
+    def spawn_and_train_dialect(self, samples: list[list[int]], steps: int = 30, lr: float = 5e-3) -> int:
         pid = len(self.pockets)
         pkt = DeltaPocket(self.d_model, self.tapped, rank=self.rank, alpha=self.alpha).to(self.device)
         self.pockets.append(pkt)
@@ -682,13 +749,15 @@ def run_j2_qwen25(
     device: str = "auto",
     dtype: str = "auto",
     gap_tokens: int = 1024,
-    route_min_pop: int = 40,
+    route_min_pop: int = 0,
+    s2_attach: str = "upper3",
     episode_isolate: bool = True,
 ) -> dict:
     from transformers import AutoModelForCausalLM, AutoTokenizer
-    from backbone_hooks import detect_induction_layers
+    from backbone_hooks import _DEFAULT_CALIB_PROSE, detect_induction_layers
     from qwen25_acid_test import (
         CLEAN_PROSE_EVAL,
+        CLEAN_PROSE_TRAIN,
         QK1_FACTS,
         _cleanup_device,
         _ingest_fact_seq,
@@ -711,32 +780,59 @@ def run_j2_qwen25(
         p.requires_grad_(False)
     sha_before = weight_checksum(model)
 
+    n_layers = int(model.config.num_hidden_layers)
     if taps:
         use_taps = list(taps)
     else:
-        n_auto = 7 if int(model.config.num_hidden_layers) >= 28 else 6
-        use_taps, _ = detect_induction_layers(model, tok, n_tap_layers=n_auto)
-    print(f"  Loaded {model_id}: L={model.config.num_hidden_layers} d={model.config.hidden_size} | tapped_layers={use_taps} | ep_iso={episode_isolate}")
+        use_taps, _ = detect_induction_layers(model, tok, n_tap_layers=None, mass_threshold=0.90, min_taps=6, max_taps=12)
+
+    if s2_attach == "upper3":
+        pocket_layers = [n_layers - 3, n_layers - 2, n_layers - 1]
+        s2_rank, s2_alpha, s2_lr = 6, 12.0, 5e-3
+    elif s2_attach == "upper4":
+        pocket_layers = [n_layers - 4, n_layers - 3, n_layers - 2, n_layers - 1]
+        s2_rank, s2_alpha, s2_lr = 6, 12.0, 5e-3
+    else:  # coupled
+        pocket_layers = list(use_taps)
+        s2_rank, s2_alpha, s2_lr = 4, 8.0, 4e-3
 
     sess = HFAdaptorSession(
         model_id, w_stm=256, top_k=12,
         tapped_layers=use_taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
+    tw = sess.recommended_tau_write
+    tf = sess.recommended_tau_filler
+    print(
+        f"  Loaded {model_id}: L={n_layers} d={model.config.hidden_size} | S1 taps ({len(use_taps)})={use_taps} | "
+        f"S2 attach={s2_attach} layers={pocket_layers} (r={s2_rank}) | tau_w={tw:.2f} tau_f={tf:.2f} | ep_iso={episode_isolate}"
+    )
+
     sess.core.set_episode_isolation(episode_isolate)
-    sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=2.2)
+    sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=tw)
 
     a_tr, a_va, b_tr, b_va = make_hf_dialects(tok)
     anchor_ids = tok.encode(CLEAN_PROSE_EVAL, add_special_tokens=False)
 
     # 1. Stage-2: Spawn & consolidate 2 pockets sequentially (Dialect A -> Dialect B, ZERO REPLAY!)
     t0 = time.perf_counter()
-    bank = HFAdaptLoRABank(sess, rank=4, alpha=8.0, route_min_pop=route_min_pop)
-    pid_a = bank.spawn_and_train_dialect(a_tr, steps=steps, lr=4e-3)
-    pid_b = bank.spawn_and_train_dialect(b_tr, steps=steps, lr=4e-3)
+    bank = HFAdaptLoRABank(sess, pocket_layers=pocket_layers, rank=s2_rank, alpha=s2_alpha, route_min_pop=route_min_pop)
+    pid_a = bank.spawn_and_train_dialect(a_tr, steps=steps, lr=s2_lr)
+    pid_b = bank.spawn_and_train_dialect(b_tr, steps=steps, lr=s2_lr)
     pocket_kib = sum(p.nbytes() for p in bank.pockets) / 1024.0
-    print(f"  [Stage-2 Pockets] Consolidated 2 pockets ({pid_a}, {pid_b}) in {time.perf_counter()-t0:.1f}s | {pocket_kib:.1f} KiB")
 
-    # 2. Standard Single LoRA baseline on the exact same tapped layers (Dialect A -> B, ZERO REPLAY!)
+    # Auto-calibrate route_min_pop on strictly disjoint calibration prose when route_min_pop <= 0
+    if route_min_pop <= 0:
+        cal_text = _DEFAULT_CALIB_PROSE + " " + CLEAN_PROSE_TRAIN
+        cal_ids = tok.encode(cal_text, add_special_tokens=False)
+        cal_chunks = [cal_ids[i : i + 48] for i in range(0, max(1, len(cal_ids) - 24), 32)]
+        cal_max, eff_th = bank.calibrate_route_threshold(cal_chunks, margin=6)
+        th_note = f"auto-calibrated th={eff_th} (calib_clean_max={cal_max}+6)"
+    else:
+        eff_th = bank.route_min_pop
+        th_note = f"manual th={eff_th}"
+    print(f"  [Stage-2 Pockets] Consolidated 2 pockets ({pid_a}, {pid_b}) in {time.perf_counter()-t0:.1f}s | {pocket_kib:.1f} KiB | {th_note}")
+
+    # 2. Standard Single LoRA baseline on the exact same Stage-1 tapped layers (Dialect A -> B, ZERO REPLAY!)
     t_sl = time.perf_counter()
     single_pkt = DeltaPocket(sess.d_model, use_taps, rank=4, alpha=8.0).to(sess.device)
     opt_sl = torch.optim.AdamW(single_pkt.parameters(), lr=4e-3, weight_decay=0.01)
@@ -761,10 +857,10 @@ def run_j2_qwen25(
         _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
         sess.core.set_episode(0)
         sess._h_ema = None
-        sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.5)
+        sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=round(tw * 1.12, 2))
     sess.core.set_episode(0)
     sess._h_ema = None
-    sess.prefill_tokens(build_filler_tokens(tok, gap_tokens, offset=3), chunk_size=64, write_surprise=True, tau_write=2.8)
+    sess.prefill_tokens(build_filler_tokens(tok, gap_tokens, offset=3), chunk_size=64, write_surprise=True, tau_write=tf)
     print(f"  [Stage-1 KV Bank] Ingested 8 unseen facts + {gap_tokens} filler tokens in {time.perf_counter()-t1:.1f}s | slots={sess.core.stats()['n_slots']}")
 
     # 4. Evaluate all 5 modes: Base, Single LoRA, Stage-1 Only, Stage-2 Only, Joint (S1 + S2)!
@@ -867,7 +963,7 @@ def run_j2_qwen25(
     print(
         f"  [Zero-ID Pocket Router] Dialect A={rA_ok}/{len(a_va)} (pop={np.mean([r[2] for r in rA_res]):.1f}) | "
         f"Dialect B={rB_ok}/{len(b_va)} (pop={np.mean([r[2] for r in rB_res]):.1f}) | "
-        f"Clean Prose Restraint={rAnc_none}/{len(prose_checks)} (raw_max_pop={max(rP_raw)} < th={route_min_pop}) | "
+        f"Clean Prose Restraint={rAnc_none}/{len(prose_checks)} (raw_max_pop={max(rP_raw)} < th={eff_th}) | "
         f"JointDia+Fact routed_pid={rJoint_res[1]} (pop={rJoint_res[2]})",
         flush=True,
     )
@@ -927,9 +1023,15 @@ def run_j2_qwen25(
         "gap_tokens": gap_tokens,
         "episode_isolate": episode_isolate,
         "tapped_layers": use_taps,
+        "s2_attach": s2_attach,
+        "s2_pocket_layers": pocket_layers,
+        "s2_rank": s2_rank,
+        "tau_write": tw,
+        "tau_filler": tf,
         "pocket_kib": round(pocket_kib, 1),
         "zero_id_routing": {
             "route_min_pop": bank.route_min_pop,
+            "calib_clean_max_pop": bank.calib_clean_max_pop,
             "dialectA_acc": round(rA_ok / len(a_va), 4),
             "dialectA_mean_pop": round(float(np.mean([r[2] for r in rA_res])), 1),
             "dialectB_acc": round(rB_ok / len(b_va), 4),
@@ -951,11 +1053,12 @@ def main() -> None:
     ap.add_argument("--data-dir", default="../m5-1m-showdown/data")
     ap.add_argument("--tests", default="j1,j2")
     ap.add_argument("--qwen-model", default="Qwen/Qwen2.5-0.5B")
-    ap.add_argument("--qwen-taps", default="auto", help="'auto' (1-pass induction detector) or comma-separated layers")
+    ap.add_argument("--qwen-taps", default="auto", help="'auto' (90%%-mass induction detector) or comma-separated layers")
+    ap.add_argument("--s2-attach", default="upper3", choices=["upper3", "upper4", "coupled"], help="Stage-2 pocket attachment (default: upper3 decoupled from core induction Q_t)")
     ap.add_argument("--device", default="auto", help="auto|cuda|mps|cpu")
     ap.add_argument("--dtype", default="auto", help="auto|bfloat16|float16|float32")
     ap.add_argument("--gap", type=int, default=1024, help="Distractor tokens burying Stage-1 facts past W_stm=256")
-    ap.add_argument("--route-min-pop", type=int, default=40)
+    ap.add_argument("--route-min-pop", type=int, default=0, help="0 = auto-calibrate on disjoint clean prose (default)")
     ap.add_argument("--episode-isolate", type=int, default=1)
     ap.add_argument("--steps", type=int, default=24)
     ap.add_argument("--threads", type=int, default=4)
@@ -986,6 +1089,7 @@ def main() -> None:
             dtype=args.dtype,
             gap_tokens=args.gap,
             route_min_pop=args.route_min_pop,
+            s2_attach=args.s2_attach,
             episode_isolate=bool(args.episode_isolate),
         )
 

@@ -633,17 +633,38 @@ def _hf_rope_theta(cfg) -> float:
     return 1000000.0
 
 
+_DEFAULT_CALIB_PROSE = (
+    "Across temperate mountain valleys, river basins carry seasonal snowmelt past terraced "
+    "orchards, limestone bridges, and quiet market towns. Botanists cataloging alpine meadows "
+    "record blooming dates alongside barometric pressure and evening frost readings in ledger "
+    "notebooks. Over decades, careful observers notice subtle shifts in migration timing, soil "
+    "moisture, and canopy density that single-season surveys routinely overlook. Local archives "
+    "preserve these handwritten measurements so future researchers can compare long-term climate "
+    "patterns without relying on fragile instruments."
+)
+
+
 @torch.no_grad()
 def detect_induction_layers(
     model,
     tokenizer,
-    n_tap_layers: int = 7,
+    n_tap_layers: int | None = None,
     min_layer: int | None = None,
+    mass_threshold: float | None = 0.90,
+    min_taps: int = 6,
+    max_taps: int = 12,
 ) -> tuple[list[int], list[tuple[int, float]]]:
     """
     Generic, zero-leakage 1-pass induction-head detector for any frozen HF CausalLM.
     Runs a single tiny synthetic key-value repetition probe (~0.2s) and ranks layers
     l >= min_layer by max-head attention onto the repeated value position.
+
+    Layer selection modes:
+      - If `n_tap_layers` is given (> 0): select exact top-`n_tap_layers` layers.
+      - Otherwise (`n_tap_layers is None` or `<= 0`): accumulate layers in descending score
+        order until cumulative induction mass >= `mass_threshold` (default 90%), clamped to
+        `[min_taps, max_taps]`. Automatically adapts from compact 0.5B models to distributed 7B+
+        induction circuits without hand-tuned fixed caps.
     """
     n_layers = int(model.config.num_hidden_layers)
     lo = (n_layers // 4) if min_layer is None else int(min_layer)
@@ -679,19 +700,36 @@ def detect_induction_layers(
     if device.type == "cuda":
         torch.cuda.empty_cache()
     ranked.sort(reverse=True)
-    chosen = sorted([l for _, l in ranked[: min(n_tap_layers, len(ranked))]])
+
+    if n_tap_layers is not None and int(n_tap_layers) > 0:
+        chosen = sorted([l for _, l in ranked[: min(int(n_tap_layers), len(ranked))]])
+    else:
+        th = 0.90 if mass_threshold is None else float(mass_threshold)
+        total_mass = sum(max(0.0, sc) for sc, _ in ranked)
+        lo_k = min(max(1, int(min_taps)), len(ranked))
+        hi_k = min(max(lo_k, int(max_taps)), len(ranked))
+        picked: list[int] = []
+        cum = 0.0
+        for sc, l in ranked[:hi_k]:
+            picked.append(l)
+            cum += max(0.0, sc)
+            if len(picked) >= lo_k and (total_mass <= 1e-9 or (cum / total_mass) >= th):
+                break
+        chosen = sorted(picked)
     return chosen, [(l, round(sc, 4)) for sc, l in ranked]
 
 
 class HFAdaptorSession:
     """
-    Frozen HuggingFace Qwen2 / Llama CausalLM wrapper (e.g. Qwen2.5-0.5B / 1.5B on CPU/MPS/CUDA).
+    Frozen HuggingFace Qwen2 / Llama CausalLM wrapper (e.g. Qwen2.5-0.5B / 1.5B / 7B on CPU/MPS/CUDA).
     Captures exact Pre-RoPE K via self_attn.k_proj, rotates retrieved Top-k K_pre_rope on the fly
     to anchor offset -W_stm using the model's exact rope_theta, and injects [K_stm ; RoPE(K_adapt)]
     with additive attention bias [0 ; beta_gate + delta_slot].
 
     Also supports:
-      - Automatic 1-pass induction-head layer detection (`tapped_layers=None` -> auto-detects Top-K).
+      - Automatic 1-pass cumulative-mass induction-head detection (`tapped_layers=None`).
+      - Drift-free anisotropy removal (deterministic backbone reference centering `mu_ref` +
+        +-3*RMS outlier clamping) and relative NLL surprise calibration (`recommended_tau_write`).
       - Lower-layer drift-free addressing (`addr_layer <= tap0`, strictly untouched by Stage 1 & 2).
       - StreamingLLM attention-sink preservation (sink_tokens=4) for stable W_stm sliding on Qwen2.
       - Fast chunked prefill (`prefill_tokens`) with surprise-gated Pre-RoPE KV writing.
@@ -708,11 +746,13 @@ class HFAdaptorSession:
         device: str = "auto",
         dtype: str = "float16",
         tapped_layers: list[int] | None = None,
-        n_auto_taps: int = 7,
+        n_auto_taps: int | None = None,
+        mass_threshold: float = 0.90,
         addr_layer: int | None = None,
         sink_tokens: int = 4,
         beta_scale: float = 1.0,
         use_post_rope_bug: bool = False,
+        center_addr: bool = True,
         pretrained_model=None,
         pretrained_tokenizer=None,
     ):
@@ -747,6 +787,7 @@ class HFAdaptorSession:
         self.sink_tokens = max(0, int(sink_tokens))
         self.beta_scale = float(beta_scale)
         self.use_post_rope_bug = bool(use_post_rope_bug)
+        self.center_addr = bool(center_addr)
 
         self.tokenizer = pretrained_tokenizer if pretrained_tokenizer is not None else AutoTokenizer.from_pretrained(model_id)
         if pretrained_model is not None:
@@ -771,7 +812,10 @@ class HFAdaptorSession:
         if tapped_layers is not None:
             self.tapped_layers = sorted(list(set(int(l) for l in tapped_layers)))
         else:
-            self.tapped_layers, _ = detect_induction_layers(self.model, self.tokenizer, n_tap_layers=n_auto_taps)
+            n_arg = None if (n_auto_taps is None or int(n_auto_taps) <= 0) else int(n_auto_taps)
+            self.tapped_layers, _ = detect_induction_layers(
+                self.model, self.tokenizer, n_tap_layers=n_arg, mass_threshold=mass_threshold
+            )
         self.tap0 = self.tapped_layers[0]
         # Address from an untouched lower layer (default 2, strictly <= tap0 -> crisp lexical+local syntax!)
         self.addr_layer = min(self.tap0, 2 if addr_layer is None else max(0, int(addr_layer)))
@@ -782,7 +826,65 @@ class HFAdaptorSession:
         self.quantizer = KVQuantizer(len(self.tapped_layers), self.n_kv_heads, self.head_dim)
         self.core = AdaptorCoreBridge(self.quantizer.slot_bytes, top_k=top_k)
         self.calibrator: ExtKVCalibrator | None = None
+        self._addr_mu: torch.Tensor | None = None
+        self.calib_mean_nll: float = 4.4
+        self.calib_std_nll: float = 3.0
+        self.recommended_tau_write: float = 2.2
+        self.recommended_tau_filler: float = 2.75
+        self._calibrate_backbone_stats()
         self.reset_stm()
+
+    @torch.no_grad()
+    def _calibrate_backbone_stats(self) -> None:
+        """
+        Single deterministic reference pass over neutral generic prose (cached on `self.model`)
+        producing:
+          1. `mu_ref`: fixed Layer-`addr_layer` mean vector to eliminate Qwen2.5 anisotropy/outlier
+             channels (25x channel spikes) with ZERO cross-session drift across snapshot reloads.
+          2. `recommended_tau_write` / `recommended_tau_filler`: relative WriteTM surprise cutoffs
+             scaled to the frozen backbone's own baseline NLL (prevents smarter 7B+ backbones from
+             under-writing fact tokens).
+        """
+        cache = getattr(self.model, "_adaptor_calib_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(self.model, "_adaptor_calib_cache", cache)
+        key = (self.addr_layer,)
+        if key not in cache:
+            ids = self.tokenizer.encode(_DEFAULT_CALIB_PROSE, add_special_tokens=False)
+            inp = torch.tensor([ids], device=self.device, dtype=torch.long)
+            out = self.model(inp, output_hidden_states=True, use_cache=False)
+            h_all = out.hidden_states[self.addr_layer][0].float()  # [T, d_model]
+            mu_cpu = (h_all[1:] if h_all.shape[0] > 2 else h_all).mean(dim=0).detach().cpu()
+            logits = out.logits[0, :-1].float()
+            tgts = inp[0, 1:]
+            nlls = F.cross_entropy(logits, tgts, reduction="none")
+            sl = nlls[4:] if nlls.numel() > 8 else nlls
+            mean_nll = float(sl.mean().item())
+            std_nll = float(sl.std().item()) if sl.numel() > 1 else 2.5
+            del out, h_all, logits, nlls
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+            cache[key] = (mu_cpu, mean_nll, std_nll)
+        mu_cpu, mean_nll, std_nll = cache[key]
+        self._addr_mu = mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
+        self.calib_mean_nll = round(mean_nll, 4)
+        self.calib_std_nll = round(std_nll, 4)
+        self.recommended_tau_write = round(max(1.40, min(2.30, 0.50 * mean_nll)), 2)
+        self.recommended_tau_filler = round(self.recommended_tau_write * 1.25, 2)
+
+    def _norm_addr_vec(self, h: torch.Tensor) -> torch.Tensor:
+        """
+        Drift-free anisotropy removal (0-training, 100% deterministic across sessions):
+        subtracts fixed backbone reference mean `mu_ref` and clamps extreme outlier channels
+        at +-3*RMS before L2-normalizing into the 64-of-1024 SimHash addressor.
+        """
+        hf = h.float()
+        if self._addr_mu is not None:
+            hf = hf - self._addr_mu
+            rms = torch.sqrt(torch.mean(hf * hf, dim=-1, keepdim=True) + 1e-8)
+            hf = torch.clamp(hf, -3.0 * rms, 3.0 * rms)
+        return F.normalize(hf, dim=-1)
 
     def reset_stm(self) -> None:
         self.pos = 0
@@ -950,7 +1052,7 @@ class HFAdaptorSession:
 
             # Update rolling 0.76 EMA across every token in the chunk
             b_list: list[np.ndarray] = []
-            h_norm = F.normalize(h_addr[0].float(), dim=-1)
+            h_norm = self._norm_addr_vec(h_addr[0])
             for t in range(T):
                 self._h_ema = h_norm[t] if self._h_ema is None else (0.76 * self._h_ema + h_norm[t])
                 if write_surprise:
@@ -1017,7 +1119,7 @@ class HFAdaptorSession:
         h_tap0 = x
         if h_addr is None:
             h_addr = h_tap0
-        h_u = F.normalize(h_addr[0, 0].float(), dim=-1)
+        h_u = self._norm_addr_vec(h_addr[0, 0])
         self._h_ema = h_u if self._h_ema is None else (0.76 * self._h_ema + h_u)
         b_l = self.addressor.encode(self._h_ema)
 
@@ -1077,13 +1179,17 @@ class HFAdaptorSession:
             eff_b = beta_gate if run_adapt else probe_beta
             xa = h_tap0
             upper_adapt = []
+            # 0-FP GateTM Arbitration: when Stage-1 fires OPEN on an exact episodic match,
+            # yield procedural Stage-2 style deltas on that token so episodic KV retrieval
+            # speaks uncontested at lm_head (Stage-2 stays 100% active whenever GateTM is closed).
+            adapt_pockets = None if run_adapt else delta_pockets
             for l in range(self.tap0, self.n_layers):
                 ekv = ext_kvs[tap_map[l]] if (ext_kvs is not None and l in tap_map) else None
                 xa, nkv, _ = self._run_hf_layer(
                     l, xa, pos_q, ext_kv=ekv,
                     beta_gate=eff_b if l in tap_map else -12.0,
                     delta_slot=delta_t if l in tap_map else None,
-                    delta_pockets=delta_pockets,
+                    delta_pockets=adapt_pockets,
                 )
                 upper_adapt.append(nkv)
             logits_probe = self.model.lm_head(self.model.model.norm(xa))[0, 0]

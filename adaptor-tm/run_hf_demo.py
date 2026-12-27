@@ -107,7 +107,7 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=12)
     ap.add_argument("--stream-gap", type=int, default=1024, help="Distractor tokens pushing facts past W_stm")
     ap.add_argument("--taps", default="", help="Optional comma-separated tapped layers (default: auto 1-pass detection)")
-    ap.add_argument("--n-auto-taps", type=int, default=7)
+    ap.add_argument("--n-auto-taps", type=int, default=0, help="0 = auto 90%%-mass cumulative induction selection (default)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--episode-isolate", type=int, default=1, help="1 = hard episode_id isolation (default), 0 = off")
@@ -116,21 +116,23 @@ def main() -> None:
     args = ap.parse_args()
 
     taps = [int(x) for x in args.taps.split(",") if x.strip()] if args.taps else None
+    n_auto = None if args.n_auto_taps <= 0 else args.n_auto_taps
     print(f"[Adaptor-TM HF] Loading 100% frozen backbone: {args.model} (device={args.device}, dtype={args.dtype}, W_stm={args.w_stm}) ...")
     sess = HFAdaptorSession(
         args.model, w_stm=args.w_stm, top_k=args.top_k, device=args.device, dtype=args.dtype,
-        tapped_layers=taps, n_auto_taps=args.n_auto_taps,
+        tapped_layers=taps, n_auto_taps=n_auto,
     )
     tok = sess.tokenizer
     sess.core.set_episode_isolation(bool(args.episode_isolate))
     print(
-        f"  Loaded on {sess.device} ({sess.dtype}) | Tapped induction layers: {sess.tapped_layers} / {sess.n_layers} "
-        f"(addr_layer={sess.addr_layer}) | slot_bytes={sess.quantizer.slot_bytes} B | episode_isolate={bool(args.episode_isolate)}"
+        f"  Loaded on {sess.device} ({sess.dtype}) | Tapped induction layers ({len(sess.tapped_layers)}): {sess.tapped_layers} / {sess.n_layers} "
+        f"(addr_layer={sess.addr_layer}, center={sess.center_addr}) | slot_bytes={sess.quantizer.slot_bytes} B | "
+        f"tau_w={sess.recommended_tau_write:.2f} tau_f={sess.recommended_tau_filler:.2f} | episode_isolate={bool(args.episode_isolate)}"
     )
 
     sess.core.configure(
         learn_gate=1, learn_route=1, veto_enabled=1,
-        static_beta=3.0, min_pop=12, tau_write=2.2,
+        static_beta=3.0, min_pop=12, tau_write=sess.recommended_tau_write,
         conflict_pop=48, conflict_harm=0.5, session_id=1,
     )
 
@@ -144,7 +146,7 @@ def main() -> None:
     sess.core.set_episode(0)
     sess._h_ema = None
     filler_ids = tok.encode(FILLER_PARAGRAPH * max(1, args.stream_gap // 32), add_special_tokens=False)[: args.stream_gap]
-    sess.prefill_tokens(filler_ids, chunk_size=64, write_surprise=True, tau_write=2.8)
+    sess.prefill_tokens(filler_ids, chunk_size=64, write_surprise=True, tau_write=sess.recommended_tau_filler)
     print(f"  Ingested {len(filler_ids)} filler tokens in {time.perf_counter() - t0:.1f}s | stats={sess.core.stats()}")
 
     # Query after facts scrolled completely out of W_stm!

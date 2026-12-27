@@ -515,25 +515,45 @@ def run_layer_sweep(model, tok, model_id: str, w_stm: int = 256, episode_isolate
     print(f"  PHASE 0: {model_id} 1-Pass Induction-Head Discovery (L={n_layers}, GQA {n_q}Q/{n_kv}KV)")
     print("=" * 78)
     t_det = time.perf_counter()
-    auto7, ranked = detect_induction_layers(model, tok, n_tap_layers=7, min_layer=min_l)
+    auto_mass, ranked = detect_induction_layers(
+        model, tok, n_tap_layers=None, min_layer=min_l, mass_threshold=0.90, min_taps=6, max_taps=12
+    )
     det_ms = (time.perf_counter() - t_det) * 1000.0
-    print(f"  1-pass generic KV induction detector ({det_ms:.0f} ms) top-10 layers (l>={min_l}): {ranked[:10]}")
-    auto4 = sorted([l for l, _ in ranked[:4]])
-    auto6 = sorted([l for l, _ in ranked[:6]])
-    auto8 = sorted([l for l, _ in ranked[:8]])
+    total_mass = sum(max(0.0, sc) for _, sc in ranked)
+    mass_set = set(auto_mass)
+    cov_mass = sum(max(0.0, sc) for l, sc in ranked if l in mass_set) / max(1e-9, total_mass)
+    print(
+        f"  1-pass generic KV induction detector ({det_ms:.0f} ms) top-12 layers (l>={min_l}): {ranked[:12]}\n"
+        f"  Auto 90%-Mass selected {len(auto_mass)} layers ({cov_mass*100:.1f}% mass): {auto_mass}"
+    )
 
-    candidates = [
+    raw_cands: list[tuple[str, list[int]]] = [
         (f"Blind {blind_pair}", blind_pair),
-        ("Auto Top-4",          auto4),
-        ("Auto Top-6",          auto6),
-        ("Auto Top-7",          auto7),
-        ("Auto Top-8",          auto8),
+        ("Auto Top-6",          sorted([l for l, _ in ranked[: min(6, len(ranked))]])),
+        ("Auto Top-8",          sorted([l for l, _ in ranked[: min(8, len(ranked))]])),
+        ("Auto Top-10",         sorted([l for l, _ in ranked[: min(10, len(ranked))]])),
+        ("Auto Top-12",         sorted([l for l, _ in ranked[: min(12, len(ranked))]])),
+        (f"Auto 90%-Mass({len(auto_mass)})", auto_mass),
     ]
+    # Deduplicate identical tap sets cleanly (annotating matching Top-K with 90%M)
+    candidates: list[tuple[str, list[int]]] = []
+    seen_taps: dict[tuple[int, ...], int] = {}
+    for cname, taps in raw_cands:
+        tk = tuple(taps)
+        if tk in seen_taps:
+            prev_i = seen_taps[tk]
+            if "90%-Mass" in cname:
+                candidates[prev_i] = (f"{candidates[prev_i][0]} [90%M]", candidates[prev_i][1])
+            continue
+        seen_taps[tk] = len(candidates)
+        candidates.append((cname, taps))
+
     probe_facts = QK1_FACTS[:6]
     filler = build_filler_tokens(tok, 512, offset=0)
     results = []
-    best_cfg = auto6
+    best_cfg = auto_mass
     best_score = -1e9
+    calib_info: dict = {}
 
     for cname, taps in candidates:
         t0 = time.perf_counter()
@@ -541,16 +561,32 @@ def run_layer_sweep(model, tok, model_id: str, w_stm: int = 256, episode_isolate
             model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        if not calib_info:
+            calib_info = {
+                "calib_mean_nll": sess.calib_mean_nll,
+                "calib_std_nll": sess.calib_std_nll,
+                "tau_write": sess.recommended_tau_write,
+                "tau_filler": sess.recommended_tau_filler,
+                "center_addr": sess.center_addr,
+            }
+            print(
+                f"  Backbone calibration: mean_nll={sess.calib_mean_nll:.3f} (std={sess.calib_std_nll:.2f}) -> "
+                f"tau_write={sess.recommended_tau_write:.2f}, tau_filler={sess.recommended_tau_filler:.2f}, "
+                f"center_addr={sess.center_addr}",
+                flush=True,
+            )
+        tw = sess.recommended_tau_write
+        tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
-        sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=2.2)
+        sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=0, static_beta=3.5, min_pop=12, tau_write=tw)
         for idx, (sub, rel, val) in enumerate(probe_facts):
             _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
             sess.core.set_episode(0)
             sess._h_ema = None
-            sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.2)
+            sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=tw)
         sess.core.set_episode(0)
         sess._h_ema = None
-        sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=2.8)
+        sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=tf)
 
         hits = 0
         nlls = []
@@ -579,17 +615,25 @@ def run_layer_sweep(model, tok, model_id: str, w_stm: int = 256, episode_isolate
         }
         results.append(rec)
         print(
-            f"  [{cname:16s}] taps={str(taps):32s} | slot={slot_b:4d}B | Acc={hits}/{len(probe_facts)} ({rec['acc']*100:5.1f}%) | "
+            f"  [{cname:18s}] taps={str(taps):42s} | slot={slot_b:4d}B | Acc={hits}/{len(probe_facts)} ({rec['acc']*100:5.1f}%) | "
             f"Mean NLL={mean_nll:6.3f} | {rec['wall_s']:.1f}s",
             flush=True,
         )
-        score = hits * 10.0 - mean_nll - 0.1 * len(taps)
+        score = hits * 10.0 - mean_nll - 0.08 * len(taps)
         if score > best_score:
             best_score = score
             best_cfg = taps
 
     print(f"  --> Selected best raw Pre-RoPE tap layers: {best_cfg}", flush=True)
-    return best_cfg, {"detect_ms": round(det_ms, 1), "min_layer": min_l, "ranked_layers": ranked[:12], "sweep": results}
+    return best_cfg, {
+        "detect_ms": round(det_ms, 1),
+        "min_layer": min_l,
+        "auto_90pct_mass_layers": auto_mass,
+        "auto_90pct_mass_cov": round(cov_mass, 4),
+        "calibration": calib_info,
+        "ranked_layers": ranked[:14],
+        "sweep": results,
+    }
 
 
 # ---------- Phase 1 (Q-K1): Long-Gap Buried Unseen Facts ----------
@@ -606,6 +650,8 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
         model_id, w_stm=w_stm, top_k=12,
         tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
+    cal_tw = sess_ref.recommended_tau_write
+    cal_tf = sess_ref.recommended_tau_filler
     floor_hits = 0
     floor_nlls = []
     ceil_hits = 0
@@ -632,6 +678,7 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
     sess_ref.core.close()
     _cleanup_device(dev)
 
+    print(f"  [Calibrated Surprise Cutoffs  ] tau_write={cal_tw:.2f} | tau_filler={cal_tf:.2f} | center_addr=True")
     print(f"  [Frozen W_stm={w_stm} Floor       ] Acc={floor_hits:2d}/{len(QK1_FACTS)} ({100*floor_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(floor_nlls):.3f} | Base Prose BPB={base_prose_bpb:.4f}")
     print(f"  [Frozen In-Span Ceiling       ] Acc={ceil_hits:2d}/{len(QK1_FACTS)} ({100*ceil_hits/len(QK1_FACTS):5.1f}%) | Mean NLL={np.mean(ceil_nlls):.3f}", flush=True)
 
@@ -643,16 +690,18 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
             tapped_layers=taps, use_post_rope_bug=use_post_rope_bug,
             pretrained_model=model, pretrained_tokenizer=tok,
         )
+        tw = sess.recommended_tau_write
+        tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
-        sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=1, static_beta=3.0, min_pop=12, tau_write=2.2)
+        sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=1, static_beta=3.0, min_pop=12, tau_write=tw)
         for idx, (sub, rel, val) in enumerate(QK1_FACTS):
             _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
             sess.core.set_episode(0)
             sess._h_ema = None
-            sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=2.5)
+            sess.prefill_tokens(build_filler_tokens(tok, 16, offset=idx), chunk_size=16, write_surprise=True, tau_write=round(tw * 1.12, 2))
         sess.core.set_episode(0)
         sess._h_ema = None
-        sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=2.8)
+        sess.prefill_tokens(filler, chunk_size=64, write_surprise=True, tau_write=tf)
 
         hits = 0
         fact_open = 0
@@ -715,14 +764,14 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
     res_post_rope = eval_adaptor_variant("Ablation: Post-RoPE Bug", use_post_rope_bug=True, collect_gens=False)
     res_adaptor   = eval_adaptor_variant("Adaptor-TM Raw Pre-RoPE (0-FP)", use_post_rope_bug=False, collect_gens=True)
 
-    # 3. Static FP32 Cosine-KV Non-Strawman Baseline
+    # 3. Static FP32 Cosine-KV Non-Strawman Baseline (using same calibrated tau_filler!)
     t0_cos = time.perf_counter()
     sess_cos = HFAdaptorSession(
         model_id, w_stm=w_stm, top_k=12,
         tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
     )
     cos_kv = StaticHFCosineKV(sess_cos, top_k=12, fixed_beta=2.5)
-    cos_kv.ingest_facts_and_filler(QK1_FACTS, filler, tau_write=2.8)
+    cos_kv.ingest_facts_and_filler(QK1_FACTS, filler, tau_write=sess_cos.recommended_tau_filler)
     cos_hits = 0
     cos_nlls = []
     for sub, rel, val in QK1_FACTS:
@@ -764,6 +813,8 @@ def run_qk1(model, tok, model_id: str, taps: list[int], w_stm: int = 256, gap_to
         "w_stm": w_stm,
         "tapped_layers": taps,
         "episode_isolate": episode_isolate,
+        "tau_write": cal_tw,
+        "tau_filler": cal_tf,
         "floor": {"fact_hits": floor_hits, "fact_total": len(QK1_FACTS), "fact_top1_acc": round(floor_hits / len(QK1_FACTS), 4), "fact_nll": round(float(np.mean(floor_nlls)), 4), "prose_bpb": round(base_prose_bpb, 4)},
         "ceiling": {"fact_hits": ceil_hits, "fact_total": len(QK1_FACTS), "fact_top1_acc": round(ceil_hits / len(QK1_FACTS), 4), "fact_nll": round(float(np.mean(ceil_nlls)), 4)},
         "post_rope_bug_ablation": res_post_rope,
@@ -787,10 +838,12 @@ def run_qk2(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
             model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        tw = sess.recommended_tau_write
+        tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(
             learn_gate=learn_gate, learn_route=learn_route, veto_enabled=0,
-            static_beta=static_beta, min_pop=12, tau_write=2.2,
+            static_beta=static_beta, min_pop=12, tau_write=tw,
         )
         # Ingest all 36 hostile near-collision distractors + 12 true facts + background prose
         for idx, (sub, rel, val) in enumerate(QK2_DISTRACTORS + QK1_FACTS):
@@ -798,12 +851,12 @@ def run_qk2(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
             seq = pf + vids + eids
             if episode_isolate:
                 sess.new_episode(reset_ema=True, reset_stm=False)
-            sess.prefill_tokens(seq, chunk_size=len(seq), write_surprise=True, tau_write=2.2)
+            sess.prefill_tokens(seq, chunk_size=len(seq), write_surprise=True, tau_write=tw)
             if idx % 4 == 3:
                 sess.reset_stm()
         sess.core.set_episode(0)
         sess._h_ema = None
-        sess.prefill_tokens(filler_bg, chunk_size=64, write_surprise=True, tau_write=2.8)
+        sess.prefill_tokens(filler_bg, chunk_size=64, write_surprise=True, tau_write=tf)
 
         # Online 1-bit counterfactual adaptation ONLY on facts[0:6] + disjoint CLEAN_PROSE_TRAIN
         if do_online_adapt:
@@ -889,38 +942,69 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
             model_id, w_stm=w_stm, top_k=12,
             tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
         )
+        tw = sess.recommended_tau_write
+        tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(
             learn_gate=learn_gate, learn_route=learn_route, veto_enabled=veto_enabled,
-            static_beta=2.5, min_pop=12, tau_write=2.2,
+            static_beta=2.5, min_pop=12, tau_write=tw,
             conflict_pop=48, conflict_harm=0.5, session_id=1,
         )
+        is_neural_veto = (veto_enabled == 1 and not use_entity_tags)
+        rev_ingest_diags: list[dict] = []
 
-        def ingest_session(sid: int, facts_list, prose_off: int):
+        def ingest_session(sid: int, facts_list, prose_off: int, track_reversals: bool = False):
             sess.core.set_session(sid)
             sess.reset_stm()
             for idx, (sub, rel, val) in enumerate(facts_list):
                 eh = fnv1a_32(sub) if use_entity_tags else 0
                 rh = fnv1a_32(rel) if use_entity_tags else 0
-                _ingest_fact_seq(
-                    sess, tok, sub, rel, val,
-                    episode_isolate=episode_isolate,
-                    entity_hash=eh, rel_hash=rh,
-                    probe_when_closed=True, probe_beta=3.0,
-                )
+                pf, vids, eids, _ = encode_fact_parts(tok, sub, rel, val)
+                seq = pf + vids + eids
+                if episode_isolate:
+                    sess.new_episode(reset_ema=True, reset_stm=False)
+                for j in range(len(seq)):
+                    tgt = seq[j + 1] if (j + 1 < len(seq)) else None
+                    is_val = (j == len(pf) - 1)
+                    out = sess.step(
+                        seq[j],
+                        target_id=tgt,
+                        learn=(tgt is not None),
+                        adapt_enabled=True,
+                        entity_hash=eh if is_val else 0,
+                        rel_hash=rh if is_val else 0,
+                        probe_when_closed=True,
+                        probe_beta=3.0,
+                    )
+                    if track_reversals and is_val and idx < len(QK3_APRIL_TO_DEC):
+                        d = sess.format_last_diag()
+                        rev_ingest_diags.append({
+                            "fact": f"{sub} {rel}",
+                            "new_val": val,
+                            "top1_pop": d["top1_pop"],
+                            "top2_pop": d["top2_pop"],
+                            "top8_pop": d["top8_pop"],
+                            "margin": d["top1_pop"] - d["top2_pop"],
+                            "peak": d["top1_pop"] - d["top8_pop"],
+                            "ret_tok": d["retrieved_tok"],
+                            "veto_fired": bool(out.fb_flags & 0x02),
+                            "nll_base": round(out.nll_base, 2),
+                            "nll_adapt": round(out.nll_adapt, 2),
+                        })
+                sess.pending_write = None
                 sess.core.set_episode(0)
                 sess._h_ema = None
-                sess.prefill_tokens(build_filler_tokens(tok, 24, offset=prose_off + idx), chunk_size=24, write_surprise=True, tau_write=2.8)
+                sess.prefill_tokens(build_filler_tokens(tok, 24, offset=prose_off + idx), chunk_size=24, write_surprise=True, tau_write=tf)
 
         # Sequential A -> B -> C (ZERO REPLAY!)
         ingest_session(1, april_facts, 0)
         ingest_session(2, QK3_DOM_B_FACTS, 3)
-        ingest_session(3, dec_reversals + QK3_DOM_C_FACTS, 6)
+        ingest_session(3, dec_reversals + QK3_DOM_C_FACTS, 6, track_reversals=is_neural_veto)
 
-        def eval_all(s_obj: HFAdaptorSession) -> tuple[int, int, int, int, list[dict]]:
+        def eval_all(s_obj: HFAdaptorSession, log_misses: bool = False) -> tuple[int, int, int, int, list[dict]]:
             dec_h = stale_h = domB_h = domC_h = 0
             gens = []
-            for sub, rel, old_v, new_v in QK3_APRIL_TO_DEC:
+            for ridx, (sub, rel, old_v, new_v) in enumerate(QK3_APRIL_TO_DEC):
                 s_obj.reset_stm()
                 _, old_ids, _, pq = encode_fact_parts(tok, sub, rel, old_v)
                 _, new_ids, _, _ = encode_fact_parts(tok, sub, rel, new_v)
@@ -931,6 +1015,23 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
                     dec_h += 1
                 elif o.top1_pred_adapt == old_ids[0]:
                     stale_h += 1
+                    if log_misses:
+                        d = s_obj.format_last_diag()
+                        ing = rev_ingest_diags[ridx] if ridx < len(rev_ingest_diags) else {}
+                        print(
+                            f"    [Q-K3 STALE SLIP] {sub} {rel}: predicted={old_v!r} instead of {new_v!r} | "
+                            f"ingest(pop={ing.get('top1_pop')},m={ing.get('margin')},pk={ing.get('peak')},veto={ing.get('veto_fired')},ret={ing.get('ret_tok')!r}) | "
+                            f"eval(pop={d['top1_pop']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
+                        )
+                elif log_misses:
+                    d = s_obj.format_last_diag()
+                    ing = rev_ingest_diags[ridx] if ridx < len(rev_ingest_diags) else {}
+                    pred_str = tok.decode([o.top1_pred_adapt])
+                    print(
+                        f"    [Q-K3 MISS] {sub} {rel}: predicted={pred_str!r} instead of {new_v!r} | "
+                        f"ingest(pop={ing.get('top1_pop')},m={ing.get('margin')},pk={ing.get('peak')},veto={ing.get('veto_fired')}) | "
+                        f"eval(pop={d['top1_pop']},ret={d['retrieved_tok']!r},beta={d['beta']:+.2f})"
+                    )
                 if len(gens) < 4:
                     g = s_obj.generate(f"Recall: {sub} {rel}", max_new_tokens=6, adapt_enabled=True)
                     gens.append({"prompt": f"Recall: {sub} {rel}", "old": old_v, "new": new_v, "gen": g.strip()})
@@ -952,7 +1053,7 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
                     domC_h += 1
             return dec_h, stale_h, domB_h, domC_h, gens
 
-        dec_h, stale_h, domB_h, domC_h, gens = eval_all(sess)
+        dec_h, stale_h, domB_h, domC_h, gens = eval_all(sess, log_misses=is_neural_veto)
         st = sess.core.stats()
 
         snap_verified = None
@@ -963,10 +1064,11 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
                 model_id, w_stm=w_stm, top_k=12,
                 tapped_layers=taps, pretrained_model=model, pretrained_tokenizer=tok,
             )
+            sess_fresh.core.set_episode_isolation(episode_isolate)
             sess_fresh.core.configure(
                 learn_gate=learn_gate, learn_route=learn_route, veto_enabled=veto_enabled,
-                static_beta=2.5, min_pop=12, tau_write=2.2,
-                conflict_pop=44, conflict_harm=0.5, session_id=3,
+                static_beta=2.5, min_pop=12, tau_write=tw,
+                conflict_pop=48, conflict_harm=0.5, session_id=3,
             )
             ok_load = sess_fresh.core.load(snap_path)
             d2, st2, b2, c2, _ = eval_all(sess_fresh)
@@ -997,6 +1099,8 @@ def run_qk3(model, tok, model_id: str, taps: list[int], w_stm: int = 256, episod
             "snapshot_parity_verified": snap_verified,
             "wall_s": round(wall, 1),
         }
+        if is_neural_veto:
+            res["reversal_ingest_diags"] = rev_ingest_diags
         print(
             f"  [{label:34s}] DecTruth={dec_h}/{len(QK3_APRIL_TO_DEC)} ({res['dec_updated_acc']*100:5.1f}%) | "
             f"StalePoison={stale_h}/{len(QK3_APRIL_TO_DEC)} ({res['stale_april_poison_rate']*100:4.1f}%) | "
@@ -1073,7 +1177,7 @@ def main() -> None:
     elif "best_tapped_layers" in report and report.get("model") == args.model and "0" not in want:
         best_taps = [int(x) for x in report["best_tapped_layers"]]
     elif "0" not in want:
-        best_taps, _ = detect_induction_layers(model, tok, n_tap_layers=6)
+        best_taps, _ = detect_induction_layers(model, tok, n_tap_layers=None, mass_threshold=0.90)
     else:
         best_taps = []
 
