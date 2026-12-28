@@ -970,11 +970,12 @@ def run_qk2(
             for j in range(len(eval_ids) - 1):
                 op = sess.step(eval_ids[j], target_id=eval_ids[j + 1], learn=False, adapt_enabled=True)
                 dq = sess.core.last_query_diag()
-                if j >= 8 and dq["beta_gate"] > -11.5:
+                if j >= 8 and dq["beta"] > -11.5:
+                    rtok = tok.decode([dq["top1_tok_id"]]) if dq.get("top1_tok_id", 0) > 0 else ""
                     fp_diag.append(
                         f"j={j} tok={tok.decode([eval_ids[j]])!r} pop1={dq['top1_pop']} "
-                        f"pk={dq['top1_pop']-dq['top8_pop']} br={dq['gate_branch']} "
-                        f"gv={dq['gate_vote']:+d} ev={dq['eff_gate_vote']:+d}"
+                        f"pk={dq['peak']} br={dq['gate_branch']}(+{dq['gate_pos_updates']}/-{dq['gate_neg_updates']}) "
+                        f"gv={dq['gate_vote']:+d} ev={dq['eff_gate_vote']:+d} ret={rtok!r}"
                     )
                     if len(fp_diag) >= 3:
                         break

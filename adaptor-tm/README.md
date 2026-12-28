@@ -62,32 +62,32 @@ Frozen Transformer Backbone (eval(), requires_grad=False, SHA-256 locked)
 
 `1.5B` and `7B` evaluated in `bfloat16` on an RTX 5070 Ti (`W_stm=256`, **`gap=4,096`** buried tokens); `0.5B` evaluated on CPU FP32 (`W_stm=256`, `gap=1,024`). Zero learned bridge weights; zero backbone parameter updates.
 
-### Q-K1 — `12` Strictly Unseen Buried Facts Past `W_stm=256` (`gap=4,096` on `1.5B`/`7B`, `gap=1,024` on `0.5B`)
+### Q-K1 — `12` Strictly Unseen Buried Facts Past `W_stm=256` (`ingest_pos=131K`, `gap=4,096` on `1.5B`/`7B`, `gap=1,024` on `0.5B`)
 
-| Backbone (100% Frozen) | Frozen Floor (`W_stm=256`) | Frozen In-Span Ceiling | Static FP32 Cosine-KV (`+2.5`) | Ablation: Post-RoPE Bug | **`Adaptor-TM v4` (`VPrefix-INT8`, `0-FP`)** | Clean Prose ΔBPB (`P_open`) | INT8 KV RAM (Slots) | CPU Query |
+| Backbone (100% Frozen) | Frozen Floor (`W_stm=256`) | Frozen In-Span Ceiling | Static FP32 Cosine-KV (`+2.5`) | Ablation: Post-RoPE Bug (`pos=131K`) | **`Adaptor-TM v4` (`VPrefix-INT8`, `0-FP`)** | Clean Prose ΔBPB (`P_open`) | INT8 KV RAM (Slots) | CPU Query |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`Qwen2.5-0.5B`** (`494M`, `pos=131K`) | `0/12` (`10.375`) | `12/12` (`0.221`) | `3/12` (`3.655`) | **`1/12` (`7.704`)** | **`11/12` (`91.7%`, `0.136` NLL)** | **`+0.0000`** (`0.0%`) | `7.5 MiB` (`668`) | `27.1 µs` |
-| **`Qwen2.5-1.5B`** (`1.54B`, `pos=2K`) | `0/12` (`11.093`) | `11/12` (`0.706`) | `3/12` (`3.233`) | `10/12` (`0.852`)* | **`12/12` (`100.0%`, `0.036` NLL)** | **`+0.0000`** (`0.0%`) | `60.0 MiB` (`2,239`) | `18.4 µs` |
-| **`Qwen2.5-7B`** (`7.62B`, `pos=2K`) | `0/12` (`10.753`) | `12/12` (`0.158`) | `3/12` (`2.903`) | `12/12` (`0.079`)* | **`12/12` (`100.0%`, `0.134` NLL)** | **`+0.0000`** (`0.0%`) | `120.1 MiB` (`1,885`) | `15.9 µs` |
+| **`Qwen2.5-0.5B`** (`494M`, CPU) | `0/12` (`10.375`) | `12/12` (`0.221`) | `3/12` (`3.655`) | **`1/12` (`7.704`)** | **`11/12` (`91.7%`, `0.136` NLL)** | **`+0.0000`** (`0.0%`) | `7.5 MiB` (`668`) | `27.1 µs` |
+| **`Qwen2.5-1.5B`** (`1.54B`, M5 Pro BF16) | `0/12` (`11.059`) | `11/12` (`0.664`) | `4/12` (`3.002`) | **`4/12` (`4.531`)** | **`12/12` (`100.0%`, `0.056` NLL)** | **`+0.0000`** (`0.0%`) | `60.0 MiB` (`2,229`) | **`9.5 µs`** |
+| **`Qwen2.5-7B`** (`7.62B`, M5 Pro BF16) | `0/12` (`10.736`) | `12/12` (`0.163`) | `3/12` (`2.932`) | **`0/12` (`6.616`)** | **`12/12` (`100.0%`, `0.113` NLL)** | **`+0.0000`** (`0.0%`) | `119.6 MiB` (`1,889`) | **`8.2 µs`** |
 
-*(At `pos=0` prior to warm-up, `0.5B` hit `12/12 (0.043)` and `7B` hit `12/12 (0.106)` vs Post-RoPE `11/12 (0.743)`; see [Honest Audit Notes](#honest-audit-notes) for the `Qwen2.5` `rope_theta = 1,000,000` cross-session position sweep up to `pos = 131K`, now wired directly into `qwen25_acid_test.py`.)*
+*(Also cross-verified on RTX 5070 Ti CUDA BF16: `7B` `12/12 (0.106–0.134 NLL)`, `1.5B` `12/12 (0.036–0.104 NLL)`, both `+0.0000` prose ΔBPB / `0.0%` false-open; `FP_ASM=0` audited on both Linux `x86_64` `gcc`/`clang` and macOS `arm64` `clang`.)*
 
-- **Beats Each Model's Own In-Span Ceiling:** Across all three scales (`0.5B`, `1.5B`, `7B`), `Adaptor-TM v4` delivers lower fact NLL than feeding the exact same facts inside the frozen model's own context window (`0.136` vs `0.221` on `0.5B`; `0.036` vs `0.706` on `1.5B`; `0.134` vs `0.158` on `7B`), while touching **`0.0%`** of clean prose tokens (**`+0.0000` ΔBPB**).
+- **Beats Each Model's Own In-Span Ceiling & Crushes Post-RoPE (`58×–81×` Lower NLL):** Across all three scales (`0.5B`, `1.5B`, `7B`), `Adaptor-TM v4` delivers lower fact NLL than feeding the exact same facts inside the frozen model's own context window (`0.136` vs `0.221` on `0.5B`; `0.056` vs `0.664` on `1.5B`; `0.113` vs `0.163` on `7B`), while touching **`0.0%`** of clean prose tokens (**`+0.0000` ΔBPB**). At the identical `pos=131K` cross-session cursor, `Ablation: Post-RoPE Bug` collapses to **`0/12 (0.0%, 6.616 NLL)` on `7B`** and **`4/12 (33.3%, 4.531 NLL)` on `1.5B`**.
 - **Real `Qwen2.5-7B` Greedy English Generations (`4,096+` Tokens Past `W_stm=256`, 100% Frozen):**
   - `"Recall: Project Kestrel uses database"` → Base: `"technology to store and retrieve information about the"` | **`Adaptor-TM`:** **`"DuckDB."`**
   - `"Recall: Analyst Marisol lives in"` → Base: `"a city with a population of 1"` | **`Adaptor-TM`:** **`"Reykjavik."`**
   - `"Recall: Vault Calypso assigned code"` → Base: `"1234567"` | **`Adaptor-TM`:** **`"terracotta."`**
   - `"Recall: Squad Torrens reports to"` → Base: `"the 1st Battalion, 1"` | **`Adaptor-TM`:** **`"Nadia."`**
   - `"Recall: Facility Halcyon runs on"` → Base: `"a 12-hour clock."` | **`Adaptor-TM`:** **`"FreeBSD."`**
-  - `"Recall: Cluster Verbena located in"` → Base: `"the center of the garden is a perennial"` | **`Adaptor-TM`:** **`"Ljubljana."`**
+  - `"Recall: Cluster Verbena located in"` → Base: `"the center of the garden is a great"` | **`Adaptor-TM`:** **`"Ljubljana."`**
 
 ### Q-K2 — Hostile Bank (`36` Near-Collision Distractors + `12` Facts + Clean Prose Restraint)
 
 | Backbone | Static `vpopcntq` (`beta=0..+3`) Prose ΔBPB (`P_open`) | **`Adaptor-TM v4` Held-Out (6)** | **`Adaptor-TM v4` All-12** | **`Adaptor-TM v4` Prose ΔBPB (`P_open`)** |
 |---|---:|---:|---:|---:|
 | **`Qwen2.5-0.5B`** *(verified)* | `+1.4665 .. +1.5532` (`100.0%`) | **`6/6` (`100.0%`, `0.041` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
-| **`Qwen2.5-7B`** *(verified)* | `+0.2347 .. +0.3501` (`100.0%`) | **`6/6` (`100.0%`, `0.052` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
-| **`Qwen2.5-1.5B`** *(pre `floor_v` fix†)* | `+0.6639 .. +1.3376` (`100.0%`) | **`6/6` (`100.0%`, `0.100` NLL)** | **`12/12` (`100.0%`)** | `+0.2738` (`13.0%`)† |
+| **`Qwen2.5-7B`** *(RTX 5070 Ti & M5 Pro)* | `+0.2347 .. +0.4141` (`100.0%`) | **`6/6` (`100.0%`, `0.052–0.151` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
+| **`Qwen2.5-1.5B`** *(pending diagnostic†)* | `+0.3360 .. +0.5705` (`100.0%`) | **`6/6` (`100.0%`, `0.100` NLL)** | **`12/12` (`100.0%`)** | `+0.2738` (`13.0%`)† |
 
 *(†See [Honest Audit Notes](#honest-audit-notes) below: `7B Q-K2` dropped from `P=81.5% (+0.0274)` straight to **`P=0.0% (+0.0000)`**; `1.5B`'s single-sentence false open (`13.0%`) was isolated to the `floor_v` override in `adaptor_core.c` and tightened so borderline prose can no longer override a negative learned `GateTM` vote.)*
 
