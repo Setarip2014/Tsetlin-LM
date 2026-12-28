@@ -737,6 +737,12 @@ def run_qk1(
         tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=1, static_beta=3.0, min_pop=12, tau_write=tw)
+        # Advance stream mid-conversation (~2048t) before facts arrive so Post-RoPE keys carry realistic
+        # mid-stream absolute positions (exposing true rotary phase drift cleanly without artificial pos~0 bias!)
+        lead_len = min(gap_tokens, 2048)
+        if lead_len > 0:
+            sess.prefill_tokens(build_filler_tokens(tok, lead_len, offset=9), chunk_size=64, write_surprise=False)
+            sess._h_ema = None
         for idx, (sub, rel, val) in enumerate(QK1_FACTS):
             _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
             sess.finalize_episode()

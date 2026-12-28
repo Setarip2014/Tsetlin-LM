@@ -1510,7 +1510,10 @@ int adaptor_query(
             int floor_v = 4 + ((peak > pk_th) ? (peak - pk_th) : 0) + ((top1_pop > op_th) ? ((top1_pop - op_th) >> 2) : 0);
             if (eff_vote < floor_v) eff_vote = floor_v;
         }
-        if (eff_vote < 0) {
+        /* Calibrated clean-prose noise floor: never open on diffuse sub-threshold prose overlaps */
+        int below_noise_floor = (top1_pop < op_th ||
+                                 (peak < pk_th && top1_pop < op_th + 12 && n_cand > 1)) ? 1 : 0;
+        if (eff_vote <= 0 || below_noise_floor) {
             beta_q4 = AD_BETA_SILENT_Q4;
             ctx->gate_close_count++;
         } else {

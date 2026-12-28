@@ -1502,7 +1502,7 @@ class HFAdaptorSession:
                 diag_q = self.core.last_query_diag() if n_ret > 0 else {}
                 ret_ep = int(diag_q.get("top1_episode_id", 0))
                 run_ad = (n_ret > 0 and beta_gate > -11.5)
-                do_probe = (learn and probe_when_closed and n_ret > 0 and beta_gate <= -11.5 and top1_pop >= 20)
+                do_probe = (learn and probe_when_closed and n_ret > 0 and beta_gate <= -11.5 and top1_pop >= 12)
                 if run_ad or do_probe:
                     ep_kv = self._unpack_episode_kv(ret_ep)
                     if ep_kv is not None and len(self._clause_toks) >= 2:
