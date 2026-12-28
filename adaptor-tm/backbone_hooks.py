@@ -1376,7 +1376,7 @@ class HFAdaptorSession:
             ch = tok_ids[idx : min(n_tok, idx + eff_cs)]
             T = len(ch)
             ep_id = explicit_ep if (explicit_ep > 0 and idx == 0) else (self.core.next_episode() if write_surprise else 0)
-            if write_surprise and ep_id > 0:
+            if write_surprise and explicit_ep > 0 and idx == 0:
                 self._h_ema = None
             pos_start = self.pos
             x = self.model.model.embed_tokens(torch.tensor([ch], device=self.device, dtype=torch.long))
@@ -1582,7 +1582,7 @@ class HFAdaptorSession:
         ret_ep = 0
         ep_kv = None
         gate_open = False
-        if adapt_enabled:
+        if adapt_enabled and len(self._clause_toks) >= 3:
             ret_ids, _, _, _, beta_gate, top1_pop = self.core.query(b_l, top_k=self.top_k)
             n_ret = int(len(ret_ids))
             if n_ret > 0 and beta_gate > -11.5:
