@@ -90,6 +90,27 @@ typedef struct {
 
 typedef char _chk_adapt_meta_size[(sizeof(AdaptMeta) == 16) ? 1 : -1];
 
+/* Packed 16-Byte Provenance & Hardware-Speed ACL Guard (lazily allocated on demand) */
+typedef struct {
+    uint64_t acl_mask;      /* 8 B: required role bits (0 = public; user must hold ALL bits) */
+    uint32_t tenant_id;     /* 4 B: 0 = global/shared; >0 = strictly isolated to matching tenant */
+    uint32_t doc_page;      /* 4 B: (doc_id << 12) | (page_num & 0xFFFU) — 1M docs x 4096 pages */
+} AdaptProv;
+
+typedef char _chk_adapt_prov_size[(sizeof(AdaptProv) == 16) ? 1 : -1];
+
+static inline uint32_t ad_pack_doc_page(uint32_t doc_id, uint32_t page_num) {
+    return ((doc_id & 0xFFFFFU) << 12) | (page_num & 0xFFFU);
+}
+static inline uint32_t ad_unpack_doc_id(uint32_t dp) { return (dp >> 12) & 0xFFFFFU; }
+static inline uint32_t ad_unpack_page(uint32_t dp)   { return dp & 0xFFFU; }
+static inline int ad_acl_allows(const AdaptProv *prov, uint32_t sid, uint32_t q_tenant, uint64_t q_role_mask) {
+    uint32_t st = prov[sid].tenant_id;
+    if (st != 0U && st != q_tenant) return 0;
+    if ((prov[sid].acl_mask & ~q_role_mask) != 0ULL) return 0;
+    return 1;
+}
+
 /* ---------- Public Stats Struct (Fixed-Width Integer Only) ---------- */
 
 typedef struct {
@@ -419,6 +440,7 @@ typedef struct {
     uint8_t    *kv_slab;        /* [cap * kv_bytes] cold INT8 KV payloads + scales */
     uint32_t   *episode_ids;    /* [cap] 4 B episode/turn boundary tag (0 = untagged background) */
     uint32_t   *slot_tok_ids;   /* [cap] 4 B optional written token ID for O(1) diagnostics */
+    AdaptProv  *prov;           /* [cap] Optional 16 B ACL/tenant/doc/page provenance (lazy) */
 
     uint32_t    n_slots;
     uint32_t    n_active;
@@ -488,6 +510,23 @@ typedef struct {
     uint32_t    episode_id;         /* Current write episode boundary ID (0 = untagged stream) */
     int32_t     episode_isolate;    /* 1 = restrict Top-k retrieval to winning tagged episode_id */
 
+    /* Hardware-Speed 0-FP ACL / Multi-Tenant & Provenance State */
+    uint32_t    write_tenant_id;    /* Tenant stamped on subsequent writes (0 = global) */
+    uint64_t    write_acl_mask;     /* Required permission bitmask on writes (0 = public) */
+    uint32_t    write_doc_id;       /* Document ID stamped on subsequent writes (20-bit) */
+    uint32_t    write_page_num;     /* Page number stamped on subsequent writes (12-bit) */
+    uint32_t    query_tenant_id;    /* Active query caller tenant ID */
+    uint64_t    query_role_mask;    /* Active query caller held permission bitmask */
+    int32_t     enforce_acl;        /* 1 = hard C99 ACL filtering inside Stage-A scan */
+    uint64_t    acl_blocked_count;  /* Count of unauthorized candidate slots filtered in C99 */
+
+    /* Cached distinct Top-8 episodes from last query (zero extra scan cost!) */
+    int32_t     last_n_eps;
+    uint32_t    last_ep_ids[8];
+    int32_t     last_ep_pops[8];
+    int32_t     last_ep_scores[8];
+    uint32_t    last_ep_sids[8];
+
     /* Stats & RNG */
     uint64_t    rng;
     uint64_t    queries;
@@ -514,6 +553,12 @@ static void *ad_xcalloc(size_t n, size_t sz) {
         return NULL;
     }
     return p;
+}
+
+static int ad_ensure_prov(AdaptCtx *ctx) {
+    if (ctx->prov) return 0;
+    ctx->prov = (AdaptProv *)ad_xcalloc(ctx->cap ? ctx->cap : 1024U, sizeof(AdaptProv));
+    return ctx->prov ? 0 : -1;
 }
 
 static int ad_ent_ht_grow(AdaptCtx *ctx, uint32_t new_cap) {
@@ -594,6 +639,15 @@ static int ad_arena_grow(AdaptCtx *ctx, uint32_t new_cap) {
     uint32_t *ntok = (uint32_t *)realloc(ctx->slot_tok_ids, (size_t)new_cap * sizeof(uint32_t));
     if (!ntok) return -1;
     ctx->slot_tok_ids = ntok;
+
+    if (ctx->prov) {
+        AdaptProv *npv = (AdaptProv *)realloc(ctx->prov, (size_t)new_cap * sizeof(AdaptProv));
+        if (!npv) return -1;
+        if (new_cap > ctx->cap) {
+            memset(npv + ctx->cap, 0, (size_t)(new_cap - ctx->cap) * sizeof(AdaptProv));
+        }
+        ctx->prov = npv;
+    }
 
     if (ctx->kv_bytes > 0) {
         uint8_t *nkv = (uint8_t *)realloc(ctx->kv_slab, (size_t)new_cap * (size_t)ctx->kv_bytes);
@@ -994,12 +1048,91 @@ void adaptor_destroy(void *ptr) {
     free(ctx->meta);
     free(ctx->episode_ids);
     free(ctx->slot_tok_ids);
+    free(ctx->prov);
     free(ctx->kv_slab);
     free(ctx->ent_ht);
     free(ctx->lsh_head);
     free(ctx->lsh_chunks);
     free(ctx->lsh_seen);
     free(ctx);
+}
+
+void adaptor_set_write_provenance(
+    void *ptr, uint32_t tenant_id, uint64_t acl_mask, uint32_t doc_id, uint32_t page_num
+) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (tenant_id != 0U || acl_mask != 0ULL || doc_id != 0U || page_num != 0U) {
+        (void)ad_ensure_prov(ctx);
+    }
+    ctx->write_tenant_id = tenant_id;
+    ctx->write_acl_mask  = acl_mask;
+    ctx->write_doc_id    = doc_id;
+    ctx->write_page_num  = page_num;
+}
+
+void adaptor_set_query_acl(
+    void *ptr, uint32_t tenant_id, uint64_t user_role_mask, int32_t enforce_acl
+) {
+    if (!ptr) return;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (enforce_acl) (void)ad_ensure_prov(ctx);
+    ctx->query_tenant_id = tenant_id;
+    ctx->query_role_mask = user_role_mask;
+    ctx->enforce_acl     = enforce_acl ? 1 : 0;
+}
+
+int adaptor_get_slot_provenance(
+    void *ptr,
+    uint32_t slot_id,
+    uint32_t *out_tenant,
+    uint64_t *out_acl,
+    uint32_t *out_doc_id,
+    uint32_t *out_page,
+    uint32_t *out_episode_id
+) {
+    if (!ptr) return -1;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (slot_id >= ctx->n_slots) return -1;
+    if (ctx->prov) {
+        if (out_tenant) *out_tenant = ctx->prov[slot_id].tenant_id;
+        if (out_acl)    *out_acl    = ctx->prov[slot_id].acl_mask;
+        if (out_doc_id) *out_doc_id = ad_unpack_doc_id(ctx->prov[slot_id].doc_page);
+        if (out_page)   *out_page   = ad_unpack_page(ctx->prov[slot_id].doc_page);
+    } else {
+        if (out_tenant) *out_tenant = 0U;
+        if (out_acl)    *out_acl    = 0ULL;
+        if (out_doc_id) *out_doc_id = 0U;
+        if (out_page)   *out_page   = 0U;
+    }
+    if (out_episode_id) *out_episode_id = ctx->episode_ids ? ctx->episode_ids[slot_id] : 0U;
+    return 0;
+}
+
+int adaptor_last_top_episodes(
+    void *ptr,
+    int max_eps,
+    uint32_t *out_eps,
+    int32_t *out_pops,
+    int32_t *out_scores,
+    uint32_t *out_sids,
+    uint32_t *out_docs,
+    uint32_t *out_pages
+) {
+    if (!ptr || max_eps <= 0) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    int n = ctx->last_n_eps;
+    if (n > max_eps) n = max_eps;
+    for (int i = 0; i < n; i++) {
+        uint32_t sid = ctx->last_ep_sids[i];
+        if (out_eps)    out_eps[i]    = ctx->last_ep_ids[i];
+        if (out_pops)   out_pops[i]   = ctx->last_ep_pops[i];
+        if (out_scores) out_scores[i] = ctx->last_ep_scores[i];
+        if (out_sids)   out_sids[i]   = sid;
+        if (out_docs)   out_docs[i]   = (ctx->prov && sid < ctx->n_slots) ? ad_unpack_doc_id(ctx->prov[sid].doc_page) : 0U;
+        if (out_pages)  out_pages[i]  = (ctx->prov && sid < ctx->n_slots) ? ad_unpack_page(ctx->prov[sid].doc_page) : 0U;
+    }
+    return n;
 }
 
 void adaptor_set_lsh(void *ptr, uint32_t threshold) {
@@ -1180,6 +1313,34 @@ int adaptor_retract_entity(void *ptr, uint32_t entity_hash, uint32_t rel_hash) {
     return retracted;
 }
 
+int adaptor_retract_doc(void *ptr, uint32_t doc_id) {
+    if (!ptr || doc_id == 0U) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (!ctx->prov) return 0;
+    int retracted = 0;
+    for (uint32_t i = 0; i < ctx->n_slots; i++) {
+        if (ctx->active_flags[i] && ad_unpack_doc_id(ctx->prov[i].doc_page) == doc_id) {
+            adaptor_retract_slot(ctx, i);
+            retracted++;
+        }
+    }
+    return retracted;
+}
+
+int adaptor_retract_episode(void *ptr, uint32_t episode_id) {
+    if (!ptr || episode_id == 0U) return 0;
+    AdaptCtx *ctx = (AdaptCtx *)ptr;
+    if (!ctx->episode_ids) return 0;
+    int retracted = 0;
+    for (uint32_t i = 0; i < ctx->n_slots; i++) {
+        if (ctx->active_flags[i] && ctx->episode_ids[i] == episode_id) {
+            adaptor_retract_slot(ctx, i);
+            retracted++;
+        }
+    }
+    return retracted;
+}
+
 /* ---------- Core Query: Stage-A vpopcntq/LSH Scan + Stage-B RouteTM + GateTM + Zero-Copy Gather ---------- */
 
 typedef struct {
@@ -1262,6 +1423,7 @@ int adaptor_query(
         ctx->last_top8_pop = 0;
         ctx->last_n_cand = 0;
         ctx->last_n_ret = 0;
+        ctx->last_n_eps = 0;
         ctx->last_gate_vote = 0;
         ctx->last_eff_gate_vote = 0;
         ctx->last_gate_branch = 0;
@@ -1281,9 +1443,13 @@ int adaptor_query(
     int min_in_pool = ctx->min_pop;
     int min_pos = 0;
     uint64_t scanned = 0;
+    uint64_t acl_blocked = 0;
 
-    const uint64_t *kb = ctx->key_bin;
-    const uint8_t  *af = ctx->active_flags;
+    const uint64_t  *kb = ctx->key_bin;
+    const uint8_t   *af = ctx->active_flags;
+    const AdaptProv *pv = (ctx->enforce_acl && ctx->prov) ? ctx->prov : NULL;
+    uint32_t q_tenant   = ctx->query_tenant_id;
+    uint64_t q_rmask    = ctx->query_role_mask;
 
     /* Copy query into local registers/stack for tightest loop */
     uint64_t q0  = b_l[0],  q1  = b_l[1],  q2  = b_l[2],  q3  = b_l[3];
@@ -1328,6 +1494,10 @@ int adaptor_query(
                     uint32_t sid = ch->sids[e];
                     if (!af[sid] || seen[sid] == gen) continue;
                     seen[sid] = gen;
+                    if (pv && !ad_acl_allows(pv, sid, q_tenant, q_rmask)) {
+                        acl_blocked++;
+                        continue;
+                    }
                     hits[nh++] = sid;
                     const uint64_t *kp = kb + ((size_t)sid << 4);
                     __builtin_prefetch(kp, 0, 0);
@@ -1361,6 +1531,10 @@ int adaptor_query(
     } else {
         for (uint32_t i = 0; i < n; i++) {
             if (!af[i]) continue;
+            if (pv && !ad_acl_allows(pv, i, q_tenant, q_rmask)) {
+                acl_blocked++;
+                continue;
+            }
             scanned++;
             const uint64_t *k = kb + ((size_t)i << 4);
             int pop = __builtin_popcountll(q0  & k[0])  + __builtin_popcountll(q1  & k[1])  +
@@ -1376,6 +1550,7 @@ int adaptor_query(
         }
     }
     ctx->last_candidates_scanned = scanned;
+    ctx->acl_blocked_count += acl_blocked;
 
     if (n_cand == 0) {
         if (out_beta_q4) *out_beta_q4 = AD_BETA_SILENT_Q4;
@@ -1386,6 +1561,7 @@ int adaptor_query(
         ctx->last_top8_pop = 0;
         ctx->last_n_cand = 0;
         ctx->last_n_ret = 0;
+        ctx->last_n_eps = 0;
         ctx->last_gate_vote = 0;
         ctx->last_eff_gate_vote = 0;
         ctx->last_gate_branch = 0;
@@ -1418,8 +1594,8 @@ int adaptor_query(
         }
     }
 
-    /* Sort full shortlist when episode isolation is active on a tagged top1; else partial sort Top-k */
-    int need_sort = (top_k > 8) ? top_k : 8;
+    /* Partial sort shortlist (enough to fill Top-k + distinct Top-8 episodes cleanly) */
+    int need_sort = (top_k > 16) ? top_k : 16;
     if (need_sort > n_cand) need_sort = n_cand;
     for (int i = 0; i < need_sort; i++) {
         int best = i;
@@ -1435,6 +1611,28 @@ int adaptor_query(
             pool[best] = tmp;
         }
     }
+
+    /* Cache distinct Top-8 episodes (deduplicated by episode_id, strictly 0-FP) */
+    int n_eps = 0;
+    if (ctx->episode_ids) {
+        for (int i = 0; i < need_sort && n_eps < 8; i++) {
+            uint32_t sid = pool[i].id;
+            uint32_t eid = ctx->episode_ids[sid];
+            if (eid == 0U) continue;
+            int dup = 0;
+            for (int e = 0; e < n_eps; e++) {
+                if (ctx->last_ep_ids[e] == eid) { dup = 1; break; }
+            }
+            if (!dup) {
+                ctx->last_ep_ids[n_eps]    = eid;
+                ctx->last_ep_pops[n_eps]   = pool[i].pop;
+                ctx->last_ep_scores[n_eps] = pool[i].rscore;
+                ctx->last_ep_sids[n_eps]   = sid;
+                n_eps++;
+            }
+        }
+    }
+    ctx->last_n_eps = n_eps;
 
     uint32_t top1_id = pool[0].id;
     int top1_pop = pool[0].pop;
@@ -1842,6 +2040,11 @@ uint32_t adaptor_write(
     ctx->meta[sid].session_id  = ctx->session_id;
     if (ctx->episode_ids)  ctx->episode_ids[sid]  = ctx->episode_id;
     if (ctx->slot_tok_ids) ctx->slot_tok_ids[sid] = 0U;
+    if (ctx->prov) {
+        ctx->prov[sid].acl_mask  = ctx->write_acl_mask;
+        ctx->prov[sid].tenant_id = ctx->write_tenant_id;
+        ctx->prov[sid].doc_page  = ad_pack_doc_page(ctx->write_doc_id, ctx->write_page_num);
+    }
 
     if (kv_payload && ctx->kv_bytes > 0) {
         memcpy(ctx->kv_slab + (size_t)sid * (size_t)ctx->kv_bytes, kv_payload, (size_t)ctx->kv_bytes);
@@ -1881,10 +2084,11 @@ void adaptor_stats(void *ptr, AdaptStats *out) {
            (uint64_t)ctx->lsh_n_chunks * sizeof(LshChunk) +
            (uint64_t)ctx->cap * sizeof(uint16_t))
         : 0ULL;
+    uint64_t prov_bytes    = ctx->prov ? ((uint64_t)ctx->n_slots * sizeof(AdaptProv)) : 0ULL;
     out->total_arena_bytes = (uint64_t)ctx->n_slots *
                              (AD_WORDS_U64 * sizeof(uint64_t) + 1ULL + sizeof(AdaptMeta) +
                               2ULL * sizeof(uint32_t) + (uint64_t)ctx->kv_bytes) +
-                             out->lsh_index_bytes;
+                             prov_bytes + out->lsh_index_bytes;
     out->queries           = ctx->queries;
     out->total_query_ns    = ctx->total_query_ns;
     out->last_query_ns     = ctx->last_query_ns;
@@ -1936,7 +2140,7 @@ int adaptor_save(void *ptr, const char *path) {
     AdaptSnapHdr hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic       = AD_SNAP_MAGIC;
-    hdr.version     = 3;
+    hdr.version     = 4;
     hdr.n_slots     = ctx->n_slots;
     hdr.n_active    = ctx->n_active;
     hdr.n_retracted = ctx->n_retracted;
@@ -1977,6 +2181,12 @@ int adaptor_save(void *ptr, const char *path) {
     v3.gate_peak_floor = ctx->gate_peak_floor;
     v3.min_pop         = ctx->min_pop;
     if (ok && fwrite(&v3, sizeof(v3), 1, fp) != 1) ok = 0;
+    /* ADT1 v4 extension: optional ACL/multi-tenant/doc provenance array */
+    uint32_t has_prov = (ctx->prov != NULL) ? 1U : 0U;
+    if (ok && fwrite(&has_prov, sizeof(uint32_t), 1, fp) != 1) ok = 0;
+    if (ok && has_prov && ctx->n_slots > 0) {
+        if (fwrite(ctx->prov, sizeof(AdaptProv), ctx->n_slots, fp) != ctx->n_slots) ok = 0;
+    }
     fclose(fp);
     return ok ? 0 : -1;
 }
@@ -2029,6 +2239,16 @@ int adaptor_load(void *ptr, const char *path) {
                 if (v3.gate_open_pop > 0)   ctx->gate_open_pop   = ad_clamp32(v3.gate_open_pop, 16, 48);
                 if (v3.gate_peak_floor > 0) ctx->gate_peak_floor = ad_clamp32(v3.gate_peak_floor, 6, 24);
                 if (v3.min_pop > 0)         ctx->min_pop         = ad_clamp32(v3.min_pop, 1, 64);
+            }
+        }
+        if (ok && hdr.version >= 4U) {
+            uint32_t has_prov = 0U;
+            if (fread(&has_prov, sizeof(uint32_t), 1, fp) != 1) ok = 0;
+            if (ok && has_prov) {
+                if (ad_ensure_prov(ctx) != 0) ok = 0;
+                if (ok && hdr.n_slots > 0) {
+                    if (fread(ctx->prov, sizeof(AdaptProv), hdr.n_slots, fp) != hdr.n_slots) ok = 0;
+                }
             }
         }
     } else if (ok && hdr.n_slots > 0) {
@@ -2106,17 +2326,21 @@ int main(int argc, char **argv) {
     uint32_t max_slots = 1000000U;
     uint32_t lsh_th = AD_LSH_DEFAULT_TH;
     int recall_audit = 1;
+    int acl_audit = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--kv-bytes") == 0 && i + 1 < argc) kv_bytes = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) top_k = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-slots") == 0 && i + 1 < argc) max_slots = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--lsh-th") == 0 && i + 1 < argc) lsh_th = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--lsh") == 0 && i + 1 < argc) lsh_th = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--recall-audit") == 0 && i + 1 < argc) recall_audit = atoi(argv[++i]);
         else if (strcmp(argv[i], "--no-recall") == 0) recall_audit = 0;
+        else if (strcmp(argv[i], "--acl-audit") == 0 && i + 1 < argc) acl_audit = atoi(argv[++i]);
     }
 
     printf("==================================================================================\n");
-    printf("  Adaptor-TM K4 Cold-RAM Scaling Bench (0-FP C99, kv_bytes=%u, top_k=%d, lsh_th=%u)\n",
-           kv_bytes, top_k, lsh_th);
+    printf("  Adaptor-TM K4 Cold-RAM Scaling Bench (0-FP C99, kv_bytes=%u, top_k=%d, lsh_th=%u, acl=%d)\n",
+           kv_bytes, top_k, lsh_th, acl_audit);
     printf("==================================================================================\n");
 
     const uint32_t tiers[] = { 1000U, 10000U, 100000U, 1000000U, 5000000U };
@@ -2152,6 +2376,11 @@ int main(int argc, char **argv) {
             } else {
                 gen_sparse64(key, &rng);
             }
+            if (acl_audit) {
+                uint32_t tid = 1U + (cur & 3U);
+                uint64_t am  = ((cur & 15U) < 4U) ? 0ULL : (1ULL << ((cur >> 2) & 3U));
+                adaptor_set_write_provenance(ctx, tid, am, 1U + (cur >> 4), 1U + (cur & 15U));
+            }
             dummy_kv[0] = (uint8_t)(cur & 0xFFU);
             adaptor_write(ctx, key, dummy_kv, 0, 0, 0);
             cur++;
@@ -2159,6 +2388,7 @@ int main(int argc, char **argv) {
         uint64_t tw_ms = (ad_now_ns() - tw0) / 1000000ULL;
 
         int n_q = (target >= 1000000U) ? 80 : ((target >= 100000U) ? 200 : 1000);
+        if (acl_audit) adaptor_set_query_acl(ctx, 1U, ~0ULL, 0);
         for (int q = 0; q < 8; q++) {
             int nr = adaptor_query(ctx, needles[q & 63], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
             sink += (uint64_t)nr + (uint64_t)out_kv[0];
@@ -2188,6 +2418,42 @@ int main(int argc, char **argv) {
                (unsigned long long)(us_x10 % 10ULL),
                top1_pop,
                (unsigned long long)tw_ms);
+    }
+
+    if (acl_audit && cur >= 1000U) {
+        printf("\n--- Hard 0-FP Multi-Tenant & Role-ACL Security Audit at %u slots ---\n", cur);
+        int auth_hits = 0, role_leaks = 0, role_tested = 0, tenant_leaks = 0;
+        uint64_t tq0 = ad_now_ns();
+        for (uint32_t nid = 0; nid < 64U; nid++) {
+            uint32_t tid = 1U + (nid & 3U);
+            uint64_t am  = ((nid & 15U) < 4U) ? 0ULL : (1ULL << ((nid >> 2) & 3U));
+            /* 1. Authorized caller (exact tenant + role) */
+            adaptor_set_query_acl(ctx, tid, am, 1);
+            int nr = adaptor_query(ctx, needles[nid], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
+            if (nr > 0 && out_ids[0] == nid) auth_hits++;
+            /* 2. Unauthorized role caller (same tenant, public role 0ULL) */
+            if (am != 0ULL) {
+                role_tested++;
+                adaptor_set_query_acl(ctx, tid, 0ULL, 1);
+                nr = adaptor_query(ctx, needles[nid], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
+                for (int j = 0; j < nr; j++) {
+                    if (out_ids[j] == nid) { role_leaks++; break; }
+                }
+            }
+            /* 3. Cross-tenant caller (wrong tenant, full ~0ULL admin roles!) */
+            uint32_t wrong_tid = 1U + ((tid) & 3U);
+            adaptor_set_query_acl(ctx, wrong_tid, ~0ULL, 1);
+            nr = adaptor_query(ctx, needles[nid], top_k, out_ids, out_scores, out_delta, out_kv, &beta_q4, &top1_pop);
+            for (int j = 0; j < nr; j++) {
+                if (out_ids[j] == nid) { tenant_leaks++; break; }
+            }
+        }
+        uint64_t tot_q = 64ULL + (uint64_t)role_tested + 64ULL;
+        uint64_t us_x10 = ((ad_now_ns() - tq0) / tot_q) / 100ULL;
+        printf("  Authorized Recall@1=%d/64 | Unauth-Role Leaks=%d/%d | Cross-Tenant Leaks=%d/64 | avg_query=%llu.%llu us\n",
+               auth_hits, role_leaks, role_tested, tenant_leaks,
+               (unsigned long long)(us_x10 / 10ULL), (unsigned long long)(us_x10 % 10ULL));
+        adaptor_set_query_acl(ctx, 0U, ~0ULL, 0);
     }
 
     if (recall_audit && cur >= 100000U) {

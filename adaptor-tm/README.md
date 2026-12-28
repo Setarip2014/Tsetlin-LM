@@ -1,18 +1,55 @@
-# Adaptor-TM (v4): Active Online-Learning 0-FP Tsetlin Memory & Pocket Controller for Frozen Transformers
+# Adaptor-TM (v5): Active Online-Learning 0-FP Tsetlin Memory, Portable Citable ACL Library & Pocket Controller for Frozen Transformers
 
-`Adaptor-TM` turns an external CPU memory bank into an **active, self-correcting, indefinitely growable episodic memory & elastic delta-pocket co-processor** attached to a **100% frozen Transformer backbone** (`eval()`, `requires_grad_(False)`, SHA-256 weight checksum verified before & after every benchmark).
+`Adaptor-TM` turns an external CPU memory bank into an **active, self-correcting, indefinitely growable episodic memory, portable citable document library & elastic delta-pocket co-processor** attached to a **100% frozen Transformer backbone** (`eval()`, `requires_grad_(False)`, SHA-256 weight checksum verified before & after every benchmark).
 
-Unlike static vector RAG / kNN-LM (passive lookup, no restraint, stale-fact poisoning) or standard LoRA fine-tuning (catastrophic forgetting without replay), `Adaptor-TM` uses a strictly **0-FP pure-integer C99 Tsetlin control plane** ([`adaptor_core.c`](adaptor_core.c): `GREP_HITS=0`, `FP_ASM=0` on both `gcc` and `clang`) updated online in microseconds via **1-bit local counterfactual next-token loss feedback** (`NLL_adapt < NLL_base - delta`) — with **zero autograd through the backbone, zero replay, and zero base-model forgetting**.
+Unlike static vector RAG / kNN-LM (passive lookup, always-stuffing noise, stale-fact poisoning, costly chunk re-prefill) or standard LoRA fine-tuning (catastrophic forgetting without replay), `Adaptor-TM` uses a strictly **0-FP pure-integer C99 Tsetlin control plane** ([`adaptor_core.c`](adaptor_core.c): `GREP_HITS=0`, `FP_ASM=0` on both `gcc` and `clang`) updated online in microseconds via **1-bit local counterfactual next-token loss feedback** (`NLL_adapt < NLL_base - delta`) — with **zero autograd through the backbone, zero replay, and zero base-model forgetting**.
 
-**v4 (`Non-Destructive All-Layer INT8 VPrefix-Replay`)** breaks the partial-layer recall ceiling across **`Qwen/Qwen2.5-0.5B`**, **`Qwen/Qwen2.5-1.5B`**, and **`Qwen/Qwen2.5-7B`**:
-- **`12/12` (`100.0%`, `0.106` NLL)** buried-fact recall **`4,096+` tokens past `W_stm=256`** on frozen `Qwen2.5-7B` — beating `7B`'s own in-span ceiling (`0.158` NLL) with **`+0.0000` clean-prose ΔBPB (`0.0%` false-open rate)**, `121.0 MiB` INT8 KV, and `16.4 µs` `0-FP` C99 lookup.
+**NEW in v5 (`Dual-Band Semantic+Bloom + Portable Citable ACL Library`):** Closes the final two strongholds where Traditional Hybrid RAG (`Okapi BM25 + FP32 Dense Cosine + RRF`) still beat `v4`:
+- **Messy Paraphrased Chat & Synonyms (`R1` + `R5`, `Qwen/Qwen2.5-0.5B`, `16` zero-template enterprise facts + `48` wiki pages):** Replaces single-band Layer-2 EMA with a single `128 B` (`<=64`-of-`1024`, `AD_K_ACTIVE`-exact) **Dual-Band key** (`24`-bit mid-layer orthogonal Semantic SimHash + `<=40`-bit pure-integer Disjunctive Per-Term Bloom). Beats Traditional Hybrid RAG on retrieval & citations (**`16/16 (100%)` R@1 & Verified Citations** vs. Hybrid RAG `15/16`), matches full-text RAG answer parity (`9/16`, `1.954` vs `1.950` NLL, `5/5` sample English answers exact) at **`27.8×` faster lookup (`17.9 µs` vs. `497.0 µs`)** and **`2.69×` faster TTFT (`235.9 ms` vs. `635.7 ms`)**, while keeping **`0/10 (0.0%)` false opens (`+0.0000` drift)** on everyday chat (vs. Hybrid RAG `10/10` always-stuffing `+0.0394` drift).
+- **Hard `0-FP` Multi-Tenant & Role-ACL Guard (`1,000,000` Slots + `R3` Security Audit):** 16-byte packed `AdaptProv` (`tenant_id`, 64-bit `acl_mask`, `doc_id`, `page_num`) enforced inside `adaptor_core.c`'s `vpopcntq` and 2-Level LSH inner loops **before** candidate scoring — **`64/64 (100%)` Authorized Recall@1, `0/48` Role Leaks, `0/64` Cross-Tenant Leaks at `1,000,000` slots (`305 MiB` RAM, `655 µs` on 1 Xeon core, `+2.2%` overhead)**, and **`6/6 (100%)` Authorized Recall / `0%` leaks** under unauthorized-role, prompt-injection, and cross-tenant admin attacks (`R3`).
+- **Model-Independent Portable `.adlib` Archive, Bounded LRU INT8 KV & Zero-Loss Model Upgrades (`R4`):** Separates portable SQLite UTF-8 text + exact `(doc, page, section, char_span)` citations + ACLs + active/retracted provenance from a bounded LRU hot INT8 Pre-RoPE KV slab (`LAZY_KV -> HOT_KV`). Reloads same-model snapshots in **`38.6 ms`** (`0` chunks re-indexed) and migrates cleanly across `model_sha256` upgrades with **`6/6 (100%)` exact citations, `0/6` ACL leaks**, and preserved retractions.
+- **Messy Conversational Reversals (`R2`):** Pure schema-free neural supersession retracts **`8/8 (100%)` April → December updates** (`0/8` stale April citations vs. Hybrid RAG `8/8`) with **`0/2 (0.0%)` false retractions** on orthogonal facts about the same entities.
+
+**Locked v4 Foundation (`Non-Destructive All-Layer INT8 VPrefix-Replay`, `0.5B` / `1.5B` / `7B`):**
+- **`12/12` (`100.0%`, `0.106–0.113` NLL)** buried-fact recall **`4,096+` tokens past `W_stm=256`** on frozen `Qwen2.5-7B` — beating `7B`'s own in-span ceiling (`0.158–0.163` NLL) with **`+0.0000` clean-prose ΔBPB (`0.0%` false-open rate)**, `119.6–121.0 MiB` INT8 KV, and `8.2–16.4 µs` `0-FP` C99 lookup.
 - **`8/8` (`100.0%`) December reversals & `0/8` (`0.0%`) stale April poisoning** across `0.5B`, `1.5B`, and `7B` via **Pure Schema-Free Neural `VetoTM`** (zero entity tags, zero regex) with bit-exact `.adt1 + .epkv` cross-session persistence.
 - **`8/8` (`100.0%`) BuriedFact + `8/8` (`100.0%`) simultaneous Joint Dialect+Fact** on `Qwen2.5-7B` (`J2`) while beating Single LoRA **`4.02×` on multi-dialect BPB** (`0.9255` vs. `3.7182`) with **`299×` cleaner English preservation** (`+0.0007` vs. `+0.2091`).
 - **`287 µs` at `1,000,000` slots / `1.94 ms` at `5,000,000` slots** (`0-FP` C99 2-Level MinHash+Sig32 LSH, `100.0%` Recall@1 at `>= 48/64` overlap).
 
 ---
 
-## Architecture Overview (v4: Non-Destructive All-Layer INT8 `VPrefix-Replay`)
+## 0. Adaptor-TM v5 vs. Traditional Hybrid RAG Showdown (`bench_rag_showdown.py`)
+
+Head-to-head falsification against a real, non-strawman **Traditional Hybrid RAG** baseline (`Exact Okapi BM25 (k1=1.5, b=0.75) + Exact FP32 Dense Cosine` over the exact same frozen backbone's Layer-`L//2` pooled representations, fused via `RRF (k=60)` and stuffing Top-2 raw chunks into the prompt). Verified on 100%-frozen `Qwen/Qwen2.5-0.5B` (`sha256=91b5e37d1ddbc8c3...`, `results/rag_showdown_05b.json`); ready for 1-command `1.5B` & `7B` verification on RTX 5070 Ti / Apple M5 Pro.
+
+### Track R1 & R5 — Messy Paraphrased Chat (`16` Zero-Template Facts + `48` Wiki Pages) & Normal Chat Restraint (`10` Prompts)
+
+| System (`Qwen/Qwen2.5-0.5B`, 100% Frozen) | R1 Ans Top-1 | R1 Mean NLL | **R1 R@1 / R@2** | **Verified Cite** | **Lookup** | **R1 TTFT** | **R5 Normal-Chat False Opens (`dNLL`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Frozen Base (`W_stm=256`) | `0/16` (`0.0%`) | `7.704` | — | — | — | — | — |
+| `Adaptor-TM v4` (Layer-2 EMA) | `4/16` (`25.0%`) | `5.216` | — | — | — | — | — |
+| Trad Hybrid RAG (`BM25 + FP32 Cos + RRF`) | `9/16` (`56.2%`) | `1.950` | `15/16` / `16/16` | `15/16` | `497.0 µs` | `635.7 ms` | `10/10` (`100.0%`, `+0.0394`, `629.7 ms`) |
+| **`Adaptor-TM v5` (`DualBand 0-FP + VPrefix-INT8`)** | **`9/16` (`56.2%`)** | **`1.954`** | **`16/16` / `16/16`** | **`16/16` (`100%`)** | **`17.9 µs` (`27.8×`↑)** | **`235.9 ms` (`2.69×`↑)** | **`0/10` (`0.0%`, `+0.0000`, `237.9 ms` `2.65×`↑)** |
+
+- **Sample Greedy English Generations + Zero-Hallucination Provenance (`Qwen2.5-0.5B`, Pure Synonyms, Zero Templates):**
+  - *"Which analytical storage engine is Kestrel currently running on?"* → **`"the DuckDB analytical storage engine."`** | Cite: `[infra_postmortem.md, p.4 §3.1]`
+  - *"What city is Marisol working out of these days?"* → **`"Reykjavik."`** | Cite: `[staff_directory.md, p.2 §1.4]`
+  - *"What is the emergency clearance codeword for Calypso?"* → **`'"terracotta".'`** | Cite: `[security_playbook.md, p.7 §5.2]`
+  - *"Who is the direct manager overseeing Squad Torrens?"* → **`"Nadia for weekly architecture reviews and sprint sign-off"`** | Cite: `[org_chart_q2.md, p.3 §2.1]`
+  - *"Which operating system powers the servers at Facility Halcyon?"* → **`"FreeBSD."`** | Cite: `[datacenter_ops.md, p.11 §6.3]`
+
+### Track R2, R3 & R4 — Messy Contradictions, Hard Multi-Tenant ACLs (`1M` Slots), Bounded LRU & Cross-Model Portability
+
+| Track / Audit | Competitor / Control | **`Adaptor-TM v5` (0-FP C99 + Portable `.adlib`)** |
+|---|---|---|
+| **R2 — Messy April → Dec Updates (`8` reversals + `2` ortho controls)** | Trad Hybrid RAG: `3/8` Dec Truth, `4/8` Stale Poison, **`8/8` Stale April Citations** | **`8/8` (`100%`) Auto-Retracted**, **`0/8` Stale April Citations**, `5/8` Dec Truth (`0.5B`), **`0/2` (`0.0%`) Orthogonal False-Retracts** |
+| **R3 — Multi-Tenant & Role-ACL Audit (`6` docs, `2` tenants, `4` roles)** | — | **`6/6` (`100%`) Authorized Recall**, **`0/5` Unauth-Role Leaks**, **`0/5` Prompt-Injection Leaks**, **`0/6` Cross-Tenant Admin Leaks** |
+| **C99 `1,000,000`-Slot ACL LSH Audit (`adaptor_bench --acl-audit 1`)** | No-ACL `1M` LSH Xeon: `640.9 µs` (`kv_bytes=0`) | **`64/64` (`100%`) Auth R@1**, **`0/48` Role Leaks**, **`0/64` Cross-Tenant Leaks**, **`655.0 µs`** (`+2.2%`), **`305 MiB`** total RAM |
+| **R4 — Bounded LRU KV (`cap=1.30 MiB`), Hot Reload & Model Upgrade** | Static model-locked KV tensors | Actual `1.17 MiB` (`10` evictions, `LAZY_KV -> HOT_KV`); **`HOT_RELOAD` `38.6 ms`** (`0` reindexed, `6/6` Cite); **`MODEL_MIGRATED`** (`16` active / `1` retracted kept, **`6/6` Cite**, **`0/6` ACL leaks**) |
+
+---
+
+## Architecture Overview (v4/v5: Non-Destructive All-Layer INT8 `VPrefix-Replay` + Portable `.adlib` Library)
 
 ```
 Frozen Transformer Backbone (eval(), requires_grad=False, SHA-256 locked)
@@ -229,25 +266,31 @@ Evaluated on the 100%-frozen 1.02M-parameter modern Causal Transformer (`V=2048`
 cd adaptor-tm
 bash build.sh    # Compiles libadaptor_core (.dylib/.so) + adaptor_bench & runs strict 0-FP audit
 
-# 1. Pure C99 Cold-RAM 2-Level LSH benchmark (1K -> 1M/5M slots + noisy-needle recall audit, 0 FP):
+# 1. Pure C99 Cold-RAM 2-Level LSH + Hard ACL benchmark (1K -> 1M/5M slots, 0 FP):
 ./adaptor_bench --kv-bytes 520 --top-k 12 --max-slots 1000000 --recall-audit 1
+./adaptor_bench --kv-bytes 0   --top-k 12 --max-slots 1000000 --acl-audit 1 --no-recall
 ./adaptor_bench --kv-bytes 520 --top-k 12 --max-slots 5000000 --lsh 16384
 
-# 2. Drop-in frozen Qwen2.5 v4 VPrefix-INT8 demo (saves unified .adt1 + .epkv snapshot):
+# 2. v5 Head-to-Head vs. Traditional Hybrid RAG (R1 Messy Paraphrases, R2 Contradictions, R3 Hard ACLs, R4 Portable .adlib + Migration, R5 Restraint):
+python3 bench_rag_showdown.py --model Qwen/Qwen2.5-7B   --dtype bfloat16 --out results/rag_showdown_7b.json
+python3 bench_rag_showdown.py --model Qwen/Qwen2.5-1.5B --dtype bfloat16 --out results/rag_showdown_15b.json
+python3 bench_rag_showdown.py --model Qwen/Qwen2.5-0.5B --out results/rag_showdown_05b.json
+
+# 3. Drop-in frozen Qwen2.5 v4 VPrefix-INT8 demo (saves unified .adt1 + .epkv snapshot):
 python3 run_hf_demo.py --model Qwen/Qwen2.5-7B   --dtype bfloat16 --w-stm 256 --stream-gap 4096 --snapshot qwen7b.adt1
 python3 run_hf_demo.py --model Qwen/Qwen2.5-1.5B --dtype bfloat16 --w-stm 256 --stream-gap 4096 --snapshot qwen15b.adt1
 python3 run_hf_demo.py --model Qwen/Qwen2.5-0.5B --w-stm 256 --stream-gap 1024 --snapshot qwen05b.adt1
 
-# 3. Full Qwen2.5 v4 Acid Test (Q-K1 + Q-K2 + Q-K3 + .adt1/.epkv parity) & Joint S1+S2 (J2):
+# 4. Full Qwen2.5 v4 Acid Test (Q-K1 + Q-K2 + Q-K3 + .adt1/.epkv parity) & Joint S1+S2 (J2):
 python3 qwen25_acid_test.py --model Qwen/Qwen2.5-7B   --dtype bfloat16 --gap 4096 --phases 1,2,3 --out results/qwen25_7b_v4.json
 python3 qwen25_acid_test.py --model Qwen/Qwen2.5-1.5B --dtype bfloat16 --gap 4096 --phases 1,2,3 --out results/qwen25_15b_v4.json
 python3 qwen25_acid_test.py --model Qwen/Qwen2.5-0.5B --gap 1024 --phases 1,2,3 --out results/qwen25_05b_v4.json
 python3 joint_adaptor.py --tests j2 --qwen-model Qwen/Qwen2.5-7B --dtype bfloat16 --gap 4096 --out results/joint_7b_v4.json
 
-# 4. Step-1 All-Layer vs Partial-Layer Ceiling Probe:
+# 5. Step-1 All-Layer vs Partial-Layer Ceiling Probe:
 python3 step1_ceiling_probe.py --model Qwen/Qwen2.5-7B --dtype bfloat16 --w-stm 256 --gap 4096
 
-# 5. Reproduce local 1M Stage-1 (K1-K4), Stage-2 (S2), and Joint J1 kill-tests:
+# 6. Reproduce local 1M Stage-1 (K1-K4), Stage-2 (S2), and Joint J1 kill-tests:
 python3 prep_frozen_backbone.py --tokens 3000000 --lr 1e-3
 python3 bench_killtests.py --ckpt checkpoints/frozen_tf_1m.pt --tests k1,k2,k3,k4
 python3 stage2_adapt_lora.py --ckpt checkpoints/frozen_tf_1m.pt --rank 4 --steps 90
@@ -255,9 +298,11 @@ python3 joint_adaptor.py --tests j1 --out results/joint_local_1m.json
 ```
 
 ## Files
-- [`adaptor_core.c`](adaptor_core.c) — Strictly `0-FP` C99 Tsetlin control plane (`GateTM` with calibrated noise floor, `RouteTM`, `WriteTM`, schema-free causal `VetoTM`), indefinitely growable SoA CPU neural KV arena, `0-FP` 2-level MinHash+Sig32 LSH index (`1M–5M` slots), `"ADT1"` v3 binary snapshots, and K4/recall CLI bench.
-- [`adaptor_bridge.py`](adaptor_bridge.py) — Zero-copy `ctypes` bridge, frozen orthogonal sign addressor `P` (`64-of-1024 = 128 B`), `set_lsh()` hook, and per-vector INT8 KV codec.
-- [`backbone_hooks.py`](backbone_hooks.py) — Frozen Transformer Pre-RoPE KV tapping, **v4 Non-Destructive All-Layer INT8 `VPrefix-Replay`** (`[-m..-1]` virtual prefix mounting + clean sentence-end unmount + `.adt1`/`.epkv` persistence), legacy `-W_stm` partial-layer anchor rotation, streaming online counterfactual loop, 1-pass zero-leakage `detect_induction_layers()`, and hardened `HFAdaptorSession` (`Qwen2.5` / `Llama` `transformers 5.x` exact parity).
+- [`adaptor_core.c`](adaptor_core.c) — Strictly `0-FP` C99 Tsetlin control plane (`GateTM` with calibrated noise floor, `RouteTM`, `WriteTM`, schema-free causal `VetoTM`), indefinitely growable SoA CPU neural KV arena, `0-FP` 2-level MinHash+Sig32 LSH index (`1M–5M` slots), **v5 16-byte packed `AdaptProv` hard multi-tenant/role-ACL filtering inside `vpopcntq` & LSH inner loops**, `"ADT1"` v4 binary snapshots, and K4/recall/ACL CLI bench.
+- [`adaptor_bridge.py`](adaptor_bridge.py) — Zero-copy `ctypes` bridge, frozen orthogonal sign addressor `P` (`64-of-1024 = 128 B`), **v5 `DualBandHybridAddressor` (`24`-bit mid-layer Semantic + `<=40`-bit Disjunctive Per-Term Bloom, `<=64` bits `AD_K_ACTIVE`-exact)**, ACL/provenance bindings, `set_lsh()` hook, and per-vector INT8 KV codec.
+- [`backbone_hooks.py`](backbone_hooks.py) — Frozen Transformer Pre-RoPE KV tapping, **v4/v5 Non-Destructive All-Layer INT8 `VPrefix-Replay`** (`[-m..-1]` virtual prefix mounting, multi-episode concatenation, clean `encode_text_semantic()` + `.adt1`/`.epkv` persistence), legacy `-W_stm` partial-layer anchor rotation, streaming online counterfactual loop, 1-pass zero-leakage `detect_induction_layers()`, and hardened `HFAdaptorSession` (`Qwen2.5` / `Llama` `transformers 5.x` exact parity).
+- [`doc_library.py`](doc_library.py) — **v5 Portable Two-Tier Document Library (`AdaptorDocLibrary`)**: model-independent SQLite `.adlib` archive (UTF-8 chunks, exact doc/page/section/char-offset citations, multi-tenant ACLs, active/retracted status), bounded LRU Hot INT8 Pre-RoPE KV cache with lazy cold materialization, pure schema-free neural contradiction retraction, and zero-loss cross-model `open_portable()` migration.
+- [`bench_rag_showdown.py`](bench_rag_showdown.py) — **v5 5-Track Head-to-Head Showdown** (`R1–R5`) comparing Frozen Base, `Adaptor-TM v4`, real Traditional Hybrid RAG (`Okapi BM25 + FP32 Dense Cosine + RRF`), and `Adaptor-TM v5`.
 - [`qwen25_acid_test.py`](qwen25_acid_test.py) — Real 100%-frozen `Qwen2.5` (`0.5B` / `1.5B` / `7B`) acid test (Q-K1 mid-stream buried recall + greedy English generations, Q-K2 36 hostile distractors, Q-K3 reversals + unified `.adt1 + .epkv` cross-session snapshot verification).
 - [`joint_adaptor.py`](joint_adaptor.py) — Unified Stage-1 (`VPrefix-INT8`) + Stage-2 (`AdaptLoRA` `upper3` rank-6 pockets) joint sessions and compositional Kill-Tests J1 (local 1M) & J2 (real frozen `Qwen2.5` `0.5B` / `1.5B` / `7B`).
 - [`step1_ceiling_probe.py`](step1_ceiling_probe.py) — Diagnostic ceiling sweep comparing Partial-Layer vs. All-Layer Contiguous KV, BF16 vs. INT8, `ClausePin`, and `VPrefix-Replay`.
@@ -265,4 +310,4 @@ python3 joint_adaptor.py --tests j1 --out results/joint_local_1m.json
 - [`stage2_adapt_lora.py`](stage2_adapt_lora.py) — Stage-2 growable consolidated rank-4 residual pockets (`adapt_lora`) and Kill-Test S2.
 - [`run_hf_demo.py`](run_hf_demo.py) — Drop-in frozen HuggingFace `Qwen2.5` (`0.5B` / `1.5B` / `7B`) demo runner for RTX 5070 Ti (CUDA), M5 Pro (MPS), and CPU.
 - [`build.sh`](build.sh) — Portable macOS/Linux build + `GREP_HITS=0` / `FP_ASM=0` audit script (`gcc` & `clang`).
-- [`results/`](results/) — Saved raw JSON benchmark logs (`k4_lsh_scaling.json`, `stage1_killtests.json`, `stage2_adapt_lora.json`, `qwen25_05b_acid_test.json`, `joint_stage1_stage2.json`).
+- [`results/`](results/) — Saved raw JSON benchmark logs (`rag_showdown_05b.json`, `k4_lsh_scaling.json`, `stage1_killtests.json`, `stage2_adapt_lora.json`, `qwen25_05b_acid_test.json`, `joint_stage1_stage2.json`).

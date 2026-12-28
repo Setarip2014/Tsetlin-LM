@@ -33,6 +33,7 @@ from adaptor_bridge import (
     AD_FB_SHOULD_WRITE,
     AdaptorCoreBridge,
     DriftFreeAddressor,
+    DualBandHybridAddressor,
     KVQuantizer,
 )
 
@@ -818,6 +819,7 @@ class HFAdaptorSession:
             if dev.type == "cpu" and dt == torch.float16:
                 dt = torch.float32
 
+        self.model_id = str(model_id)
         self.device = dev
         self.dtype = dt
         self.w_stm = int(w_stm)
@@ -869,13 +871,16 @@ class HFAdaptorSession:
 
         self.rope_theta = _hf_rope_theta(cfg)
         self.inv_freq = build_inv_freq(self.head_dim, theta=self.rope_theta, device=self.device)
+        self.sem_layer = max(self.addr_layer + 1, self.n_layers // 2)
 
         self.addressor = DriftFreeAddressor(self.d_model, device=self.device)
+        self.hybrid_addressor = DualBandHybridAddressor(self.d_model, device=self.device)
         self.quantizer = KVQuantizer(len(self.tapped_layers), self.n_kv_heads, self.head_dim)
         self.core = AdaptorCoreBridge(0 if self.vprefix_mode else self.quantizer.slot_bytes, top_k=top_k)
         self.episodes: dict[int, EpisodeKVEntry] = {}
         self.calibrator: ExtKVCalibrator | None = None
         self._addr_mu: torch.Tensor | None = None
+        self._sem_mu: torch.Tensor | None = None
         self.calib_mean_nll: float = 4.4
         self.calib_std_nll: float = 3.0
         self.calib_bg_mean: float = 10.0
@@ -885,6 +890,8 @@ class HFAdaptorSession:
         self.recommended_tau_filler: float = 2.75
         self.recommended_gate_open_pop: int = 25
         self.recommended_gate_peak_floor: int = 12
+        self.recommended_hybrid_open_pop: int = 22
+        self.recommended_hybrid_peak_floor: int = 10
         self._cap_active: bool = False
         self._cap_ep_id: int = 0
         self._cap_written: bool = False
@@ -899,26 +906,26 @@ class HFAdaptorSession:
         """
         Single deterministic reference pass over neutral generic prose (cached on `self.model`)
         producing:
-          1. `mu_ref`: fixed Layer-`addr_layer` mean vector to eliminate Qwen2.5 anisotropy/outlier
-             channels (25x channel spikes) with ZERO cross-session drift across snapshot reloads.
+          1. `mu_ref` & `mu_sem`: fixed Layer-`addr_layer` and Layer-`sem_layer` (`L//2`) mean
+             vectors eliminating Qwen2.5 anisotropy/outlier channels with ZERO cross-session drift.
           2. `recommended_tau_write` / `recommended_tau_filler`: relative WriteTM surprise cutoffs
-             scaled to the frozen backbone's own baseline NLL (prevents smarter 7B+ backbones from
-             under-writing fact tokens).
-          3. `recommended_gate_open_pop` / `recommended_gate_peak_floor`: auto-calibrated GateTM
-             clean-prose POPCNT & peak-SNR floors measured from non-adjacent (|i-j| >= 12) rolling
-             EMA keys on `_DEFAULT_CALIB_PROSE` (strictly disjoint from all eval benchmarks).
+             scaled to the frozen backbone's own baseline NLL.
+          3. `recommended_gate_open_pop` / `recommended_gate_peak_floor` (+ hybrid Dual-Band floors):
+             auto-calibrated GateTM clean-prose POPCNT & peak-SNR floors on `_DEFAULT_CALIB_PROSE`.
         """
         cache = getattr(self.model, "_adaptor_calib_cache", None)
         if cache is None:
             cache = {}
             setattr(self.model, "_adaptor_calib_cache", cache)
-        key = (self.addr_layer, self.center_addr)
+        key = (self.addr_layer, self.sem_layer, self.center_addr)
         if key not in cache:
             ids = self.tokenizer.encode(_DEFAULT_CALIB_PROSE, add_special_tokens=False)
             inp = torch.tensor([ids], device=self.device, dtype=torch.long)
             out = self.model(inp, output_hidden_states=True, use_cache=False)
             h_all = out.hidden_states[self.addr_layer][0].float()  # [T, d_model]
+            h_sem_all = out.hidden_states[self.sem_layer][0].float()  # [T, d_model]
             mu_cpu = (h_all[1:] if h_all.shape[0] > 2 else h_all).mean(dim=0).detach().cpu()
+            sem_mu_cpu = (h_sem_all[1:] if h_sem_all.shape[0] > 2 else h_sem_all).mean(dim=0).detach().cpu()
             logits = out.logits[0, :-1].float()
             tgts = inp[0, 1:]
             nlls = F.cross_entropy(logits, tgts, reduction="none")
@@ -927,6 +934,7 @@ class HFAdaptorSession:
             std_nll = float(sl.std().item()) if sl.numel() > 1 else 2.5
 
             self._addr_mu = mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
+            self._sem_mu = sem_mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
             hn = self._norm_addr_vec(h_all)
             ema = None
             keys_b: list[np.ndarray] = []
@@ -952,12 +960,33 @@ class HFAdaptorSession:
             else:
                 bg_mean, bg_p95, bg_max = 10.0, 15, 20
 
-            del out, h_all, hn, logits, nlls
+            # Calibrate Dual-Band Hybrid clean-prose background floor across non-overlapping 16-tok spans
+            hs_n = self._norm_sem_vec(h_sem_all)
+            hyb_keys: list[np.ndarray] = []
+            span = 16
+            for st in range(0, max(0, len(ids) - span + 1), span):
+                seg_ids = ids[st : st + span]
+                seg_txt = self.tokenizer.decode(seg_ids, skip_special_tokens=True)
+                seg_h = hs_n[st : st + span].mean(dim=0)
+                hyb_keys.append(self.hybrid_addressor.encode(seg_h, seg_txt))
+            if len(hyb_keys) >= 4:
+                hyb_ovs = []
+                for i in range(len(hyb_keys)):
+                    for j in range(i + 1, len(hyb_keys)):
+                        ov = sum(int(bin(int(x)).count("1")) for x in (hyb_keys[i] & hyb_keys[j]))
+                        hyb_ovs.append(ov)
+                hyb_p95 = int(round(float(np.percentile(hyb_ovs, 95))))
+                hyb_mean = float(np.mean(hyb_ovs))
+            else:
+                hyb_p95, hyb_mean = 11, 7.0
+
+            del out, h_all, h_sem_all, hn, hs_n, logits, nlls
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            cache[key] = (mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max)
-        mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max = cache[key]
+            cache[key] = (mu_cpu, sem_mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max, hyb_mean, hyb_p95)
+        mu_cpu, sem_mu_cpu, mean_nll, std_nll, bg_mean, bg_p95, bg_max, hyb_mean, hyb_p95 = cache[key]
         self._addr_mu = mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
+        self._sem_mu = sem_mu_cpu.to(device=self.device, dtype=torch.float32) if self.center_addr else None
         self.calib_mean_nll = round(mean_nll, 4)
         self.calib_std_nll = round(std_nll, 4)
         self.calib_bg_mean = round(bg_mean, 2)
@@ -967,6 +996,8 @@ class HFAdaptorSession:
         self.recommended_tau_filler = round(self.recommended_tau_write * 1.25, 2)
         self.recommended_gate_open_pop = max(22, min(38, int(bg_p95) + 10))
         self.recommended_gate_peak_floor = max(13, min(15, self.recommended_gate_open_pop - int(round(bg_mean)) - 2))
+        self.recommended_hybrid_open_pop = max(18, min(23, int(hyb_p95) + 6))
+        self.recommended_hybrid_peak_floor = max(7, min(10, int(hyb_p95 - round(hyb_mean)) + 3))
         self.core.set_gate_floors(self.recommended_gate_open_pop, self.recommended_gate_peak_floor)
 
     def _norm_addr_vec(self, h: torch.Tensor) -> torch.Tensor:
@@ -981,6 +1012,132 @@ class HFAdaptorSession:
             rms = torch.sqrt(torch.mean(hf * hf, dim=-1, keepdim=True) + 1e-8)
             hf = torch.clamp(hf, -3.0 * rms, 3.0 * rms)
         return F.normalize(hf, dim=-1)
+
+    def _norm_sem_vec(self, h: torch.Tensor) -> torch.Tensor:
+        """Anisotropy removal on mid-layer `sem_layer` (L//2) for semantic Dual-Band keys."""
+        hf = h.float()
+        if self._sem_mu is not None:
+            hf = hf - self._sem_mu
+            rms = torch.sqrt(torch.mean(hf * hf, dim=-1, keepdim=True) + 1e-8)
+            hf = torch.clamp(hf, -3.0 * rms, 3.0 * rms)
+        return F.normalize(hf, dim=-1)
+
+    @torch.no_grad()
+    def _forward_capture(
+        self,
+        ids: list[int],
+        compute_kv: bool = False,
+        need_sem: bool = True,
+    ) -> tuple[torch.Tensor | None, torch.Tensor, dict[int, torch.Tensor], dict[int, torch.Tensor]]:
+        T = len(ids)
+        x = self.model.model.embed_tokens(torch.tensor([ids], device=self.device, dtype=torch.long))
+        pos_t = torch.arange(0, T, device=self.device, dtype=torch.float32)
+        mask = torch.zeros((1, 1, T, T), device=self.device, dtype=self.dtype)
+        future = torch.triu(torch.ones((T, T), device=self.device, dtype=torch.bool), diagonal=1)
+        mask.masked_fill_(future, float("-inf"))
+        rep = self.n_heads // self.n_kv_heads
+
+        cap_k: dict[int, torch.Tensor] = {}
+        cap_v: dict[int, torch.Tensor] = {}
+        h_sem_seq: torch.Tensor | None = None
+
+        for l in range(self.n_layers):
+            layer = self.model.model.layers[l]
+            attn = layer.self_attn
+            res = x
+            h = layer.input_layernorm(x)
+            q_pre = attn.q_proj(h).view(1, T, self.n_heads, self.head_dim).transpose(1, 2)
+            k_pre = attn.k_proj(h).view(1, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+            v_raw = attn.v_proj(h).view(1, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+            q_rot = self._apply_hf_rope(q_pre, pos_t)
+            k_rot = self._apply_hf_rope(k_pre, pos_t)
+            if compute_kv and l in self._tap_set:
+                cap_k[l] = k_rot[0] if self.use_post_rope_bug else k_pre[0]
+                cap_v[l] = v_raw[0]
+            k_use = k_rot.repeat_interleave(rep, dim=1) if rep > 1 else k_rot
+            v_use = v_raw.repeat_interleave(rep, dim=1) if rep > 1 else v_raw
+            y = F.scaled_dot_product_attention(q_rot, k_use, v_use, attn_mask=mask, is_causal=False)
+            y = y.transpose(1, 2).contiguous().view(1, T, self.d_model)
+            x = res + attn.o_proj(y)
+            x = x + layer.mlp(layer.post_attention_layernorm(x))
+            if need_sem and l + 1 == self.sem_layer:
+                h_sem_seq = x[0].float()
+
+        logits = self.model.lm_head(self.model.model.norm(x))[0].float() if need_sem else torch.empty(0)
+        return h_sem_seq, logits, cap_k, cap_v
+
+    @torch.no_grad()
+    def encode_text_semantic(
+        self,
+        text: str,
+        compute_kv: bool = False,
+        kv_prefix_text: str = "",
+        kv_suffix_text: str = "",
+        compute_key: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Batched forward pass (no STM side-effects!) producing:
+          - `h_sem`: clean surprise-salience-weighted Layer-(L//2) semantic vector [d_model]
+            computed strictly on raw `text` (never shifted by `[title p.N]` citation prefixes!)
+          - `b_hybrid`: 128 B Dual-Band (28b semantic + <=36b Disjunctive Bloom) uint64[16] key
+          - `tok_ids`, `cap_k`, `cap_v` (if `compute_kv=True`): all-layer Pre-RoPE K/V for
+            `kv_prefix_text + text + kv_suffix_text` ready for INT8 storage
+          - `mean_nll`: frozen backbone surprise across the text
+        """
+        out: dict[str, Any] = {}
+        clean_ids = self.tokenizer.encode(text, add_special_tokens=False)
+        if not clean_ids:
+            clean_ids = [self.tokenizer.eos_token_id or 0]
+
+        has_affix = bool(kv_prefix_text or kv_suffix_text)
+        kv_ids = (
+            self.tokenizer.encode(f"{kv_prefix_text}{text}{kv_suffix_text}", add_special_tokens=False)
+            if (compute_kv and has_affix)
+            else clean_ids
+        )
+        if not kv_ids:
+            kv_ids = [self.tokenizer.eos_token_id or 0]
+
+        if compute_key:
+            # If no prefix/suffix, capture KV + clean semantic key in a single forward pass!
+            h_sem_seq, logits, cap_k, cap_v = self._forward_capture(
+                clean_ids, compute_kv=(compute_kv and not has_affix), need_sem=True,
+            )
+            T = len(clean_ids)
+            if T >= 2:
+                tgts = torch.tensor(clean_ids[1:], device=self.device, dtype=torch.long)
+                tok_nlls = F.cross_entropy(logits[:-1], tgts, reduction="none")
+                weights = torch.ones(T, device=self.device, dtype=torch.float32)
+                weights[1:] = torch.clamp(tok_nlls, 0.25, 10.0)
+                weights[0] = 0.5
+                mean_nll = float(tok_nlls.mean().item())
+            else:
+                weights = torch.ones(T, device=self.device, dtype=torch.float32)
+                mean_nll = 0.0
+
+            hs = self._norm_sem_vec(h_sem_seq)
+            w_sl = weights.unsqueeze(-1)
+            h_pool = (hs * w_sl).sum(dim=0) / (w_sl.sum() + 1e-6)
+            h_sem = F.normalize(0.70 * F.normalize(h_pool, dim=-1) + 0.30 * hs[-1], dim=-1)
+            b_hybrid = self.hybrid_addressor.encode(h_sem, text)
+            out["h_sem"] = h_sem.detach().cpu()
+            out["b_hybrid"] = b_hybrid
+            out["mean_nll"] = mean_nll
+            out["tok_ids"] = kv_ids
+            if compute_kv and not has_affix:
+                out["cap_k"] = cap_k
+                out["cap_v"] = cap_v
+            elif compute_kv and has_affix:
+                _, _, cap_k2, cap_v2 = self._forward_capture(kv_ids, compute_kv=True, need_sem=False)
+                out["cap_k"] = cap_k2
+                out["cap_v"] = cap_v2
+        elif compute_kv:
+            # Fast lazy KV materialization path (no key recomputation!)
+            _, _, cap_k2, cap_v2 = self._forward_capture(kv_ids, compute_kv=True, need_sem=False)
+            out["tok_ids"] = kv_ids
+            out["cap_k"] = cap_k2
+            out["cap_v"] = cap_v2
+        return out
 
     def _store_episode_kv(
         self, ep_id: int, tok_ids: list[int], cap_k: dict[int, torch.Tensor], cap_v: dict[int, torch.Tensor]
@@ -1898,3 +2055,166 @@ class HFAdaptorSession:
                 break
             cur = nxt
         return self.tokenizer.decode(gen_ids, skip_special_tokens=True)
+
+    @staticmethod
+    def _concat_episode_kvs(
+        ep_kvs_list: list[dict[int, tuple[torch.Tensor, torch.Tensor]]],
+    ) -> dict[int, tuple[torch.Tensor, torch.Tensor]] | None:
+        """Concatenate 1..K unpacked all-layer Pre-RoPE episode KV dicts along sequence dim=2."""
+        valid = [kv for kv in ep_kvs_list if kv]
+        if not valid:
+            return None
+        if len(valid) == 1:
+            return valid[0]
+        layers = sorted(valid[0].keys())
+        comb: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        for l in layers:
+            ks = [kv[l][0] for kv in valid if l in kv]
+            vs = [kv[l][1] for kv in valid if l in kv]
+            if ks:
+                comb[l] = (torch.cat(ks, dim=2), torch.cat(vs, dim=2))
+        return comb
+
+    @torch.no_grad()
+    def score_continuation_over_episodes(
+        self,
+        prompt_text: str,
+        target_text: str,
+        ep_kvs_list: list[dict[int, tuple[torch.Tensor, torch.Tensor]]] | None = None,
+        beta_ext: float = 0.0,
+    ) -> dict[str, Any]:
+        """
+        Evaluate exact NLL and Top-1 on the first answer token(s) of `target_text` given
+        `prompt_text` mounted over 0..K pre-computed INT8 episode KVs (zero text re-prefill!).
+        """
+        import time as _time
+
+        p_ids = self.tokenizer.encode(prompt_text, add_special_tokens=False)
+        full_ids = self.tokenizer.encode(prompt_text + target_text, add_special_tokens=False)
+        if len(full_ids) > len(p_ids) and full_ids[: len(p_ids)] == p_ids:
+            t_ids = full_ids[len(p_ids) :]
+        else:
+            t_ids = self.tokenizer.encode(target_text, add_special_tokens=False)
+        if not p_ids or not t_ids:
+            return {"hit1": 0, "nll_first": 20.0, "nll_mean": 20.0, "ttft_ms": 0.0, "pred_tok": ""}
+
+        t0 = _time.perf_counter()
+        comb_ep = self._concat_episode_kvs(ep_kvs_list or [])
+        if comb_ep is not None:
+            logits0, past_kvs, m_len = self._replay_clause_over_episode(
+                p_ids, comb_ep, beta_ext=beta_ext, prior_kvs=None, base_pos=0,
+            )
+        else:
+            # Pure frozen base forward pass over prompt_ids only
+            self.reset_stm()
+            T = len(p_ids)
+            x = self.model.model.embed_tokens(torch.tensor([p_ids], device=self.device, dtype=torch.long))
+            past_kvs = []
+            for l in range(self.n_layers):
+                x, nkv, _ = self._run_hf_layer(l, x, 0)
+                past_kvs.append(nkv)
+            logits0 = self.model.lm_head(self.model.model.norm(x))[0, -1]
+            m_len = 0
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        elif self.device.type == "mps":
+            torch.mps.synchronize()
+        ttft_ms = (_time.perf_counter() - t0) * 1000.0
+
+        tgt0 = torch.tensor([int(t_ids[0])], device=self.device, dtype=torch.long)
+        nll0 = float(F.cross_entropy(logits0.unsqueeze(0).float(), tgt0).item())
+        pred0 = int(torch.argmax(logits0).item())
+        nlls = [nll0]
+
+        # Score any remaining subword tokens of the answer cleanly over the mounted cache
+        if len(t_ids) > 1:
+            self.past_kvs = past_kvs
+            self._mounted_ep_len = m_len
+            cur_pos = len(p_ids)
+            for k in range(len(t_ids) - 1):
+                emb = self.model.model.embed_tokens(torch.tensor([[int(t_ids[k])]], device=self.device, dtype=torch.long))
+                xk = emb
+                new_kvs = []
+                for l in range(self.n_layers):
+                    xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos)
+                    new_kvs.append(nkv)
+                self.past_kvs = new_kvs
+                cur_pos += 1
+                lk = self.model.lm_head(self.model.model.norm(xk))[0, 0]
+                tk = torch.tensor([int(t_ids[k + 1])], device=self.device, dtype=torch.long)
+                nlls.append(float(F.cross_entropy(lk.unsqueeze(0).float(), tk).item()))
+
+        return {
+            "hit1": int(pred0 == int(t_ids[0])),
+            "nll_first": nll0,
+            "nll_mean": float(np.mean(nlls)),
+            "ttft_ms": ttft_ms,
+            "pred_tok": self.tokenizer.decode([pred0]),
+            "mounted_kv_toks": m_len,
+            "prompt_toks": len(p_ids),
+        }
+
+    @torch.no_grad()
+    def generate_over_episodes(
+        self,
+        prompt_text: str,
+        ep_kvs_list: list[dict[int, tuple[torch.Tensor, torch.Tensor]]] | None = None,
+        max_new_tokens: int = 24,
+        beta_ext: float = 0.0,
+        stop_strings: tuple[str, ...] = ("\n",),
+    ) -> tuple[str, float]:
+        """
+        Fast batched Multi-Episode VPrefix-Replay generation (0 raw-text chunk re-prefill!).
+        Returns (generated_text, ttft_ms).
+        """
+        import time as _time
+
+        p_ids = self.tokenizer.encode(prompt_text, add_special_tokens=False)
+        if not p_ids:
+            return "", 0.0
+
+        t0 = _time.perf_counter()
+        comb_ep = self._concat_episode_kvs(ep_kvs_list or [])
+        if comb_ep is not None:
+            logits, past_kvs, m_len = self._replay_clause_over_episode(
+                p_ids, comb_ep, beta_ext=beta_ext, prior_kvs=None, base_pos=0,
+            )
+        else:
+            self.reset_stm()
+            x = self.model.model.embed_tokens(torch.tensor([p_ids], device=self.device, dtype=torch.long))
+            past_kvs = []
+            for l in range(self.n_layers):
+                x, nkv, _ = self._run_hf_layer(l, x, 0)
+                past_kvs.append(nkv)
+            logits = self.model.lm_head(self.model.model.norm(x))[0, -1]
+            m_len = 0
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        elif self.device.type == "mps":
+            torch.mps.synchronize()
+        ttft_ms = (_time.perf_counter() - t0) * 1000.0
+
+        self.past_kvs = past_kvs
+        self._mounted_ep_len = m_len
+        cur_pos = len(p_ids)
+        eos_id = getattr(self.tokenizer, "eos_token_id", None)
+        gen_ids: list[int] = []
+        nxt = int(torch.argmax(logits).item())
+        for _ in range(max_new_tokens):
+            if eos_id is not None and nxt == eos_id:
+                break
+            gen_ids.append(nxt)
+            txt = self.tokenizer.decode(gen_ids, skip_special_tokens=True)
+            if any(s in txt for s in stop_strings):
+                break
+            emb = self.model.model.embed_tokens(torch.tensor([[nxt]], device=self.device, dtype=torch.long))
+            xk = emb
+            new_kvs = []
+            for l in range(self.n_layers):
+                xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos)
+                new_kvs.append(nkv)
+            self.past_kvs = new_kvs
+            cur_pos += 1
+            nxt = int(torch.argmax(self.model.lm_head(self.model.model.norm(xk))[0, 0]).item())
+        return self.tokenizer.decode(gen_ids, skip_special_tokens=True), ttft_ms
+

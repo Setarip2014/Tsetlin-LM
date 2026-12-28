@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import platform
+import re
 import subprocess
 from pathlib import Path
 from typing import Sequence
@@ -207,6 +208,45 @@ def load_adaptor_lib(lib_dir: Path | None = None) -> ctypes.CDLL:
     lib.adaptor_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.adaptor_load.restype = ctypes.c_int
 
+    lib.adaptor_set_write_provenance.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.adaptor_set_write_provenance.restype = None
+
+    lib.adaptor_set_query_acl.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_int32,
+    ]
+    lib.adaptor_set_query_acl.restype = None
+
+    lib.adaptor_get_slot_provenance.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.adaptor_get_slot_provenance.restype = ctypes.c_int
+
+    lib.adaptor_retract_doc.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    lib.adaptor_retract_doc.restype = ctypes.c_int
+
+    lib.adaptor_retract_episode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    lib.adaptor_retract_episode.restype = ctypes.c_int
+
+    lib.adaptor_last_top_episodes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    lib.adaptor_last_top_episodes.restype = ctypes.c_int
+
     return lib
 
 
@@ -265,6 +305,241 @@ class DriftFreeAddressor:
         for bit in idx:
             b = int(bit)
             out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
+        return out
+
+
+_HYBRID_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "onto", "about",
+    "over", "under", "what", "which", "where", "when", "who", "whom", "whose",
+    "how", "why", "does", "did", "done", "doing", "was", "were", "are", "been",
+    "being", "has", "have", "had", "will", "would", "could", "should", "can",
+    "may", "might", "must", "shall", "our", "your", "their", "his", "her", "its",
+    "they", "them", "she", "him", "you", "not", "but", "nor", "yet", "also",
+    "too", "very", "just", "really", "actually", "still", "now", "then", "than",
+    "there", "here", "some", "any", "all", "each", "every", "both", "few",
+    "more", "most", "other", "such", "only", "own", "same", "one", "two", "out",
+    "off", "down", "back", "again", "once", "after", "before", "while", "during",
+    "between", "through", "please", "tell", "remind", "know", "say", "said",
+    "hey", "well", "okay", "hello", "thanks", "thank", "note", "recall", "update",
+    "quick", "currently", "using", "used", "uses", "use", "get", "got", "make",
+    "made", "take", "took", "give", "gave", "put", "set", "let", "see", "saw",
+    "went", "came", "come", "going", "need", "needs", "needed", "want", "wants",
+})
+_TOK_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def _splitmix64(x: int) -> int:
+    z = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def _hash_str64(s: str) -> int:
+    h = 14695981039346656037
+    for b in s.encode("utf-8"):
+        h ^= b
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return _splitmix64(h)
+
+
+def _light_stem(w: str) -> str:
+    if len(w) > 5 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) > 4 and w.endswith("ed"):
+        return w[:-2]
+    if len(w) > 4 and w.endswith("es"):
+        return w[:-2]
+    if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+class DualBandHybridAddressor:
+    """
+    v5 Dual-Band Hybrid 128-Byte (<=64-of-1024) Binary Addressor for Messy Paraphrases,
+    Synonyms, Unstructured Chat, and Huge Document Libraries:
+      - Band 0 (bits   0..511, 28 active bits): Frozen orthogonal QR projection of
+        salience-weighted mid-layer Transformer semantics (handles synonyms & heavy paraphrases).
+      - Band 1 (bits 512..1023, <=36 active bits): Pure-integer Disjunctive Per-Term Bloom
+        filter weighted by entity/identifier salience (guarantees zero additive dilution of
+        rare proper nouns, codes, and technical terms inside long messy chunks!).
+    Total active bits <= 28 + 36 = 64 == AD_K_ACTIVE, so 100% of BOTH Semantic and Bloom bits
+    participate natively in adaptor_core.c's 0-FP 2-Level MinHash LSH, ACL guard, GateTM,
+    RouteTM, and VetoTM with zero truncation!
+    """
+
+    BAND0_K = 24
+    BAND1_MAX_K = 40
+
+    def __init__(self, d_model: int, seed: int = 20261228, device: torch.device | str = "cpu"):
+        self.d_model = int(d_model)
+        self.seed = int(seed)
+        self.device = torch.device(device)
+        rng = np.random.default_rng(self.seed)
+
+        rows = []
+        rem = 512
+        while rem > 0:
+            blk = min(rem, self.d_model)
+            g = rng.standard_normal((self.d_model, self.d_model), dtype=np.float32)
+            q, _ = np.linalg.qr(g)
+            signs = rng.choice([-1.0, 1.0], size=(blk, 1)).astype(np.float32)
+            rows.append((q[:blk, :] * signs).astype(np.float32))
+            rem -= blk
+        P_np = np.concatenate(rows, axis=0)  # [512, d_model]
+        self.P_sem_t = torch.from_numpy(P_np.T.copy()).to(self.device)  # [d_model, 512]
+        self.P_hash = hashlib.sha256(P_np.tobytes()).hexdigest()[:16]
+
+    @staticmethod
+    def _term_bits(stem: str, k: int) -> list[int]:
+        """Deterministic prefix-consistent sequence of `k` unique bit indices in [0..511]."""
+        h = _hash_str64("W:" + stem)
+        bits: list[int] = []
+        seen: set[int] = set()
+        while len(bits) < k:
+            h = _splitmix64(h)
+            b = int(h & 511)
+            if b not in seen:
+                seen.add(b)
+                bits.append(b)
+        return bits
+
+    @classmethod
+    def encode_lexical_512(cls, text: str, extra_weights: dict[str, int] | None = None) -> np.ndarray:
+        """
+        Pure-integer Disjunctive Per-Term Bloom filter in [0..511] (returns uint64[8], <=40 bits).
+        Unlike additive SimHash, OR-ing deterministic per-term bit signatures prevents long
+        20-40 word chunks from diluting rare entities/codes, yielding crisp +10..+11 bit overlap
+        on single-entity pure-synonym paraphrases while keeping unrelated collision ~2.5-3 bits.
+        """
+        # Collect unique stems with maximum salience tier:
+        #   tier 3: identifier/entity (digit-bearing, mixed/inner-cap, or mid-sentence capitalized)
+        #   tier 2: specific content word (len >= 6) or extra_weights boost
+        #   tier 1: general content word (len < 6)
+        stem_info: dict[str, tuple[int, int]] = {}  # stem -> (tier, bonus)
+        stem_tf: dict[str, int] = {}
+        for m in _TOK_RE.finditer(text):
+            raw = m.group(0)
+            if len(raw) < 2:
+                continue
+            low = raw.lower()
+            if low in _HYBRID_STOPWORDS:
+                continue
+
+            # Sentence-start check so ordinary capitalized openers ("Following", "During")
+            # never consume Tier-3 entity slots
+            pos = m.start()
+            j = pos - 1
+            while j >= 0 and text[j] in " \t\"'([":
+                j -= 1
+            at_sent_start = (j < 0) or (text[j] in ".!?\n")
+
+            has_digit = any(c.isdigit() for c in raw)
+            has_inner_cap = any(c.isupper() for c in raw[1:])
+            is_mid_cap = raw[0].isupper() and (not at_sent_start)
+            stem = _light_stem(low)
+
+            if has_digit or has_inner_cap or is_mid_cap:
+                tier = 3
+            elif len(stem) >= 6:
+                tier = 2
+            else:
+                tier = 1
+
+            bonus = int(extra_weights.get(low, 0)) if extra_weights else 0
+            if bonus > 0 and tier < 3:
+                tier = 3
+            prev = stem_info.get(stem)
+            if prev is None or (tier, bonus) > prev:
+                stem_info[stem] = (tier, bonus)
+            stem_tf[stem] = stem_tf.get(stem, 0) + 1
+
+        out = np.zeros(8, dtype=np.uint64)
+        if not stem_info:
+            # Deterministic fallback for degenerate punctuation/stopword-only inputs
+            for b in cls._term_bits("RAW:" + text.strip().lower(), 16):
+                out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
+            return out
+
+        ents = sorted(
+            [s for s, (t, _) in stem_info.items() if t == 3],
+            key=lambda s: (-stem_info[s][1], -stem_tf.get(s, 1), -len(s), s),
+        )
+        others = sorted(
+            [s for s, (t, _) in stem_info.items() if t < 3],
+            key=lambda s: (-stem_info[s][0], -stem_tf.get(s, 1), -len(s), s),
+        )
+
+        chosen: set[int] = set()
+
+        def _add_term(stem: str, k_want: int, cap: int) -> None:
+            for b in cls._term_bits(stem, k_want):
+                if len(chosen) >= cap:
+                    break
+                chosen.add(b)
+
+        # Tier 3 (entities / codes / identifiers): up to 32 bits (28 when >=5 entities so content stems retain >=12b)
+        n_ent = len(ents)
+        if n_ent > 0:
+            ent_cap = min(28 if n_ent >= 5 else 32, cls.BAND1_MAX_K)
+            if n_ent <= 2:
+                k_ent = 11
+            elif n_ent == 3:
+                k_ent = 10
+            elif n_ent == 4:
+                k_ent = 8
+            elif n_ent == 5:
+                k_ent = 5
+            else:
+                k_ent = max(4, ent_cap // min(n_ent, 6))
+            for s in ents[:6]:
+                k_use = min(11, k_ent + (3 if stem_tf.get(s, 1) >= 2 and k_ent < 9 else 0))
+                _add_term(s, k_use, ent_cap)
+
+        # Tier 2 & 1 (content stems): fill remaining budget up to BAND1_MAX_K = 40 bits
+        if others and len(chosen) < cls.BAND1_MAX_K:
+            if n_ent == 0:
+                # Pure lowercase technical text: allocate 4..6 bits to top specific stems
+                k_base = min(6, max(4, cls.BAND1_MAX_K // max(1, min(len(others), 10))))
+                for s in others:
+                    if len(chosen) >= cls.BAND1_MAX_K:
+                        break
+                    _add_term(s, k_base, cls.BAND1_MAX_K)
+            else:
+                for s in others:
+                    if len(chosen) >= cls.BAND1_MAX_K:
+                        break
+                    k_w = 3 if stem_info[s][0] == 2 else 2
+                    _add_term(s, k_w, cls.BAND1_MAX_K)
+
+        for b in chosen:
+            out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
+        return out
+
+    @torch.no_grad()
+    def encode(
+        self,
+        h_sem: torch.Tensor,
+        text: str,
+        extra_weights: dict[str, int] | None = None,
+    ) -> np.ndarray:
+        """
+        Combines 28-of-512 Band-0 (mid-layer semantic) + <=36-of-512 Band-1 (Disjunctive Bloom)
+        into a contiguous uint64[16] (128 B, strictly <=64 active bits of 1024).
+        """
+        v = h_sem.detach().reshape(-1).float()
+        if v.device != self.P_sem_t.device:
+            v = v.to(self.P_sem_t.device)
+        v = v / (v.norm() + 1e-6)
+        proj = torch.matmul(v, self.P_sem_t)  # [512]
+        idx0 = torch.topk(proj, self.BAND0_K, sorted=False).indices.cpu().numpy()
+
+        out = np.zeros(AD_WORDS_U64, dtype=np.uint64)
+        for bit in idx0:
+            b = int(bit)
+            out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
+        out[8:16] = self.encode_lexical_512(text, extra_weights=extra_weights)
         return out
 
 
@@ -571,6 +846,84 @@ class AdaptorCoreBridge:
         return int(self.lib.adaptor_retract_entity(
             self.ptr, fnv1a_32(entity), fnv1a_32(relation) if relation else 0
         ))
+
+    def set_write_provenance(
+        self, tenant_id: int = 0, acl_mask: int = 0, doc_id: int = 0, page_num: int = 0
+    ) -> None:
+        self.lib.adaptor_set_write_provenance(
+            self.ptr,
+            int(tenant_id) & 0xFFFFFFFF,
+            int(acl_mask) & 0xFFFFFFFFFFFFFFFF,
+            int(doc_id) & 0xFFFFF,
+            int(page_num) & 0xFFF,
+        )
+
+    def set_query_acl(
+        self, tenant_id: int = 0, user_role_mask: int = 0xFFFFFFFFFFFFFFFF, enforce: bool = True
+    ) -> None:
+        self.lib.adaptor_set_query_acl(
+            self.ptr,
+            int(tenant_id) & 0xFFFFFFFF,
+            int(user_role_mask) & 0xFFFFFFFFFFFFFFFF,
+            1 if enforce else 0,
+        )
+
+    def get_slot_provenance(self, slot_id: int) -> dict | None:
+        tid = ctypes.c_uint32(0)
+        acl = ctypes.c_uint64(0)
+        doc = ctypes.c_uint32(0)
+        pg = ctypes.c_uint32(0)
+        ep = ctypes.c_uint32(0)
+        rc = self.lib.adaptor_get_slot_provenance(
+            self.ptr, int(slot_id),
+            ctypes.byref(tid), ctypes.byref(acl), ctypes.byref(doc),
+            ctypes.byref(pg), ctypes.byref(ep),
+        )
+        if rc != 0:
+            return None
+        return {
+            "slot_id": int(slot_id),
+            "tenant_id": int(tid.value),
+            "acl_mask": int(acl.value),
+            "doc_id": int(doc.value),
+            "page_num": int(pg.value),
+            "episode_id": int(ep.value),
+        }
+
+    def retract_doc(self, doc_id: int) -> int:
+        return int(self.lib.adaptor_retract_doc(self.ptr, int(doc_id) & 0xFFFFF))
+
+    def retract_episode(self, episode_id: int) -> int:
+        return int(self.lib.adaptor_retract_episode(self.ptr, int(episode_id) & 0xFFFFFFFF))
+
+    def last_top_episodes(self, max_eps: int = 4) -> list[dict]:
+        m = max(1, min(8, int(max_eps)))
+        eps = np.zeros(m, dtype=np.uint32)
+        pops = np.zeros(m, dtype=np.int32)
+        scores = np.zeros(m, dtype=np.int32)
+        sids = np.zeros(m, dtype=np.uint32)
+        docs = np.zeros(m, dtype=np.uint32)
+        pages = np.zeros(m, dtype=np.uint32)
+        n = int(self.lib.adaptor_last_top_episodes(
+            self.ptr, m,
+            eps.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            pops.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            scores.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            sids.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            docs.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            pages.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        ))
+        return [
+            {
+                "episode_id": int(eps[i]),
+                "pop": int(pops[i]),
+                "score": int(scores[i]),
+                "slot_id": int(sids[i]),
+                "doc_id": int(docs[i]),
+                "page_num": int(pages[i]),
+            }
+            for i in range(n)
+        ]
 
     def stats(self) -> dict:
         st = AdaptStatsC()
