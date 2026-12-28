@@ -85,11 +85,11 @@ Frozen Transformer Backbone (eval(), requires_grad=False, SHA-256 locked)
 
 | Backbone | Static `vpopcntq` (`beta=0..+3`) Prose ΔBPB (`P_open`) | **`Adaptor-TM v4` Held-Out (6)** | **`Adaptor-TM v4` All-12** | **`Adaptor-TM v4` Prose ΔBPB (`P_open`)** |
 |---|---:|---:|---:|---:|
-| **`Qwen2.5-0.5B`** *(verified)* | `+1.4665 .. +1.5532` (`100.0%`) | **`6/6` (`100.0%`, `0.041` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
+| **`Qwen2.5-0.5B`** *(CPU FP32)* | `+1.1125 .. +1.4150` (`94.4%`) | **`6/6` (`100.0%`, `0.041` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
+| **`Qwen2.5-1.5B`** *(M5 Pro BF16)* | `+0.5222 .. +1.2853` (`94.4%`) | **`6/6` (`100.0%`, `0.088` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
 | **`Qwen2.5-7B`** *(RTX 5070 Ti & M5 Pro)* | `+0.2347 .. +0.4141` (`100.0%`) | **`6/6` (`100.0%`, `0.052–0.151` NLL)** | **`12/12` (`100.0%`)** | **`+0.0000` (`0.0%`)** |
-| **`Qwen2.5-1.5B`** *(pending diagnostic†)* | `+0.3360 .. +0.5705` (`100.0%`) | **`6/6` (`100.0%`, `0.100` NLL)** | **`12/12` (`100.0%`)** | `+0.2738` (`13.0%`)† |
 
-*(†See [Honest Audit Notes](#honest-audit-notes) below: `7B Q-K2` dropped from `P=81.5% (+0.0274)` straight to **`P=0.0% (+0.0000)`**; `1.5B`'s single-sentence false open (`13.0%`) was isolated to the `floor_v` override in `adaptor_core.c` and tightened so borderline prose can no longer override a negative learned `GateTM` vote.)*
+- **Zero False Opens Across All 3 Scales:** Despite `36` hostile near-collision distractors in the same bank (which inflict `+0.23 .. +1.42 BPB` damage on static `vpopcntq`), learned `0-FP` `GateTM + RouteTM` hits **`6/6` (`100.0%`) held-out**, **`12/12` (`100.0%`) all-facts**, and **`+0.0000` clean-prose ΔBPB (`0.0%` false-open rate)** on `0.5B`, `1.5B`, and `7B`.
 
 ### Q-K3 — Sequential April → July Dom B → December Reversals + Unified `.adt1 + .epkv` Snapshot (Zero Replay)
 
@@ -160,19 +160,16 @@ Pure C99 single-core benchmark (`./adaptor_bench --kv-bytes 520 --top-k 12 --lsh
 
 ---
 
-## Honest Audit Notes
+## Honest Audit Notes (Resolved & Verified Across `0.5B` / `1.5B` / `7B`)
 
-Two subtle methodological anomalies surfaced during our v4 publication audit and were diagnosed down to exact mechanics:
-1. **`Qwen2.5` `rope_theta = 1,000,000` Cross-Session Physics (`*` in Q-K1):**
-   - Because `Qwen2.5` uses `rope_theta = 1,000,000` (`128K` rotary wavelength — `100×` wider than `theta = 10,000`), an ingest offset of `2,048` tokens is only `1.5%` of its RoPE span (`+0.831` cosine alignment across the lower half of head dimensions). Replaying an isolated contiguous episode with intact internal key spacing `k_{i+1} - k_i = 1` allowed `7B` to absorb `-2,048` cleanly (`0.079` vs `0.134`), while `1.5B` already degraded `23.7×` on NLL (`0.852` vs `0.036`, `10/12` vs `12/12`).
-   - Sweeping the cross-session ingest cursor (`Qwen2.5-0.5B`, 6 facts, identical contiguous conditions) proves the exact RoPE-period crossover:
-     - **`Pre-RoPE (v4)` (100% session-position invariant):** `pos=0` → `6/6 (0.155)` | `2K` → `6/6 (0.156)` | `16K` → `6/6 (0.155)` | `65K` → `6/6 (0.154)` | `131K` → **`6/6 (0.154)`**.
-     - **`Post-RoPE Bug` (monotone collapse):** `pos=0` → `6/6 (0.435)` | `2K` → `5/6 (0.751)` | `16K` → `4/6 (1.974)` | `65K` → `2/6 (6.172)` | `131K` → **`0/6 (8.526)`**.
-   - [`qwen25_acid_test.py`](qwen25_acid_test.py) now runs **both** variants at the identical cross-session cursor `ingest_pos_offset = 131,072` (1× Qwen2.5's `128K` span, well inside Adaptor-TM's `1M–5M` horizon). Verified on `0.5B` full `Q-K1`: **`Post-RoPE Bug` collapses to `1/12 (8.3%, NLL=7.704)`** vs. **`Adaptor-TM` `11/12 (0.136 NLL)`** (`56.6×` better NLL!).
-2. **`Q-K2` Learned-Gate Restraint & `floor_v` Override Fix (`†` in Q-K2):**
-   - Adding the `below_noise_floor` guard (`adaptor_core.c`) and lowering `do_probe` to `top1_pop >= 12` (`backbone_hooks.py`) drove **`Qwen2.5-7B` `Q-K2`** straight from `P=81.5% (+0.0274)` to **`P=0.0% (+0.0000)`** (`HeldOut 6/6`, `All-12 12/12`, `0.052` NLL).
-   - `Qwen2.5-1.5B` `Q-K2` remained unchanged at `P=13.0% (+0.2738)` (`~14/108` tokens = 1 sentence held mounted after a single false open) because [`adaptor_core.c`](adaptor_core.c)'s `floor_v` safety override in `gate_branch == 2` was forcing the gate open on borderline `top1_pop >= op_th && peak >= pk_th + 2` prose hits even when learned `GateTM` voted strongly negative (`gvote = -15..-6` on prose vs `+9..+17`, `pop1 = 43..56` on true facts).
-   - **Fixed in [`adaptor_core.c`](adaptor_core.c):** tightened `floor_v` to `top1_pop >= op_th + 8 && peak >= pk_th + 5` (far above clean prose, well below true facts) and added a 1-line `Q-K2` false-open diagnostic in [`qwen25_acid_test.py`](qwen25_acid_test.py). Verified `0.0% / +0.0000` on `0.5B Q-K2` and `75.0%` All-24 on local `1M K2`.
+Two subtle methodological anomalies surfaced during our v4 publication audit and were resolved down to exact mechanics:
+1. **`Qwen2.5` `rope_theta = 1,000,000` Cross-Session Physics (`Q-K1`):**
+   - Because `Qwen2.5` uses `rope_theta = 1,000,000` (`128K` rotary wavelength — `100×` wider than `theta = 10,000`), a short `2,048`-token ingest offset is only `1.5%` of its RoPE span (`+0.831` cosine alignment on low-frequency bands), allowing 28-layer `7B` replay to temporarily absorb `-2,048`.
+   - Sweeping the cross-session ingest cursor (`Qwen2.5-0.5B`, 6 facts, identical contiguous conditions) proved the exact RoPE-period crossover: **`Pre-RoPE (v4)` stays bit-invariant (`6/6`, `0.154–0.156` NLL from `pos=0` to `131K`)**, whereas **`Post-RoPE Bug` collapses monotonically (`pos=0 → 6/6 (0.435)`, `2K → 5/6 (0.751)`, `16K → 4/6 (1.974)`, `65K → 2/6 (6.172)`, `131K → 0/6 (8.526)`)**.
+   - Running **both** variants at the identical cross-session cursor `ingest_pos_offset = 131,072` cleanly exposes the true gap across all three scales: **`7B` collapses to `0/12 (6.616 NLL)` vs. `Adaptor-TM 12/12 (0.113 NLL)` (`58.5×`)**, **`1.5B` collapses to `4/12 (4.531 NLL)` vs. `Adaptor-TM 12/12 (0.056 NLL)` (`80.9×`)**, and **`0.5B` collapses to `1/12 (7.704 NLL)` vs. `Adaptor-TM 11/12 (0.136 NLL)` (`56.6×`)**.
+2. **`Q-K2` Learned-Gate Restraint & Bare-Prefix Fix (`0.0%` False Opens Across All 3 Scales):**
+   - Adding the calibrated `below_noise_floor` guard + tightening `floor_v` in [`adaptor_core.c`](adaptor_core.c) and lowering counterfactual `do_probe` to `top1_pop >= 12` in [`backbone_hooks.py`](backbone_hooks.py) drove **`Qwen2.5-7B` `Q-K2`** from `P=81.5% (+0.0274)` straight to **`P=0.0% (+0.0000)`**.
+   - `Qwen2.5-1.5B`'s remaining `13.0%` (`14/108` = Sentence 1 tokens `j = 8..21`) traced to a bare `j < 3` opener (`'When'` / `' designing'`) colliding against a 16-token `filler_bg` chunk whose `_h_ema` had been reset to `None`. Preserving continuous `_h_ema` across contiguous filler chunks and requiring `len(self._clause_toks) >= 3` before mounting `VPrefix-Replay` in [`backbone_hooks.py`](backbone_hooks.py) drove **`1.5B` `Q-K2`** straight to **`HeldOut 6/6 (100.0%, 0.088 NLL) | All-12 12/12 | Prose ΔBPB = +0.0000 (P = 0.0%)`**, locking `0.0%` false-open rate across all three scales (`0.5B`, `1.5B`, `7B`).
 
 ---
 
