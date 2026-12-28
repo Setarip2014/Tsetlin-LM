@@ -678,7 +678,7 @@ def run_qk1(
     dev = next(model.parameters()).device
     mode_tag = f"All-L VPrefix-{'INT8' if quant_int8 else 'BF16'}" if vprefix_mode else f"Partial taps={taps}"
     print("\n" + "=" * 78)
-    print(f"  PHASE 1 (Q-K1): {model_id} Buried Unseen Facts (gap={gap_tokens}t, W_stm={w_stm}, {mode_tag}, ep_iso={episode_isolate})")
+    print(f"  PHASE 1 (Q-K1): {model_id} Buried Unseen Facts (gap={gap_tokens}t, W_stm={w_stm}, ingest_pos=131K, {mode_tag}, ep_iso={episode_isolate})")
     print("=" * 78)
     filler = build_filler_tokens(tok, gap_tokens, offset=2)
 
@@ -737,12 +737,15 @@ def run_qk1(
         tf = sess.recommended_tau_filler
         sess.core.set_episode_isolation(episode_isolate)
         sess.core.configure(learn_gate=1, learn_route=1, veto_enabled=1, static_beta=3.0, min_pop=12, tau_write=tw)
-        # Advance stream mid-conversation (~2048t) before facts arrive so Post-RoPE keys carry realistic
-        # mid-stream absolute positions (exposing true rotary phase drift cleanly without artificial pos~0 bias!)
-        lead_len = min(gap_tokens, 2048)
-        if lead_len > 0:
-            sess.prefill_tokens(build_filler_tokens(tok, lead_len, offset=9), chunk_size=64, write_surprise=False)
-            sess._h_ema = None
+        # Simulate a realistic cross-session memory bank cursor (pos = 131,072 — 1x Qwen2.5's 128K
+        # rope_theta=1M period, well inside Adaptor-TM's 1M-5M slot horizon) with 256t contiguous
+        # warm-up filler so STM & episode keys stay causally aligned during ingestion for BOTH
+        # Pre-RoPE (session-position invariant) and Post-RoPE Bug (true cross-session rotary drift).
+        ingest_pos_offset = 131072
+        sess.pos = ingest_pos_offset
+        sess._addr_pos = ingest_pos_offset
+        sess.prefill_tokens(build_filler_tokens(tok, min(w_stm, 256), offset=9), chunk_size=64, write_surprise=False)
+        sess._h_ema = None
         for idx, (sub, rel, val) in enumerate(QK1_FACTS):
             _ingest_fact_seq(sess, tok, sub, rel, val, episode_isolate=episode_isolate)
             sess.finalize_episode()
@@ -869,6 +872,7 @@ def run_qk1(
     return {
         "gap_tokens": gap_tokens,
         "w_stm": w_stm,
+        "ingest_pos_offset": 131072,
         "vprefix_mode": vprefix_mode,
         "quant_int8": quant_int8,
         "tapped_layers": list(range(int(model.config.num_hidden_layers))) if vprefix_mode else taps,
@@ -959,6 +963,21 @@ def run_qk2(
                 held_nlls.append(o.nll_adapt)
 
         ad_bpb, base_bpb, open_prose = eval_clean_prose_bpb(sess, CLEAN_PROSE_EVAL, adapt_enabled=True)
+        fp_diag = []
+        if learn_gate and open_prose > 0.0:
+            eval_ids = tok.encode(CLEAN_PROSE_EVAL, add_special_tokens=False)
+            sess.reset_stm()
+            for j in range(len(eval_ids) - 1):
+                op = sess.step(eval_ids[j], target_id=eval_ids[j + 1], learn=False, adapt_enabled=True)
+                dq = sess.core.last_query_diag()
+                if j >= 8 and dq["beta_gate"] > -11.5:
+                    fp_diag.append(
+                        f"j={j} tok={tok.decode([eval_ids[j]])!r} pop1={dq['top1_pop']} "
+                        f"pk={dq['top1_pop']-dq['top8_pop']} br={dq['gate_branch']} "
+                        f"gv={dq['gate_vote']:+d} ev={dq['eff_gate_vote']:+d}"
+                    )
+                    if len(fp_diag) >= 3:
+                        break
         st = sess.core.stats()
         sess.core.close()
         _cleanup_device(dev)
@@ -984,6 +1003,8 @@ def run_qk2(
             f"Prose dBPB={res['prose_fp_delta_bpb']:+.4f} (open F={res['gate_open_facts_pct']:5.1f}% P={res['gate_open_prose_pct']:5.1f}%) | {res['wall_s']:.1f}s",
             flush=True,
         )
+        if fp_diag:
+            print(f"    [Q-K2 prose false-open diag] {' | '.join(fp_diag)}", flush=True)
         return res
 
     return {

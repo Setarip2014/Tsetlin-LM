@@ -1503,10 +1503,10 @@ int adaptor_query(
         int peak   = top1_pop - top8_pop;
         int op_th  = ctx->gate_open_pop;
         int pk_th  = ctx->gate_peak_floor;
-        /* Sharp calibrated exact-context match (high peak SNR above clean-prose floor) with non-negative utility */
+        /* Sharp calibrated exact-context match (far above clean-prose ceiling) with non-negative utility */
         if (top1_util >= 0 &&
             ((top1_pop >= op_th + 14 && (margin >= 2 || peak >= pk_th || n_cand == 1)) ||
-             (top1_pop >= op_th && peak >= pk_th + 2 && (margin >= 2 || peak >= pk_th + 4 || n_cand == 1)))) {
+             (top1_pop >= op_th + 8 && peak >= pk_th + 5 && (margin >= 2 || peak >= pk_th + 6 || n_cand == 1)))) {
             int floor_v = 4 + ((peak > pk_th) ? (peak - pk_th) : 0) + ((top1_pop > op_th) ? ((top1_pop - op_th) >> 2) : 0);
             if (eff_vote < floor_v) eff_vote = floor_v;
         }
