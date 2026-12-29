@@ -324,6 +324,11 @@ _HYBRID_STOPWORDS = frozenset({
     "quick", "currently", "using", "used", "uses", "use", "get", "got", "make",
     "made", "take", "took", "give", "gave", "put", "set", "let", "see", "saw",
     "went", "came", "come", "going", "need", "needs", "needed", "want", "wants",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "june", "july", "august",
+    "september", "october", "november", "december", "spring", "summer", "autumn", "winter",
+    "today", "yesterday", "tomorrow", "morning", "evening", "night", "midnight",
+    "week", "weekly", "month", "monthly", "quarter", "quarterly", "annual", "annually",
 })
 _TOK_RE = re.compile(r"[A-Za-z0-9]+")
 
@@ -479,22 +484,22 @@ class DualBandHybridAddressor:
                     break
                 chosen.add(b)
 
-        # Tier 3 (entities / codes / identifiers): up to 32 bits (28 when >=5 entities so content stems retain >=12b)
+        # Tier 3 (entities / codes / identifiers): up to 34 bits for <=4 entities (30 for >=5 so content stems retain >=10b)
         n_ent = len(ents)
         if n_ent > 0:
-            ent_cap = min(28 if n_ent >= 5 else 32, cls.BAND1_MAX_K)
+            ent_cap = min(30 if n_ent >= 5 else 34, cls.BAND1_MAX_K)
             if n_ent <= 2:
-                k_ent = 11
+                k_ent = 12
             elif n_ent == 3:
-                k_ent = 10
+                k_ent = 11
             elif n_ent == 4:
-                k_ent = 8
+                k_ent = 9
             elif n_ent == 5:
-                k_ent = 5
+                k_ent = 6
             else:
-                k_ent = max(4, ent_cap // min(n_ent, 6))
+                k_ent = max(5, ent_cap // min(n_ent, 6))
             for s in ents[:6]:
-                k_use = min(11, k_ent + (3 if stem_tf.get(s, 1) >= 2 and k_ent < 9 else 0))
+                k_use = min(12, k_ent + (3 if stem_tf.get(s, 1) >= 2 and k_ent < 9 else 0))
                 _add_term(s, k_use, ent_cap)
 
         # Tier 2 & 1 (content stems): fill remaining budget up to BAND1_MAX_K = 40 bits

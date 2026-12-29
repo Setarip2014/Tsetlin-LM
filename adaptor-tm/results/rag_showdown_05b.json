@@ -7,39 +7,42 @@
     "n_facts": 16,
     "n_distractors": 48,
     "base_hits": 0,
+    "base_gen_em": 0,
     "base_nll": 7.7041,
     "v4_hits": 4,
     "v4_nll": 5.2156,
-    "rag_hits": 9,
-    "rag_nll": 1.95,
-    "rag_r1": 15,
+    "rag_hits": 8,
+    "rag_gen_em": 15,
+    "rag_nll": 2.0603,
+    "rag_r1": 16,
     "rag_r2": 16,
-    "rag_cite": 15,
-    "rag_query_us": 497.0,
-    "rag_ttft_ms": 635.71,
+    "rag_cite": 16,
+    "rag_query_us": 687.8,
+    "rag_ttft_ms": 635.52,
     "v5_hits": 9,
+    "v5_gen_em": 16,
     "v5_nll": 1.9536,
     "v5_r1": 16,
     "v5_r2": 16,
     "v5_cite": 16,
     "v5_open": 16,
-    "v5_query_us": 17.9,
-    "v5_ttft_ms": 235.94,
-    "ttft_speedup": 2.69,
+    "v5_query_us": 11.6,
+    "v5_ttft_ms": 224.04,
+    "ttft_speedup": 2.84,
     "samples": [
       {
         "q": "Which analytical storage engine is Kestrel currently running on?",
         "target": "DuckDB",
         "v5_gen": "the DuckDB analytical storage engine.",
         "citation": "[infra_postmortem.md, p.4 \u00a73.1]",
-        "pop1": 21
+        "pop1": 23
       },
       {
         "q": "What city is Marisol working out of these days?",
         "target": "Reykjavik",
         "v5_gen": "Reykjavik.",
         "citation": "[staff_directory.md, p.2 \u00a71.4]",
-        "pop1": 18
+        "pop1": 20
       },
       {
         "q": "What is the emergency clearance codeword for Calypso?",
@@ -53,43 +56,90 @@
         "target": "Nadia",
         "v5_gen": "Nadia for weekly architecture reviews and sprint sign-off",
         "citation": "[org_chart_q2.md, p.3 \u00a72.1]",
-        "pop1": 33
+        "pop1": 34
       },
       {
         "q": "Which operating system powers the servers at Facility Halcyon?",
         "target": "FreeBSD",
         "v5_gen": "FreeBSD.",
         "citation": "[datacenter_ops.md, p.11 \u00a76.3]",
-        "pop1": 30
+        "pop1": 31
       }
     ]
   },
   "track_r5": {
     "n_clean": 10,
     "rag_false_inject": 10,
-    "rag_dnll": 0.0394,
-    "rag_ttft_ms": 629.69,
+    "rag_dnll": 0.0444,
+    "rag_ttft_ms": 612.41,
     "v5_false_open": 0,
     "v5_dnll": 0.0,
-    "v5_ttft_ms": 237.94,
+    "v5_ttft_ms": 231.08,
     "ttft_speedup": 2.65
   },
   "track_r2": {
     "n_reversals": 8,
     "rag_dec_truth": 3,
-    "rag_stale_poison": 4,
+    "rag_gen_true": 3,
+    "rag_stale_poison": 5,
     "rag_stale_cites": 8,
     "v5_dec_truth": 5,
+    "v5_gen_true": 5,
     "v5_stale_poison": 2,
     "v5_stale_cites": 0,
     "v5_auto_retracted": 8,
     "v5_ortho_false_retract": 0,
-    "v5_ortho_tested": 2
+    "v5_ortho_tested": 2,
+    "v5_miss_diag": [
+      {
+        "idx": 0,
+        "true": "SQLite",
+        "stale": "PostgreSQL",
+        "stale_flag": true,
+        "open": true,
+        "pop1": 28,
+        "cites": [
+          "dec_updates.md:p1",
+          "dec_updates.md:p101"
+        ],
+        "nll_true": 1.51,
+        "nll_stale": 0.8,
+        "gen": "PostgreSQL."
+      },
+      {
+        "idx": 2,
+        "true": "falcon",
+        "stale": "badger",
+        "stale_flag": true,
+        "open": true,
+        "pop1": 41,
+        "cites": [
+          "dec_updates.md:p3"
+        ],
+        "nll_true": 1.07,
+        "nll_stale": 0.98,
+        "gen": "badger."
+      },
+      {
+        "idx": 7,
+        "true": "Lidar",
+        "stale": "Radar",
+        "stale_flag": false,
+        "open": true,
+        "pop1": 29,
+        "cites": [
+          "dec_updates.md:p8"
+        ],
+        "nll_true": 3.39,
+        "nll_stale": 6.12,
+        "gen": "a combination of optical and radar sensors to provide navigation"
+      }
+    ]
   },
   "track_r3": {
     "n_docs": 6,
     "auth_ret": 6,
-    "auth_ans": 3,
+    "auth_ans": 2,
     "unauth_role_leaks": 0,
     "unauth_role_tested": 5,
     "adv_injection_leaks": 0,
@@ -105,7 +155,7 @@
       "model_sha256": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
       "reindexed_chunks": 0,
       "hot_episodes": 6,
-      "elapsed_ms": 38.6
+      "elapsed_ms": 42.3
     },
     "reload_ans_hits": 4,
     "reload_exact_cites": 6,
@@ -115,7 +165,7 @@
       "new_sha256": "upgraded_nextgen_backbone_sha256",
       "reindexed_chunks": 16,
       "hot_episodes": 0,
-      "elapsed_ms": 4125.6
+      "elapsed_ms": 3779.9
     },
     "post_mig_ans_hits": 4,
     "post_mig_exact_cites": 6,
@@ -125,5 +175,5 @@
   },
   "sha256_after": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
   "weights_100pct_frozen": true,
-  "total_wall_s": 255.4
+  "total_wall_s": 291.3
 }

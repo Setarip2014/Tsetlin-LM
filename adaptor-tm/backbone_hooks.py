@@ -1118,7 +1118,7 @@ class HFAdaptorSession:
             hs = self._norm_sem_vec(h_sem_seq)
             w_sl = weights.unsqueeze(-1)
             h_pool = (hs * w_sl).sum(dim=0) / (w_sl.sum() + 1e-6)
-            h_sem = F.normalize(0.70 * F.normalize(h_pool, dim=-1) + 0.30 * hs[-1], dim=-1)
+            h_sem = F.normalize(0.90 * F.normalize(h_pool, dim=-1) + 0.10 * hs[-1], dim=-1)
             b_hybrid = self.hybrid_addressor.encode(h_sem, text)
             out["h_sem"] = h_sem.detach().cpu()
             out["b_hybrid"] = b_hybrid

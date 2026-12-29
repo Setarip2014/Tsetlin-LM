@@ -565,7 +565,12 @@ def run_track_r1(model, tok, model_id: str) -> dict[str, Any]:
           f"v5 hot KV={lib.hot_kv_bytes/(1024*1024):.1f} MiB | hybrid_open_pop={lib.open_pop}, pk={lib.peak_floor}", flush=True)
 
     # 3. Evaluate all 4 systems on all 16 messy paraphrased questions!
+    def _gen_contains(gen_txt: str, target: str) -> bool:
+        t = target.strip().lower()
+        return bool(t) and (t in gen_txt.lower())
+
     base_hits = v4_hits = rag_hits = v5_hits = 0
+    base_gem = rag_gem = v5_gem = 0
     base_nlls, v4_nlls, rag_nlls, v5_nlls = [], [], [], []
     rag_r1 = rag_r2 = rag_cite = 0
     v5_r1 = v5_r2 = v5_cite = v5_open = 0
@@ -582,6 +587,8 @@ def run_track_r1(model, tok, model_id: str) -> dict[str, Any]:
         sb = sess.score_continuation_over_episodes(prompt, ans, ep_kvs_list=None)
         base_hits += sb["hit1"]
         base_nlls.append(sb["nll_first"])
+        gen_b, _ = sess.generate_over_episodes(prompt, ep_kvs_list=None, max_new_tokens=10, stop_strings=("\n", "."))
+        base_gem += int(_gen_contains(gen_b, ans))
 
         # (b) Adaptor-TM v4 (Layer-2 EMA only)
         sess_v4.reset_stm()
@@ -608,6 +615,8 @@ def run_track_r1(model, tok, model_id: str) -> dict[str, Any]:
         rag_hits += sr["hit1"]
         rag_nlls.append(sr["nll_first"])
         rag_ttfts.append(sr["ttft_ms"])
+        gen_r, _ = sess.generate_over_episodes(rag_prompt, ep_kvs_list=None, max_new_tokens=10, stop_strings=("\n", "."))
+        rag_gem += int(_gen_contains(gen_r, ans))
 
         # (d) Adaptor-TM v5 (Dual-Band 128 B 0-FP + Multi-Ep VPrefix-INT8, Top-2)
         ret5 = lib.retrieve(q, tenant_id=1, user_role_mask=ROLE_PUBLIC, enforce_acl=True, max_episodes=2, respect_gate=True)
@@ -620,23 +629,25 @@ def run_track_r1(model, tok, model_id: str) -> dict[str, Any]:
             v5_cite += 1
         if any(c.title == gold_title and c.page_num == gold_pg for c in cites):
             v5_r2 += 1
-        s5 = sess.score_continuation_over_episodes(prompt, ans, ep_kvs_list=(ret5["ep_kvs"] if ret5["gate_open"] else None))
+        kvs5 = ret5["ep_kvs"] if ret5["gate_open"] else None
+        s5 = sess.score_continuation_over_episodes(prompt, ans, ep_kvs_list=kvs5)
         v5_hits += s5["hit1"]
         v5_nlls.append(s5["nll_first"])
         v5_ttfts.append(s5["ttft_ms"])
+        gen5, _ = sess.generate_over_episodes(prompt, ep_kvs_list=kvs5, max_new_tokens=10, stop_strings=("\n", "."))
+        v5_gem += int(_gen_contains(gen5, ans))
 
         if idx < 5:
-            gen5, _ = sess.generate_over_episodes(prompt, ep_kvs_list=(ret5["ep_kvs"] if ret5["gate_open"] else None), max_new_tokens=10, stop_strings=("\n", "."))
             c_str = cites[0].format_short() if cites else "[NONE]"
             samples.append({"q": q, "target": ans.strip(), "v5_gen": gen5.strip(), "citation": c_str, "pop1": ret5["top1_pop"]})
 
     n = len(fact_meta)
     ttft_speedup = float(np.mean(rag_ttfts)) / max(1e-3, float(np.mean(v5_ttfts)))
-    print(f"  [Frozen Base (W_stm=256)        ] Ans Top-1={base_hits:2d}/{n} ({100*base_hits/n:5.1f}%) | NLL={np.mean(base_nlls):6.3f}")
-    print(f"  [Adaptor-TM v4 (Layer-2 EMA)    ] Ans Top-1={v4_hits:2d}/{n} ({100*v4_hits/n:5.1f}%) | NLL={np.mean(v4_nlls):6.3f}")
-    print(f"  [Trad Hybrid RAG (BM25+Cos+RRF) ] Ans Top-1={rag_hits:2d}/{n} ({100*rag_hits/n:5.1f}%) | NLL={np.mean(rag_nlls):6.3f} | "
+    print(f"  [Frozen Base (W_stm=256)        ] Top-1={base_hits:2d}/{n} ({100*base_hits/n:5.1f}%) | Gen-EM={base_gem:2d}/{n} ({100*base_gem/n:5.1f}%) | NLL={np.mean(base_nlls):6.3f}")
+    print(f"  [Adaptor-TM v4 (Layer-2 EMA)    ] Top-1={v4_hits:2d}/{n} ({100*v4_hits/n:5.1f}%) |                   | NLL={np.mean(v4_nlls):6.3f}")
+    print(f"  [Trad Hybrid RAG (BM25+Cos+RRF) ] Top-1={rag_hits:2d}/{n} ({100*rag_hits/n:5.1f}%) | Gen-EM={rag_gem:2d}/{n} ({100*rag_gem/n:5.1f}%) | NLL={np.mean(rag_nlls):6.3f} | "
           f"R@1={rag_r1}/{n} R@2={rag_r2}/{n} Cite={rag_cite}/{n} | q={np.mean(rag_qus):5.1f}us | TTFT={np.mean(rag_ttfts):6.1f}ms")
-    print(f"  [Adaptor-TM v5 (DualBand 0-FP)  ] Ans Top-1={v5_hits:2d}/{n} ({100*v5_hits/n:5.1f}%) | NLL={np.mean(v5_nlls):6.3f} | "
+    print(f"  [Adaptor-TM v5 (DualBand 0-FP)  ] Top-1={v5_hits:2d}/{n} ({100*v5_hits/n:5.1f}%) | Gen-EM={v5_gem:2d}/{n} ({100*v5_gem/n:5.1f}%) | NLL={np.mean(v5_nlls):6.3f} | "
           f"R@1={v5_r1}/{n} R@2={v5_r2}/{n} Cite={v5_cite}/{n} | q={np.mean(v5_qus):5.1f}us | TTFT={np.mean(v5_ttfts):6.1f}ms ({ttft_speedup:.2f}x faster TTFT!)")
     print("\n  --- Sample Messy Paraphrased Answers + Zero-Hallucination Citations (Adaptor-TM v5) ---")
     for s in samples:
@@ -690,12 +701,12 @@ def run_track_r1(model, tok, model_id: str) -> dict[str, Any]:
         "r1": {
             "n_facts": n,
             "n_distractors": 48,
-            "base_hits": base_hits, "base_nll": round(float(np.mean(base_nlls)), 4),
+            "base_hits": base_hits, "base_gen_em": base_gem, "base_nll": round(float(np.mean(base_nlls)), 4),
             "v4_hits": v4_hits, "v4_nll": round(float(np.mean(v4_nlls)), 4),
-            "rag_hits": rag_hits, "rag_nll": round(float(np.mean(rag_nlls)), 4),
+            "rag_hits": rag_hits, "rag_gen_em": rag_gem, "rag_nll": round(float(np.mean(rag_nlls)), 4),
             "rag_r1": rag_r1, "rag_r2": rag_r2, "rag_cite": rag_cite,
             "rag_query_us": round(float(np.mean(rag_qus)), 1), "rag_ttft_ms": round(float(np.mean(rag_ttfts)), 2),
-            "v5_hits": v5_hits, "v5_nll": round(float(np.mean(v5_nlls)), 4),
+            "v5_hits": v5_hits, "v5_gen_em": v5_gem, "v5_nll": round(float(np.mean(v5_nlls)), 4),
             "v5_r1": v5_r1, "v5_r2": v5_r2, "v5_cite": v5_cite, "v5_open": v5_open,
             "v5_query_us": round(float(np.mean(v5_qus)), 1), "v5_ttft_ms": round(float(np.mean(v5_ttfts)), 2),
             "ttft_speedup": round(ttft_speedup, 2),
@@ -762,9 +773,13 @@ def run_track_r2(model, tok, model_id: str) -> dict[str, Any]:
             ortho_false_retract += 1
 
     # Evaluate messy paraphrased queries on BOTH Traditional Hybrid RAG and Adaptor-TM v5
-    rag_dec = rag_stale = rag_stale_cite = 0
-    v5_dec = v5_stale = v5_stale_cite = 0
-    for _, _, q, prompt, stale_val, true_val in R2_REVERSALS:
+    rag_dec = rag_stale = rag_stale_cite = rag_gen_true = 0
+    v5_dec = v5_stale = v5_stale_cite = v5_gen_true = 0
+    v5_miss_diag: list[dict[str, Any]] = []
+    for idx_r, (_, _, q, prompt, stale_val, true_val) in enumerate(R2_REVERSALS):
+        tv_low = true_val.strip().lower()
+        sv_low = stale_val.strip().lower()
+
         # Traditional Hybrid RAG (Top-2)
         q_enc = sess.encode_text_semantic(q, compute_kv=False)
         r_docs, _ = rag.retrieve(q, q_enc["h_sem"], top_k=2)
@@ -773,6 +788,9 @@ def run_track_r2(model, tok, model_id: str) -> dict[str, Any]:
         rp = rag.build_stuffed_prompt(r_docs, prompt)
         sr_true = sess.score_continuation_over_episodes(rp, true_val, ep_kvs_list=None)
         sr_stale = sess.score_continuation_over_episodes(rp, stale_val, ep_kvs_list=None)
+        gen_r, _ = sess.generate_over_episodes(rp, ep_kvs_list=None, max_new_tokens=10, stop_strings=("\n", "."))
+        if tv_low in gen_r.lower():
+            rag_gen_true += 1
         if sr_true["hit1"]:
             rag_dec += 1
         elif sr_stale["hit1"] or sr_stale["nll_first"] < sr_true["nll_first"]:
@@ -785,27 +803,48 @@ def run_track_r2(model, tok, model_id: str) -> dict[str, Any]:
         kvs5 = ret5["ep_kvs"] if ret5["gate_open"] else None
         s5_true = sess.score_continuation_over_episodes(prompt, true_val, ep_kvs_list=kvs5)
         s5_stale = sess.score_continuation_over_episodes(prompt, stale_val, ep_kvs_list=kvs5)
+        gen5, _ = sess.generate_over_episodes(prompt, ep_kvs_list=kvs5, max_new_tokens=10, stop_strings=("\n", "."))
+        if tv_low in gen5.lower():
+            v5_gen_true += 1
         if s5_true["hit1"]:
             v5_dec += 1
-        elif s5_stale["hit1"] or s5_stale["nll_first"] < s5_true["nll_first"]:
-            v5_stale += 1
+        else:
+            is_st = bool(s5_stale["hit1"] or s5_stale["nll_first"] < s5_true["nll_first"])
+            if is_st:
+                v5_stale += 1
+            v5_miss_diag.append({
+                "idx": idx_r,
+                "true": true_val.strip(),
+                "stale": stale_val.strip(),
+                "stale_flag": is_st,
+                "open": ret5["gate_open"],
+                "pop1": ret5["top1_pop"],
+                "cites": [f"{c.title}:p{c.page_num}" for c in ret5["citations"]],
+                "nll_true": round(s5_true["nll_first"], 2),
+                "nll_stale": round(s5_stale["nll_first"], 2),
+                "gen": gen5.strip(),
+            })
 
     n = len(R2_REVERSALS)
-    print(f"  [Trad Hybrid RAG (No Retraction)] Dec Truth={rag_dec}/{n} ({100*rag_dec/n:5.1f}%) | "
+    print(f"  [Trad Hybrid RAG (No Retraction)] Top-1 Truth={rag_dec}/{n} ({100*rag_dec/n:5.1f}%) | Gen-EM={rag_gen_true}/{n} | "
           f"Stale Poison={rag_stale}/{n} ({100*rag_stale/n:5.1f}%) | Stale April Citations={rag_stale_cite}/{n}")
-    print(f"  [Adaptor-TM v5 (Neural VetoTM)  ] Dec Truth={v5_dec}/{n} ({100*v5_dec/n:5.1f}%) | "
+    print(f"  [Adaptor-TM v5 (Neural VetoTM)  ] Top-1 Truth={v5_dec}/{n} ({100*v5_dec/n:5.1f}%) | Gen-EM={v5_gen_true}/{n} | "
           f"Stale Poison={v5_stale}/{n} ({100*v5_stale/n:5.1f}%) | Stale April Citations={v5_stale_cite}/{n} | "
           f"Auto-Retracted={total_retracted}/{n} | Ortho False-Retract={ortho_false_retract}/{len(ortho_controls)}")
+    for md in v5_miss_diag:
+        print(f"    [R2 diag #{md['idx']}] true={md['true']!r}({md['nll_true']}) vs stale={md['stale']!r}({md['nll_stale']}) | "
+              f"open={md['open']} pop1={md['pop1']} cites={md['cites']} | gen={md['gen']!r}")
 
     lib.close()
     sess.core.close()
     return {
         "n_reversals": n,
-        "rag_dec_truth": rag_dec, "rag_stale_poison": rag_stale, "rag_stale_cites": rag_stale_cite,
-        "v5_dec_truth": v5_dec, "v5_stale_poison": v5_stale, "v5_stale_cites": v5_stale_cite,
+        "rag_dec_truth": rag_dec, "rag_gen_true": rag_gen_true, "rag_stale_poison": rag_stale, "rag_stale_cites": rag_stale_cite,
+        "v5_dec_truth": v5_dec, "v5_gen_true": v5_gen_true, "v5_stale_poison": v5_stale, "v5_stale_cites": v5_stale_cite,
         "v5_auto_retracted": total_retracted,
         "v5_ortho_false_retract": ortho_false_retract,
         "v5_ortho_tested": len(ortho_controls),
+        "v5_miss_diag": v5_miss_diag,
     }
 
 
@@ -961,7 +1000,7 @@ def run_track_r4(model, tok, model_id: str) -> dict[str, Any]:
         sess3.core.close()
 
     print(f"  Bounded LRU KV Slab (cap={tight_cap_mib:.2f} MiB): actual={hot_mib_bounded:.2f} MiB | "
-          f"evictions={evictions_ingest} | cold->hot transition: {src1} -> {src2}")
+          f"evictions={evictions_ingest} | cold->hot transition: {src1} -> {src2} (q0_pop1={r_cold['top1_pop']})")
     print(f"  Same-Model Hot Reload : mode={reload_info['mode']} | reindexed={reload_info['reindexed_chunks']} | "
           f"Ans={rel_hits}/6 Cite={rel_cites}/6 | {reload_info['elapsed_ms']}ms")
     print(f"  Cross-Model Migration : mode={mig_info['mode']} | active={active_cnt} retracted={retracted_cnt} | "
