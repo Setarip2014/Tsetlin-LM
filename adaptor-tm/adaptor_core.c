@@ -1639,10 +1639,36 @@ int adaptor_query(
     int top1_pop = pool[0].pop;
     int top2_pop, top8_pop;
     if (!ctx->episode_isolate && n_eps >= 1) {
-        /* Multi-sentence document mode: measure margin & SNR peak across DISTINCT episodes
-         * so a paragraph never ties with or inflates top8 via its own sentence sub-slots! */
-        top2_pop = (n_eps >= 2) ? ctx->last_ep_pops[1] : 0;
-        top8_pop = (n_eps >= 8) ? ctx->last_ep_pops[7] : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+        /* Multi-chunk document mode: measure margin & SNR peak across DISTINCT episodes
+         * excluding `top1`'s own `doc_id` (when provenance is present), so sibling paragraphs
+         * or turns of the winning document never cancel `margin` or inflate `top8_pop`, while
+         * keeping the background episode noise floor uninflated! */
+        uint32_t top1_doc = ctx->prov ? ad_unpack_doc_id(ctx->prov[top1_id].doc_page) : 0U;
+        if (top1_doc != 0U) {
+            uint32_t seen_eps[8];
+            int bg_pops[8];
+            int n_bg = 0;
+            for (int i = 0; i < need_sort && n_bg < 8; i++) {
+                uint32_t sid = pool[i].id;
+                uint32_t did = ad_unpack_doc_id(ctx->prov[sid].doc_page);
+                if (did == top1_doc) continue;
+                uint32_t eid = ctx->episode_ids ? ctx->episode_ids[sid] : sid;
+                int dup = 0;
+                for (int e = 0; e < n_bg; e++) {
+                    if (seen_eps[e] == eid) { dup = 1; break; }
+                }
+                if (!dup) {
+                    seen_eps[n_bg] = eid;
+                    bg_pops[n_bg]  = pool[i].pop;
+                    n_bg++;
+                }
+            }
+            top2_pop = (n_bg >= 1) ? bg_pops[0] : 0;
+            top8_pop = (n_bg >= 7) ? bg_pops[6] : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+        } else {
+            top2_pop = (n_eps >= 2) ? ctx->last_ep_pops[1] : 0;
+            top8_pop = (n_eps >= 8) ? ctx->last_ep_pops[7] : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+        }
     } else {
         top2_pop = (n_cand >= 2) ? pool[1].pop : 0;
         /* When fewer than 8 slots even passed min_pop, the true 8th-highest slot in the bank is strictly < min_pop */

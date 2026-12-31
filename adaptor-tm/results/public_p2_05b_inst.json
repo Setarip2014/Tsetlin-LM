@@ -13,34 +13,23 @@
       "rag_f1": 0.3282,
       "rag_r1": 12,
       "rag_r2": 17,
-      "rag_query_us": 997.5,
-      "rag_ttft_ms": 1262.39,
-      "v5_match": 11,
-      "v5_f1": 0.2187,
-      "v5_r1": 17,
-      "v5_r2": 17,
-      "v5_open": 17,
-      "v5_query_us": 46.1,
-      "v5_ttft_ms": 290.25,
-      "ttft_speedup": 4.35,
-      "query_speedup": 21.6,
+      "rag_query_us": 1046.5,
+      "rag_ttft_ms": 1209.35,
+      "v5_match": 13,
+      "v5_f1": 0.2712,
+      "v5_r1": 18,
+      "v5_r2": 18,
+      "v5_open": 18,
+      "v5_query_us": 50.1,
+      "v5_ttft_ms": 252.98,
+      "ttft_speedup": 4.78,
+      "query_speedup": 20.9,
       "misses": [
-        {
-          "idx": 0,
-          "open": false,
-          "pop1": 14,
-          "pk": 3,
-          "hit_r2": false,
-          "q": "What degree did I graduate with?",
-          "gold": "Business Administration",
-          "v5": "You graduated with a degree in Computer Science.",
-          "rag": "You graduated with a degree in Business Administration."
-        },
         {
           "idx": 2,
           "open": true,
           "pop1": 44,
-          "pk": 30,
+          "pk": 31,
           "hit_r2": true,
           "q": "Where did I redeem a $5 coupon on coffee creamer?",
           "gold": "Target",
@@ -48,15 +37,15 @@
           "rag": "You redeemed a $5 coupon on coffee creamer last Sunday."
         },
         {
-          "idx": 3,
+          "idx": 5,
           "open": true,
-          "pop1": 28,
-          "pk": 15,
+          "pop1": 27,
+          "pk": 16,
           "hit_r2": true,
-          "q": "What play did I attend at the local community theater?",
-          "gold": "The Glass Menagerie",
-          "v5": "You attended a play at the local community theater.",
-          "rag": "You attended the play \"The Color Purple.\""
+          "q": "What was my last name before I changed it?",
+          "gold": "Johnson",
+          "v5": "Your last name before you changed it is Winters.",
+          "rag": "Your last name before changing it was Johnson."
         },
         {
           "idx": 6,
@@ -70,21 +59,10 @@
           "rag": "You can take yoga classes at local studios or instructors."
         },
         {
-          "idx": 7,
-          "open": true,
-          "pop1": 27,
-          "pk": 14,
-          "hit_r2": true,
-          "q": "What color did I repaint my bedroom walls?",
-          "gold": "a lighter shade of gray",
-          "v5": "The color you repainted your bedroom walls with is light gray.",
-          "rag": "The bedroom walls were repainted a lighter shade of gray."
-        },
-        {
           "idx": 8,
           "open": true,
           "pop1": 26,
-          "pk": 11,
+          "pk": 12,
           "hit_r2": true,
           "q": "When did I volunteer at the local animal shelter's fundraising dinner?",
           "gold": "February 14th",
@@ -105,13 +83,24 @@
         {
           "idx": 13,
           "open": true,
-          "pop1": 21,
-          "pk": 9,
+          "pop1": 22,
+          "pk": 10,
           "hit_r2": true,
           "q": "Where did I attend for my study abroad program?",
           "gold": "University of Melbourne in Australia",
           "v5": "You attended the University of Melbourne for your study abroad program.",
           "rag": "You attended the University of California, Berkeley for your study abroad program."
+        },
+        {
+          "idx": 15,
+          "open": true,
+          "pop1": 31,
+          "pk": 16,
+          "hit_r2": true,
+          "q": "How long did it take me to assemble the IKEA bookshelf?",
+          "gold": "4 hours",
+          "v5": "It's not clear from the information provided how long it took me to assemble the IKEA bookshelf.",
+          "rag": "It took me 4 hours to assemble the IKEA bookshelf."
         }
       ]
     },
@@ -119,11 +108,11 @@
       "n_oom": 12,
       "rag_false_inject": 12,
       "rag_dnll": 0.1522,
-      "rag_ttft_ms": 1234.98,
-      "v5_false_open": 0,
-      "v5_dnll": 0.0,
-      "v5_ttft_ms": 535.82,
-      "ttft_speedup": 2.3
+      "rag_ttft_ms": 1168.86,
+      "v5_false_open": 2,
+      "v5_dnll": 0.0119,
+      "v5_ttft_ms": 425.86,
+      "ttft_speedup": 2.74
     },
     "p2b_ku": {
       "n_episodes": 12,
@@ -132,9 +121,9 @@
       "rag_latest_r2": 8,
       "rag_stale_cites": 9,
       "v5_match": 4,
-      "v5_f1": 0.077,
+      "v5_f1": 0.0654,
       "v5_latest_r2": 9,
-      "v5_stale_cites": 5,
+      "v5_stale_cites": 6,
       "v5_retracted_turns": 21,
       "samples": [
         {
@@ -154,9 +143,10 @@
         {
           "q": "How many Korean restaurants have I tried in my city?",
           "gold": "four",
-          "v5": "You have tried four Korean restaurants in your city.",
+          "v5": "I'm sorry, but I don't have access to your location or a specific city. I can't provide information about restaurants in your area. However, you",
           "rag": "You have tried 6 Korean restaurants in your city.",
           "v5_cites": [
+            "answer_3f9693b7_2 (2023/09/30)(latest)",
             "answer_3f9693b7_2 (2023/09/30)(latest)"
           ],
           "rag_cites": [
@@ -167,9 +157,12 @@
         {
           "q": "Where did Rachel move to after her recent relocation?",
           "gold": "the suburbs",
-          "v5": "Rachel moved to a new city.",
+          "v5": "Rachel moved back to the suburbs.",
           "rag": "Rachel moved to a new apartment in the city.",
-          "v5_cites": [],
+          "v5_cites": [
+            "answer_0b1a0942_2 (2023/05/26)(latest)",
+            "answer_0b1a0942_1 (2023/05/21)(earlier)"
+          ],
           "rag_cites": [
             "answer_0b1a0942_1 (2023/05/21)(earlier)",
             "answer_0b1a0942_1 (2023/05/21)(earlier)"
@@ -192,9 +185,10 @@
         {
           "q": "How often do I attend yoga classes to help with my anxiety?",
           "gold": "Three times a week.",
-          "v5": "Based on the information provided, you attend yoga classes 3 times a week.",
+          "v5": "I'm sorry, but I can't assist with that.",
           "rag": "You can attend yoga classes as often as you want to help with your anxiety.",
           "v5_cites": [
+            "answer_6a4f8626_2 (2023/11/30)(latest)",
             "answer_6a4f8626_2 (2023/11/30)(latest)"
           ],
           "rag_cites": [
@@ -207,5 +201,5 @@
   },
   "sha256_after": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
   "weights_100pct_frozen": true,
-  "total_wall_s": 460.4
+  "total_wall_s": 433.5
 }

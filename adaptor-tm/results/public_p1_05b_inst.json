@@ -14,33 +14,33 @@
     "rag_r1": 20,
     "rag_r2": 26,
     "rag_cite": 20,
-    "rag_query_us": 1023.9,
-    "rag_ttft_ms": 2334.79,
-    "v5_match": 16,
-    "v5_f1": 0.3854,
-    "v5_r1": 17,
-    "v5_r2": 19,
-    "v5_cite": 17,
-    "v5_open": 22,
-    "v5_query_us": 60.7,
-    "v5_ttft_ms": 271.56,
-    "ttft_speedup": 8.6,
-    "query_speedup": 16.9,
+    "rag_query_us": 1011.1,
+    "rag_ttft_ms": 2343.87,
+    "v5_match": 14,
+    "v5_f1": 0.3043,
+    "v5_r1": 16,
+    "v5_r2": 17,
+    "v5_cite": 16,
+    "v5_open": 20,
+    "v5_query_us": 57.8,
+    "v5_ttft_ms": 286.56,
+    "ttft_speedup": 8.18,
+    "query_speedup": 17.5,
     "ool": {
       "n_ool": 15,
       "rag_false_inject": 15,
       "rag_dnll": 0.5348,
-      "rag_ttft_ms": 2111.5,
+      "rag_ttft_ms": 2168.56,
       "v5_false_open": 3,
-      "v5_dnll": 0.1394,
-      "v5_ttft_ms": 330.21,
-      "ttft_speedup": 6.39,
+      "v5_dnll": 0.1466,
+      "v5_ttft_ms": 329.13,
+      "ttft_speedup": 6.59,
       "false_open_details": [
         {
           "ool_art": "Private_school",
           "q": "Along with non-governmental and nonstate schools, what is another name for private schools?",
-          "pop1": 20,
-          "pk": 7,
+          "pop1": 21,
+          "pk": 9,
           "got": [
             "Intergovernmental_Panel_on_Climate_Change"
           ]
@@ -51,6 +51,7 @@
           "pop1": 19,
           "pk": 7,
           "got": [
+            "Fresno,_California",
             "Fresno,_California"
           ]
         },
@@ -72,7 +73,7 @@
         "v5": "The 1973 oil crisis began in October 1973.",
         "rag": "The 1973 oil crisis began in October 1973.",
         "cite": "[1973_oil_crisis, p.1 \u00a7p1]",
-        "pop1": 20
+        "pop1": 21
       },
       {
         "q": "Which name is also used to describe the Amazon rainforest in English?",
@@ -87,19 +88,31 @@
         "gold": "the arid plains of Central Asia",
         "v5": "The Black Death originated in the arid plains of Central Asia.",
         "rag": "The Black Death originated in the arid plains of Central Asia.",
-        "cite": "[Black_Death, p.3 \u00a7p3]",
-        "pop1": 23
+        "cite": "[Black_Death, p.1 \u00a7p1]",
+        "pop1": 26
       },
       {
         "q": "What is it called when people in society rebel against laws they think are unfair?",
         "gold": "Civil disobedience",
-        "v5": "Civil disobedience",
+        "v5": "Anti-laws resistance",
         "rag": "Civil disobedience",
-        "cite": "[Civil_disobedience, p.1 \u00a7p1]",
-        "pop1": 20
+        "cite": "[NONE]",
+        "pop1": 18
       }
     ],
     "misses": [
+      {
+        "idx": 3,
+        "gold_doc": "Civil_disobedience:p1",
+        "got_docs": [],
+        "open": false,
+        "pop1": 18,
+        "pk": 6,
+        "q": "What is it called when people in society rebel against laws they think are unfair?",
+        "gold": "Civil disobedience",
+        "v5": "Anti-laws resistance",
+        "rag_hit": 1
+      },
       {
         "idx": 5,
         "gold_doc": "Construction:p1",
@@ -107,7 +120,7 @@
           "Construction:p1"
         ],
         "open": true,
-        "pop1": 33,
+        "pop1": 32,
         "pk": 21,
         "q": "What is the process of constructing a building or infrastructure?",
         "gold": "Construction",
@@ -133,8 +146,8 @@
           "Economic_inequality:p1"
         ],
         "open": true,
-        "pop1": 25,
-        "pk": 14,
+        "pop1": 23,
+        "pk": 12,
         "q": "What percentage of global assets does the richest 1% of people have?",
         "gold": "40%",
         "v5": "The richest 1% of people own 46% of global assets.",
@@ -149,7 +162,7 @@
         ],
         "open": true,
         "pop1": 28,
-        "pk": 16,
+        "pk": 17,
         "q": "What is European Union Law?",
         "gold": "a body of treaties and legislation",
         "v5": "European Union law is a set of laws that govern the actions of member states within the European Union, including treaties, regulations, and directives.",
@@ -186,28 +199,16 @@
         "gold_doc": "Huguenot:p1",
         "got_docs": [],
         "open": false,
-        "pop1": 19,
-        "pk": 6,
+        "pop1": 18,
+        "pk": 5,
         "q": "Where was France's Huguenot population largely centered?",
         "gold": "the southern and central parts of France",
         "v5": "Paris",
         "rag_hit": 0
-      },
-      {
-        "idx": 16,
-        "gold_doc": "Imperialism:p1",
-        "got_docs": [],
-        "open": false,
-        "pop1": 16,
-        "pk": 2,
-        "q": "The word imperialism has it's origins in which ancient language? ",
-        "gold": "Latin",
-        "v5": "Spanish",
-        "rag_hit": 1
       }
     ]
   },
   "sha256_after": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
   "weights_100pct_frozen": true,
-  "total_wall_s": 432.7
+  "total_wall_s": 436.1
 }

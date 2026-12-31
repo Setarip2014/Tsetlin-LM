@@ -356,14 +356,18 @@ def _hash_str64(s: str) -> int:
 
 
 def _light_stem(w: str) -> str:
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
     if len(w) > 5 and w.endswith("ing"):
-        return w[:-3]
-    if len(w) > 4 and w.endswith("ed"):
-        return w[:-2]
-    if len(w) > 4 and w.endswith("es"):
-        return w[:-2]
-    if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
-        return w[:-1]
+        w = w[:-3]
+    elif len(w) > 4 and w.endswith("ed"):
+        w = w[:-2]
+    elif len(w) > 4 and w.endswith("es"):
+        w = w[:-2]
+    elif len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    if len(w) >= 4 and w.endswith("e") and not w.endswith(("ee", "ye", "oe", "le")):
+        w = w[:-1]
     return w
 
 

@@ -676,13 +676,14 @@ class AdaptorDocLibrary:
         misses_before = self.cold_kv_misses
 
         if gate_open:
-            top_eps = self.session.core.last_top_episodes(max_eps=max_episodes)
+            top_eps = self.session.core.last_top_episodes(max_eps=max(max_episodes * 3, 6))
+            top1_doc_id: int | None = None
+            top1_page: int = 0
             for idx_e, item in enumerate(top_eps):
+                if len(ep_kvs) >= max_episodes:
+                    break
                 ep_id = int(item["episode_id"])
                 ep_pop = int(item["pop"])
-                # Secondary episodes only mount if close to top-1 & above calibrated open floor
-                if idx_e > 0 and (ep_pop < top1_pop - 6 or ep_pop < self.open_pop):
-                    continue
                 row = self.conn.execute(
                     """
                     SELECT c.episode_id, c.doc_id, c.page_num, c.section, c.char_start, c.char_end,
@@ -694,6 +695,22 @@ class AdaptorDocLibrary:
                 ).fetchone()
                 if row is None:
                     continue
+                cur_doc_id = int(row["doc_id"])
+                cur_page = int(row["page_num"])
+                if top1_doc_id is None:
+                    top1_doc_id = cur_doc_id
+                    top1_page = cur_page
+                else:
+                    # Immediately adjacent sibling turn/paragraph in the SAME winning document
+                    # (`page_num +/- 1`) may mount at >= max(14, open_pop - 4) without a top1-6 cliff
+                    # to resolve cross-turn coreference; any other chunk must clear open_pop & top1-6.
+                    is_adj_sibling = (cur_doc_id == top1_doc_id) and (abs(cur_page - top1_page) <= 1)
+                    if is_adj_sibling:
+                        if ep_pop < max(14, self.open_pop - 4):
+                            continue
+                    else:
+                        if ep_pop < self.open_pop or ep_pop < top1_pop - 6:
+                            continue
                 kv, src = self._materialize_episode_kv(ep_id)
                 if kv is None:
                     continue
