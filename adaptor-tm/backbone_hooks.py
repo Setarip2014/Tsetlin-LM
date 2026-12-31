@@ -1074,18 +1074,30 @@ class HFAdaptorSession:
         kv_prefix_text: str = "",
         kv_suffix_text: str = "",
         compute_key: bool = True,
+        sentence_spans: list[tuple[int, int, str]] | None = None,
     ) -> dict[str, Any]:
         """
         Batched forward pass (no STM side-effects!) producing:
           - `h_sem`: clean surprise-salience-weighted Layer-(L//2) semantic vector [d_model]
             computed strictly on raw `text` (never shifted by `[title p.N]` citation prefixes!)
-          - `b_hybrid`: 128 B Dual-Band (28b semantic + <=36b Disjunctive Bloom) uint64[16] key
+          - `b_hybrid`: 128 B Dual-Band (24b semantic + <=40b Disjunctive Bloom) uint64[16] key
+          - `sent_keys` (if `sentence_spans` provided): contextualized per-sentence 128 B keys
+            sliced directly from `h_sem_seq` with ZERO extra forward passes!
           - `tok_ids`, `cap_k`, `cap_v` (if `compute_kv=True`): all-layer Pre-RoPE K/V for
             `kv_prefix_text + text + kv_suffix_text` ready for INT8 storage
           - `mean_nll`: frozen backbone surprise across the text
         """
         out: dict[str, Any] = {}
-        clean_ids = self.tokenizer.encode(text, add_special_tokens=False)
+        offsets: list[tuple[int, int]] | None = None
+        if compute_key and sentence_spans and len(sentence_spans) > 1:
+            try:
+                enc_tok = self.tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+                clean_ids = list(enc_tok["input_ids"])
+                offsets = list(enc_tok["offset_mapping"])
+            except Exception:
+                clean_ids = self.tokenizer.encode(text, add_special_tokens=False)
+        else:
+            clean_ids = self.tokenizer.encode(text, add_special_tokens=False)
         if not clean_ids:
             clean_ids = [self.tokenizer.eos_token_id or 0]
 
@@ -1124,6 +1136,29 @@ class HFAdaptorSession:
             out["b_hybrid"] = b_hybrid
             out["mean_nll"] = mean_nll
             out["tok_ids"] = kv_ids
+
+            # Zero-cost contextualized sentence keys sliced from the same forward pass!
+            if sentence_spans and len(sentence_spans) > 1 and T >= 2:
+                sent_keys: list[np.ndarray] = []
+                n_chars = max(1, len(text))
+                for cs, ce, s_txt in sentence_spans:
+                    if len(s_txt) < 18:
+                        continue
+                    if offsets is not None and len(offsets) == T:
+                        idxs = [ti for ti, (a, b) in enumerate(offsets) if b > cs and a < ce]
+                        if not idxs:
+                            continue
+                        lo, hi = idxs[0], idxs[-1] + 1
+                    else:
+                        lo = max(0, min(T - 1, int(T * cs / n_chars)))
+                        hi = max(lo + 1, min(T, int(T * ce / n_chars) + 1))
+                    hs_s = hs[lo:hi]
+                    ws_s = w_sl[lo:hi]
+                    hp_s = (hs_s * ws_s).sum(dim=0) / (ws_s.sum() + 1e-6)
+                    h_sent = F.normalize(0.90 * F.normalize(hp_s, dim=-1) + 0.10 * hs_s[-1], dim=-1)
+                    sent_keys.append(self.hybrid_addressor.encode(h_sent, s_txt))
+                out["sent_keys"] = sent_keys
+
             if compute_kv and not has_affix:
                 out["cap_k"] = cap_k
                 out["cap_v"] = cap_v
@@ -1271,6 +1306,7 @@ class HFAdaptorSession:
         capture_pre_rope: bool = False,
         delta_pockets: list[tuple[nn.Module, float]] | None = None,
         use_addr_cache: bool = False,
+        trim_stm: bool = True,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor] | None]:
         layer = self.model.model.layers[layer_idx]
         attn = layer.self_attn
@@ -1300,9 +1336,10 @@ class HFAdaptorSession:
         if pkv is not None:
             k_stm = torch.cat([pkv[0], k_rot], dim=2)
             v_stm = torch.cat([pkv[1], v_raw], dim=2)
-            k_stm, v_stm = self._trim_stm(k_stm, v_stm)
         else:
-            k_stm, v_stm = self._trim_stm(k_rot, v_raw)
+            k_stm, v_stm = k_rot, v_raw
+        if trim_stm and (T == 1 or self.w_stm >= T):
+            k_stm, v_stm = self._trim_stm(k_stm, v_stm)
 
         rep = self.n_heads // self.n_kv_heads
         if ext_kv is not None and ext_kv[0].shape[2] > 0 and beta_gate > -11.5 and T == 1:
@@ -2111,7 +2148,7 @@ class HFAdaptorSession:
             x = self.model.model.embed_tokens(torch.tensor([p_ids], device=self.device, dtype=torch.long))
             past_kvs = []
             for l in range(self.n_layers):
-                x, nkv, _ = self._run_hf_layer(l, x, 0)
+                x, nkv, _ = self._run_hf_layer(l, x, 0, trim_stm=False)
                 past_kvs.append(nkv)
             logits0 = self.model.lm_head(self.model.model.norm(x))[0, -1]
             m_len = 0
@@ -2136,7 +2173,7 @@ class HFAdaptorSession:
                 xk = emb
                 new_kvs = []
                 for l in range(self.n_layers):
-                    xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos)
+                    xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos, trim_stm=False)
                     new_kvs.append(nkv)
                 self.past_kvs = new_kvs
                 cur_pos += 1
@@ -2184,7 +2221,7 @@ class HFAdaptorSession:
             x = self.model.model.embed_tokens(torch.tensor([p_ids], device=self.device, dtype=torch.long))
             past_kvs = []
             for l in range(self.n_layers):
-                x, nkv, _ = self._run_hf_layer(l, x, 0)
+                x, nkv, _ = self._run_hf_layer(l, x, 0, trim_stm=False)
                 past_kvs.append(nkv)
             logits = self.model.lm_head(self.model.model.norm(x))[0, -1]
             m_len = 0
@@ -2197,11 +2234,20 @@ class HFAdaptorSession:
         self.past_kvs = past_kvs
         self._mounted_ep_len = m_len
         cur_pos = len(p_ids)
-        eos_id = getattr(self.tokenizer, "eos_token_id", None)
+        eos_raw = getattr(self.tokenizer, "eos_token_id", None)
+        eos_ids: set[int] = set()
+        if isinstance(eos_raw, int):
+            eos_ids.add(eos_raw)
+        elif isinstance(eos_raw, (list, tuple, set)):
+            eos_ids.update(int(x) for x in eos_raw)
+        for sp_tok in ("<|im_end|>", "<|eot_id|>", "<|endoftext|>"):
+            tid = self.tokenizer.convert_tokens_to_ids(sp_tok)
+            if isinstance(tid, int) and tid >= 0:
+                eos_ids.add(tid)
         gen_ids: list[int] = []
         nxt = int(torch.argmax(logits).item())
         for _ in range(max_new_tokens):
-            if eos_id is not None and nxt == eos_id:
+            if nxt in eos_ids:
                 break
             gen_ids.append(nxt)
             txt = self.tokenizer.decode(gen_ids, skip_special_tokens=True)
@@ -2211,7 +2257,7 @@ class HFAdaptorSession:
             xk = emb
             new_kvs = []
             for l in range(self.n_layers):
-                xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos)
+                xk, nkv, _ = self._run_hf_layer(l, xk, cur_pos, trim_stm=False)
                 new_kvs.append(nkv)
             self.past_kvs = new_kvs
             cur_pos += 1

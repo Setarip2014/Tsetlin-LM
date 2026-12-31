@@ -309,21 +309,28 @@ class DriftFreeAddressor:
 
 
 _HYBRID_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "into", "onto", "about",
-    "over", "under", "what", "which", "where", "when", "who", "whom", "whose",
-    "how", "why", "does", "did", "done", "doing", "was", "were", "are", "been",
-    "being", "has", "have", "had", "will", "would", "could", "should", "can",
-    "may", "might", "must", "shall", "our", "your", "their", "his", "her", "its",
-    "they", "them", "she", "him", "you", "not", "but", "nor", "yet", "also",
-    "too", "very", "just", "really", "actually", "still", "now", "then", "than",
-    "there", "here", "some", "any", "all", "each", "every", "both", "few",
-    "more", "most", "other", "such", "only", "own", "same", "one", "two", "out",
-    "off", "down", "back", "again", "once", "after", "before", "while", "during",
-    "between", "through", "please", "tell", "remind", "know", "say", "said",
+    # Standard closed-class 1/2-letter English function words (uppercase acronyms like US/UK/AI/OS are preserved)
+    "a", "an", "is", "am", "in", "on", "at", "to", "of", "by", "as", "or", "be", "it",
+    "if", "up", "no", "so", "we", "me", "my", "he", "do", "go", "us",
+    # Closed-class 3+ letter English function words, pronouns, auxiliaries, prepositions, quantifiers
+    "the", "and", "for", "with", "that", "this", "these", "those", "from", "into", "onto",
+    "about", "over", "under", "above", "below", "what", "which", "where", "when", "who",
+    "whom", "whose", "how", "why", "does", "did", "done", "doing", "was", "were", "are",
+    "been", "being", "has", "have", "had", "having", "will", "would", "could", "should",
+    "can", "may", "might", "must", "shall", "our", "ours", "your", "yours", "their", "theirs",
+    "his", "her", "hers", "its", "mine", "they", "them", "she", "him", "you", "not", "but",
+    "nor", "yet", "also", "too", "very", "just", "really", "actually", "still", "now", "then",
+    "than", "there", "here", "some", "any", "all", "each", "every", "both", "few", "much",
+    "many", "more", "most", "other", "another", "such", "only", "own", "same", "one", "two",
+    "out", "off", "down", "back", "again", "once", "after", "before", "while", "during",
+    "between", "through", "against", "without", "within", "along", "across", "around",
+    "behind", "beyond", "near", "even", "because", "since", "until", "unless", "although",
+    "though", "whether", "however", "therefore", "like", "way",
+    "please", "tell", "told", "remind", "know", "known", "say", "said",
     "hey", "well", "okay", "hello", "thanks", "thank", "note", "recall", "update",
     "quick", "currently", "using", "used", "uses", "use", "get", "got", "make",
-    "made", "take", "took", "give", "gave", "put", "set", "let", "see", "saw",
-    "went", "came", "come", "going", "need", "needs", "needed", "want", "wants",
+    "made", "take", "took", "give", "gave", "put", "set", "let", "see", "saw", "seen",
+    "went", "gone", "came", "come", "going", "need", "needs", "needed", "want", "wants",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     "january", "february", "march", "april", "june", "july", "august",
     "september", "october", "november", "december", "spring", "summer", "autumn", "winter",
@@ -381,6 +388,8 @@ class DualBandHybridAddressor:
         self.d_model = int(d_model)
         self.seed = int(seed)
         self.device = torch.device(device)
+        self.doc_freq: dict[str, int] = {}
+        self.n_docs: int = 0
         rng = np.random.default_rng(self.seed)
 
         rows = []
@@ -395,6 +404,38 @@ class DualBandHybridAddressor:
         P_np = np.concatenate(rows, axis=0)  # [512, d_model]
         self.P_sem_t = torch.from_numpy(P_np.T.copy()).to(self.device)  # [d_model, 512]
         self.P_hash = hashlib.sha256(P_np.tobytes()).hexdigest()[:16]
+
+    def reset_df(self) -> None:
+        self.doc_freq.clear()
+        self.n_docs = 0
+
+    def load_df(self, df_map: dict[str, int], n_docs: int) -> None:
+        self.doc_freq = {str(k): int(v) for k, v in df_map.items()}
+        self.n_docs = int(n_docs)
+
+    @staticmethod
+    def extract_stems(text: str) -> set[str]:
+        stems: set[str] = set()
+        for m in _TOK_RE.finditer(text):
+            raw = m.group(0)
+            if len(raw) < 2 and not raw.isdigit():
+                continue
+            low = raw.lower()
+            if len(raw) == 2 and raw.isupper():
+                stems.add(low)
+                continue
+            if low in _HYBRID_STOPWORDS:
+                continue
+            stems.add(_light_stem(low))
+        return stems
+
+    def observe_doc(self, text: str) -> set[str]:
+        """Update pure-integer online corpus document frequency (0 FP)."""
+        stems = self.extract_stems(text)
+        self.n_docs += 1
+        for s in stems:
+            self.doc_freq[s] = self.doc_freq.get(s, 0) + 1
+        return stems
 
     @staticmethod
     def _term_bits(stem: str, k: int) -> list[int]:
@@ -411,29 +452,30 @@ class DualBandHybridAddressor:
         return bits
 
     @classmethod
-    def encode_lexical_512(cls, text: str, extra_weights: dict[str, int] | None = None) -> np.ndarray:
+    def encode_lexical_512(
+        cls,
+        text: str,
+        extra_weights: dict[str, int] | None = None,
+        df_map: dict[str, int] | None = None,
+        n_docs: int = 0,
+    ) -> np.ndarray:
         """
-        Pure-integer Disjunctive Per-Term Bloom filter in [0..511] (returns uint64[8], <=40 bits).
-        Unlike additive SimHash, OR-ing deterministic per-term bit signatures prevents long
-        20-40 word chunks from diluting rare entities/codes, yielding crisp +10..+11 bit overlap
-        on single-entity pure-synonym paraphrases while keeping unrelated collision ~2.5-3 bits.
+        Pure-integer Online-IDF Unified-Salience Disjunctive Bloom filter in [0..511] (<=40 bits).
+        Ranks ALL content stems (proper nouns, acronyms, numbers, and rare lowercase words alike)
+        on one integer IDF + salience scale so long multi-entity Wikipedia paragraphs and
+        lowercase everyday chat never drop rare terms (`1973`, `oil`, `ctenophora`, `degree`, `commute`).
         """
-        # Collect unique stems with maximum salience tier:
-        #   tier 3: identifier/entity (digit-bearing, mixed/inner-cap, or mid-sentence capitalized)
-        #   tier 2: specific content word (len >= 6) or extra_weights boost
-        #   tier 1: general content word (len < 6)
-        stem_info: dict[str, tuple[int, int]] = {}  # stem -> (tier, bonus)
+        stem_prior: dict[str, int] = {}
         stem_tf: dict[str, int] = {}
         for m in _TOK_RE.finditer(text):
             raw = m.group(0)
-            if len(raw) < 2:
+            if len(raw) < 2 and not raw.isdigit():
                 continue
             low = raw.lower()
-            if low in _HYBRID_STOPWORDS:
+            is_acr = (len(raw) == 2 and raw.isupper())
+            if (not is_acr) and (low in _HYBRID_STOPWORDS):
                 continue
 
-            # Sentence-start check so ordinary capitalized openers ("Following", "During")
-            # never consume Tier-3 entity slots
             pos = m.start()
             j = pos - 1
             while j >= 0 and text[j] in " \t\"'([":
@@ -443,80 +485,94 @@ class DualBandHybridAddressor:
             has_digit = any(c.isdigit() for c in raw)
             has_inner_cap = any(c.isupper() for c in raw[1:])
             is_mid_cap = raw[0].isupper() and (not at_sent_start)
-            stem = _light_stem(low)
+            is_start_cap = raw[0].isupper() and at_sent_start and len(raw) >= 5
+            stem = low if is_acr else _light_stem(low)
 
-            if has_digit or has_inner_cap or is_mid_cap:
-                tier = 3
-            elif len(stem) >= 6:
-                tier = 2
+            if has_digit or has_inner_cap or is_acr:
+                prior = 5
+            elif is_mid_cap or is_start_cap:
+                prior = 4
+            elif len(stem) >= 7:
+                prior = 3
+            elif len(stem) >= 5:
+                prior = 2
             else:
-                tier = 1
+                prior = 1
 
-            bonus = int(extra_weights.get(low, 0)) if extra_weights else 0
-            if bonus > 0 and tier < 3:
-                tier = 3
-            prev = stem_info.get(stem)
-            if prev is None or (tier, bonus) > prev:
-                stem_info[stem] = (tier, bonus)
+            if extra_weights and low in extra_weights:
+                prior += int(extra_weights[low])
+            if prior > stem_prior.get(stem, -1):
+                stem_prior[stem] = prior
             stem_tf[stem] = stem_tf.get(stem, 0) + 1
 
         out = np.zeros(8, dtype=np.uint64)
-        if not stem_info:
-            # Deterministic fallback for degenerate punctuation/stopword-only inputs
+        if not stem_prior:
             for b in cls._term_bits("RAW:" + text.strip().lower(), 16):
                 out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
             return out
 
-        ents = sorted(
-            [s for s, (t, _) in stem_info.items() if t == 3],
-            key=lambda s: (-stem_info[s][1], -stem_tf.get(s, 1), -len(s), s),
-        )
-        others = sorted(
-            [s for s, (t, _) in stem_info.items() if t < 3],
-            key=lambda s: (-stem_info[s][0], -stem_tf.get(s, 1), -len(s), s),
+        # Unified pure-integer salience = Online IDF (via bit_length, 0 FP) + lexical prior + TF boost
+        scores: dict[str, int] = {}
+        use_idf = (df_map is not None) and (n_docs >= 6)
+        for s, prior in stem_prior.items():
+            tf_b = 2 if stem_tf.get(s, 1) >= 2 else 0
+            if use_idf:
+                df = int(df_map.get(s, 0))
+                if n_docs >= 20 and df * 2 > n_docs:
+                    # Genuine corpus boilerplate (>50% of chunks across >=20 chunks) gets suppressed
+                    scores[s] = -10
+                    continue
+                eff_df = df if df > 0 else 1
+                ratio = ((n_docs + 2) * 8) // (eff_df + 1)
+                idf_pts = ratio.bit_length() * 2
+                scores[s] = idf_pts + prior + tf_b
+            else:
+                scores[s] = prior * 2 + tf_b
+
+        ranked = sorted(
+            stem_prior.keys(),
+            key=lambda s: (-scores[s], -stem_tf.get(s, 1), -len(s), s),
         )
 
         chosen: set[int] = set()
 
-        def _add_term(stem: str, k_want: int, cap: int) -> None:
+        def _add_term(stem: str, k_want: int) -> None:
             for b in cls._term_bits(stem, k_want):
-                if len(chosen) >= cap:
+                if len(chosen) >= cls.BAND1_MAX_K:
                     break
                 chosen.add(b)
 
-        # Tier 3 (entities / codes / identifiers): up to 34 bits for <=4 entities (30 for >=5 so content stems retain >=10b)
-        n_ent = len(ents)
-        if n_ent > 0:
-            ent_cap = min(30 if n_ent >= 5 else 34, cls.BAND1_MAX_K)
-            if n_ent <= 2:
-                k_ent = 12
-            elif n_ent == 3:
-                k_ent = 11
-            elif n_ent == 4:
-                k_ent = 9
-            elif n_ent == 5:
-                k_ent = 6
-            else:
-                k_ent = max(5, ent_cap // min(n_ent, 6))
-            for s in ents[:6]:
-                k_use = min(12, k_ent + (3 if stem_tf.get(s, 1) >= 2 and k_ent < 9 else 0))
-                _add_term(s, k_use, ent_cap)
-
-        # Tier 2 & 1 (content stems): fill remaining budget up to BAND1_MAX_K = 40 bits
-        if others and len(chosen) < cls.BAND1_MAX_K:
-            if n_ent == 0:
-                # Pure lowercase technical text: allocate 4..6 bits to top specific stems
-                k_base = min(6, max(4, cls.BAND1_MAX_K // max(1, min(len(others), 10))))
-                for s in others:
-                    if len(chosen) >= cls.BAND1_MAX_K:
-                        break
-                    _add_term(s, k_base, cls.BAND1_MAX_K)
-            else:
-                for s in others:
-                    if len(chosen) >= cls.BAND1_MAX_K:
-                        break
-                    k_w = 3 if stem_info[s][0] == 2 else 2
-                    _add_term(s, k_w, cls.BAND1_MAX_K)
+        n_u = len(ranked)
+        if n_u == 1:
+            _add_term(ranked[0], 14)
+        elif n_u == 2:
+            _add_term(ranked[0], 12)
+            _add_term(ranked[1], 10)
+        elif n_u == 3:
+            _add_term(ranked[0], 11)
+            _add_term(ranked[1], 9)
+            _add_term(ranked[2], 7)
+        elif n_u == 4:
+            _add_term(ranked[0], 11)
+            _add_term(ranked[1], 9)
+            _add_term(ranked[2], 6)
+            _add_term(ranked[3], 6)
+        elif n_u == 5:
+            _add_term(ranked[0], 10)
+            _add_term(ranked[1], 9)
+            _add_term(ranked[2], 6)
+            _add_term(ranked[3], 5)
+            _add_term(ranked[4], 5)
+        else:
+            # Smooth IDF-ranked decay: top-2 rarest terms keep 10/9b for single-entity synonym recall
+            # while packing 8+ distinct top-IDF stems cleanly inside <=40 bits!
+            ks = (10, 9, 6, 5, 4, 2, 2, 2)
+            for idx_s, s in enumerate(ranked):
+                if len(chosen) >= cls.BAND1_MAX_K:
+                    break
+                if scores[s] < 0 and idx_s >= 2:
+                    break
+                _add_term(s, ks[idx_s] if idx_s < len(ks) else 2)
 
         for b in chosen:
             out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
@@ -530,7 +586,7 @@ class DualBandHybridAddressor:
         extra_weights: dict[str, int] | None = None,
     ) -> np.ndarray:
         """
-        Combines 28-of-512 Band-0 (mid-layer semantic) + <=36-of-512 Band-1 (Disjunctive Bloom)
+        Combines 24-of-512 Band-0 (mid-layer semantic) + <=40-of-512 Band-1 (Online-IDF Bloom)
         into a contiguous uint64[16] (128 B, strictly <=64 active bits of 1024).
         """
         v = h_sem.detach().reshape(-1).float()
@@ -544,7 +600,9 @@ class DualBandHybridAddressor:
         for bit in idx0:
             b = int(bit)
             out[b >> 6] |= (np.uint64(1) << np.uint64(b & 63))
-        out[8:16] = self.encode_lexical_512(text, extra_weights=extra_weights)
+        out[8:16] = self.encode_lexical_512(
+            text, extra_weights=extra_weights, df_map=self.doc_freq, n_docs=self.n_docs,
+        )
         return out
 
 

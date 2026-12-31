@@ -1,0 +1,211 @@
+{
+  "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cpu",
+  "dtype": "torch.float32",
+  "sha256_before": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
+  "suite_p2_longmemeval": {
+    "p2a_ssu": {
+      "n_sessions": 20,
+      "n_turns": 117,
+      "base_match": 1,
+      "base_f1": 0.0336,
+      "rag_match": 12,
+      "rag_f1": 0.3282,
+      "rag_r1": 12,
+      "rag_r2": 17,
+      "rag_query_us": 997.5,
+      "rag_ttft_ms": 1262.39,
+      "v5_match": 11,
+      "v5_f1": 0.2187,
+      "v5_r1": 17,
+      "v5_r2": 17,
+      "v5_open": 17,
+      "v5_query_us": 46.1,
+      "v5_ttft_ms": 290.25,
+      "ttft_speedup": 4.35,
+      "query_speedup": 21.6,
+      "misses": [
+        {
+          "idx": 0,
+          "open": false,
+          "pop1": 14,
+          "pk": 3,
+          "hit_r2": false,
+          "q": "What degree did I graduate with?",
+          "gold": "Business Administration",
+          "v5": "You graduated with a degree in Computer Science.",
+          "rag": "You graduated with a degree in Business Administration."
+        },
+        {
+          "idx": 2,
+          "open": true,
+          "pop1": 44,
+          "pk": 30,
+          "hit_r2": true,
+          "q": "Where did I redeem a $5 coupon on coffee creamer?",
+          "gold": "Target",
+          "v5": "You redeemed it on a coffee creamer last Sunday.",
+          "rag": "You redeemed a $5 coupon on coffee creamer last Sunday."
+        },
+        {
+          "idx": 3,
+          "open": true,
+          "pop1": 28,
+          "pk": 15,
+          "hit_r2": true,
+          "q": "What play did I attend at the local community theater?",
+          "gold": "The Glass Menagerie",
+          "v5": "You attended a play at the local community theater.",
+          "rag": "You attended the play \"The Color Purple.\""
+        },
+        {
+          "idx": 6,
+          "open": false,
+          "pop1": 19,
+          "pk": 7,
+          "hit_r2": false,
+          "q": "Where do I take yoga classes?",
+          "gold": "Serenity Yoga",
+          "v5": "You can take yoga classes at yoga studios, online platforms, or local community centers.",
+          "rag": "You can take yoga classes at local studios or instructors."
+        },
+        {
+          "idx": 7,
+          "open": true,
+          "pop1": 27,
+          "pk": 14,
+          "hit_r2": true,
+          "q": "What color did I repaint my bedroom walls?",
+          "gold": "a lighter shade of gray",
+          "v5": "The color you repainted your bedroom walls with is light gray.",
+          "rag": "The bedroom walls were repainted a lighter shade of gray."
+        },
+        {
+          "idx": 8,
+          "open": true,
+          "pop1": 26,
+          "pk": 11,
+          "hit_r2": true,
+          "q": "When did I volunteer at the local animal shelter's fundraising dinner?",
+          "gold": "February 14th",
+          "v5": "You volunteered at the \"Love is in the Air\" fundraising dinner at the local animal shelter in February.",
+          "rag": "I'm most passionate about animal welfare and children's health, so anything related to those causes would be great."
+        },
+        {
+          "idx": 10,
+          "open": false,
+          "pop1": 14,
+          "pk": 2,
+          "hit_r2": false,
+          "q": "What was my previous occupation?",
+          "gold": "Marketing specialist at a small startup",
+          "v5": "I'm an AI model, so I don't have a previous occupation.",
+          "rag": "My previous occupation was a marketing specialist at a small startup."
+        },
+        {
+          "idx": 13,
+          "open": true,
+          "pop1": 21,
+          "pk": 9,
+          "hit_r2": true,
+          "q": "Where did I attend for my study abroad program?",
+          "gold": "University of Melbourne in Australia",
+          "v5": "You attended the University of Melbourne for your study abroad program.",
+          "rag": "You attended the University of California, Berkeley for your study abroad program."
+        }
+      ]
+    },
+    "p2c_oom": {
+      "n_oom": 12,
+      "rag_false_inject": 12,
+      "rag_dnll": 0.1522,
+      "rag_ttft_ms": 1234.98,
+      "v5_false_open": 0,
+      "v5_dnll": 0.0,
+      "v5_ttft_ms": 535.82,
+      "ttft_speedup": 2.3
+    },
+    "p2b_ku": {
+      "n_episodes": 12,
+      "rag_match": 4,
+      "rag_f1": 0.1348,
+      "rag_latest_r2": 8,
+      "rag_stale_cites": 9,
+      "v5_match": 4,
+      "v5_f1": 0.077,
+      "v5_latest_r2": 9,
+      "v5_stale_cites": 5,
+      "v5_retracted_turns": 21,
+      "samples": [
+        {
+          "q": "What was my personal best time in the charity 5K run?",
+          "gold": "25 minutes and 50 seconds (or 25:50)",
+          "v5": "Your personal best time for the charity 5K run is 25:50.",
+          "rag": "Your personal best time for the charity 5K run is 25:50.",
+          "v5_cites": [
+            "answer_a25d4a91_2 (2023/05/27)(latest)",
+            "answer_a25d4a91_2 (2023/05/27)(latest)"
+          ],
+          "rag_cites": [
+            "answer_a25d4a91_2 (2023/05/27)(latest)",
+            "answer_a25d4a91_2 (2023/05/27)(latest)"
+          ]
+        },
+        {
+          "q": "How many Korean restaurants have I tried in my city?",
+          "gold": "four",
+          "v5": "You have tried four Korean restaurants in your city.",
+          "rag": "You have tried 6 Korean restaurants in your city.",
+          "v5_cites": [
+            "answer_3f9693b7_2 (2023/09/30)(latest)"
+          ],
+          "rag_cites": [
+            "answer_3f9693b7_1 (2023/08/11)(earlier)",
+            "answer_3f9693b7_2 (2023/09/30)(latest)"
+          ]
+        },
+        {
+          "q": "Where did Rachel move to after her recent relocation?",
+          "gold": "the suburbs",
+          "v5": "Rachel moved to a new city.",
+          "rag": "Rachel moved to a new apartment in the city.",
+          "v5_cites": [],
+          "rag_cites": [
+            "answer_0b1a0942_1 (2023/05/21)(earlier)",
+            "answer_0b1a0942_1 (2023/05/21)(earlier)"
+          ]
+        },
+        {
+          "q": "What was the amount I was pre-approved for when I got my mortgage from Wells Fargo?",
+          "gold": "$400,000",
+          "v5": "When you got your pre-approval for your Wells Fargo mortgage, you were pre-approved for $350,000.",
+          "rag": "The amount you were pre-approved for when you got your mortgage from Wells Fargo was $350,000.",
+          "v5_cites": [
+            "answer_3a6f1e82_1 (2023/08/11)(earlier)",
+            "answer_3a6f1e82_2 (2023/11/30)(latest)"
+          ],
+          "rag_cites": [
+            "answer_3a6f1e82_1 (2023/08/11)(earlier)",
+            "answer_3a6f1e82_1 (2023/08/11)(earlier)"
+          ]
+        },
+        {
+          "q": "How often do I attend yoga classes to help with my anxiety?",
+          "gold": "Three times a week.",
+          "v5": "Based on the information provided, you attend yoga classes 3 times a week.",
+          "rag": "You can attend yoga classes as often as you want to help with your anxiety.",
+          "v5_cites": [
+            "answer_6a4f8626_2 (2023/11/30)(latest)"
+          ],
+          "rag_cites": [
+            "answer_6a4f8626_1 (2023/08/11)(earlier)",
+            "answer_6a4f8626_1 (2023/08/11)(earlier)"
+          ]
+        }
+      ]
+    }
+  },
+  "sha256_after": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
+  "weights_100pct_frozen": true,
+  "total_wall_s": 460.4
+}

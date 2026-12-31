@@ -1594,8 +1594,9 @@ int adaptor_query(
         }
     }
 
-    /* Partial sort shortlist (enough to fill Top-k + distinct Top-8 episodes cleanly) */
-    int need_sort = (top_k > 16) ? top_k : 16;
+    /* Partial sort shortlist (enough to fill Top-k + distinct Top-8 multi-sentence episodes cleanly) */
+    int min_sort = (!ctx->episode_isolate && ctx->episode_ids) ? 48 : 16;
+    int need_sort = (top_k > min_sort) ? top_k : min_sort;
     if (need_sort > n_cand) need_sort = n_cand;
     for (int i = 0; i < need_sort; i++) {
         int best = i;
@@ -1636,9 +1637,17 @@ int adaptor_query(
 
     uint32_t top1_id = pool[0].id;
     int top1_pop = pool[0].pop;
-    int top2_pop = (n_cand >= 2) ? pool[1].pop : 0;
-    /* When fewer than 8 slots even passed min_pop, the true 8th-highest slot in the bank is strictly < min_pop */
-    int top8_pop = (n_cand >= 8) ? pool[7].pop : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+    int top2_pop, top8_pop;
+    if (!ctx->episode_isolate && n_eps >= 1) {
+        /* Multi-sentence document mode: measure margin & SNR peak across DISTINCT episodes
+         * so a paragraph never ties with or inflates top8 via its own sentence sub-slots! */
+        top2_pop = (n_eps >= 2) ? ctx->last_ep_pops[1] : 0;
+        top8_pop = (n_eps >= 8) ? ctx->last_ep_pops[7] : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+    } else {
+        top2_pop = (n_cand >= 2) ? pool[1].pop : 0;
+        /* When fewer than 8 slots even passed min_pop, the true 8th-highest slot in the bank is strictly < min_pop */
+        top8_pop = (n_cand >= 8) ? pool[7].pop : ((ctx->n_active >= 8 && ctx->min_pop > 1) ? (ctx->min_pop - 1) : 0);
+    }
     int top1_wscore = pool[0].rscore;
     int top1_util = (int)ctx->meta[top1_id].utility;
     int top1_mat = (int)ctx->meta[top1_id].maturity;

@@ -4,5 +4,8 @@ libadaptor_core.dylib
 adaptor_bench
 *.o
 *.adt1
+*.epkv
+*.adlib
+data_public/
 __pycache__/
 checkpoints/*.pt

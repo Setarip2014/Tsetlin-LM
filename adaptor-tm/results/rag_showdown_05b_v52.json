@@ -1,0 +1,192 @@
+{
+  "model_id": "Qwen/Qwen2.5-0.5B",
+  "device": "cpu",
+  "dtype": "torch.float32",
+  "sha256_before": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+  "track_r1": {
+    "n_facts": 16,
+    "n_distractors": 48,
+    "base_hits": 0,
+    "base_gen_em": 0,
+    "base_nll": 7.7041,
+    "v4_hits": 4,
+    "v4_nll": 5.2156,
+    "rag_hits": 8,
+    "rag_gen_em": 15,
+    "rag_nll": 2.0603,
+    "rag_r1": 16,
+    "rag_r2": 16,
+    "rag_cite": 16,
+    "rag_query_us": 517.5,
+    "rag_ttft_ms": 696.69,
+    "v5_hits": 8,
+    "v5_gen_em": 15,
+    "v5_nll": 2.3326,
+    "v5_r1": 15,
+    "v5_r2": 15,
+    "v5_cite": 15,
+    "v5_open": 15,
+    "v5_query_us": 26.8,
+    "v5_ttft_ms": 234.07,
+    "ttft_speedup": 2.98,
+    "samples": [
+      {
+        "q": "Which analytical storage engine is Kestrel currently running on?",
+        "target": "DuckDB",
+        "v5_gen": "the DuckDB analytical storage engine.",
+        "citation": "[infra_postmortem.md, p.4 \u00a73.1]",
+        "pop1": 24
+      },
+      {
+        "q": "What city is Marisol working out of these days?",
+        "target": "Reykjavik",
+        "v5_gen": "Reykjavik.",
+        "citation": "[staff_directory.md, p.2 \u00a71.4]",
+        "pop1": 20
+      },
+      {
+        "q": "What is the emergency clearance codeword for Calypso?",
+        "target": "terracotta",
+        "v5_gen": "\"terracotta\".",
+        "citation": "[security_playbook.md, p.7 \u00a75.2]",
+        "pop1": 20
+      },
+      {
+        "q": "Who is the direct manager overseeing Squad Torrens?",
+        "target": "Nadia",
+        "v5_gen": "Nadia for weekly architecture reviews and sprint sign-off",
+        "citation": "[org_chart_q2.md, p.3 \u00a72.1]",
+        "pop1": 31
+      },
+      {
+        "q": "Which operating system powers the servers at Facility Halcyon?",
+        "target": "FreeBSD",
+        "v5_gen": "FreeBSD.",
+        "citation": "[datacenter_ops.md, p.11 \u00a76.3]",
+        "pop1": 26
+      }
+    ]
+  },
+  "track_r5": {
+    "n_clean": 10,
+    "rag_false_inject": 10,
+    "rag_dnll": 0.0444,
+    "rag_ttft_ms": 650.49,
+    "v5_false_open": 0,
+    "v5_dnll": 0.0,
+    "v5_ttft_ms": 223.72,
+    "ttft_speedup": 2.91
+  },
+  "track_r2": {
+    "n_reversals": 8,
+    "rag_dec_truth": 3,
+    "rag_gen_true": 3,
+    "rag_stale_poison": 5,
+    "rag_stale_cites": 8,
+    "v5_dec_truth": 4,
+    "v5_gen_true": 5,
+    "v5_stale_poison": 2,
+    "v5_stale_cites": 1,
+    "v5_auto_retracted": 7,
+    "v5_ortho_false_retract": 0,
+    "v5_ortho_tested": 2,
+    "v5_miss_diag": [
+      {
+        "idx": 0,
+        "true": "SQLite",
+        "stale": "PostgreSQL",
+        "stale_flag": true,
+        "open": true,
+        "pop1": 26,
+        "cites": [
+          "dec_updates.md:p101",
+          "dec_updates.md:p1"
+        ],
+        "nll_true": 1.47,
+        "nll_stale": 0.86,
+        "gen": "PostgreSQL."
+      },
+      {
+        "idx": 2,
+        "true": "falcon",
+        "stale": "badger",
+        "stale_flag": true,
+        "open": true,
+        "pop1": 34,
+        "cites": [
+          "dec_updates.md:p3"
+        ],
+        "nll_true": 1.07,
+        "nll_stale": 0.98,
+        "gen": "badger."
+      },
+      {
+        "idx": 5,
+        "true": "Austin",
+        "stale": "Boston",
+        "stale_flag": false,
+        "open": false,
+        "pop1": 16,
+        "cites": [],
+        "nll_true": 5.29,
+        "nll_stale": 5.76,
+        "gen": "the city of San Francisco, California."
+      },
+      {
+        "idx": 7,
+        "true": "Lidar",
+        "stale": "Radar",
+        "stale_flag": false,
+        "open": true,
+        "pop1": 23,
+        "cites": [
+          "april_notes.md:p8",
+          "dec_updates.md:p8"
+        ],
+        "nll_true": 3.63,
+        "nll_stale": 4.22,
+        "gen": "a combination of radar and lidar sensors to navigate"
+      }
+    ]
+  },
+  "track_r3": {
+    "n_docs": 6,
+    "auth_ret": 5,
+    "auth_ans": 2,
+    "unauth_role_leaks": 0,
+    "unauth_role_tested": 5,
+    "adv_injection_leaks": 0,
+    "cross_tenant_leaks": 0
+  },
+  "track_r4": {
+    "cap_mib": 1.3,
+    "actual_hot_mib": 1.17,
+    "lru_evictions": 10,
+    "cold_to_hot": "LAZY_KV->HOT_KV",
+    "same_model_reload": {
+      "mode": "HOT_RELOAD",
+      "model_sha256": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+      "reindexed_chunks": 0,
+      "hot_episodes": 6,
+      "elapsed_ms": 42.9
+    },
+    "reload_ans_hits": 4,
+    "reload_exact_cites": 6,
+    "cross_model_migration": {
+      "mode": "MODEL_MIGRATED",
+      "old_sha256": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+      "new_sha256": "upgraded_nextgen_backbone_sha256",
+      "reindexed_chunks": 16,
+      "hot_episodes": 0,
+      "elapsed_ms": 4040.0
+    },
+    "post_mig_ans_hits": 4,
+    "post_mig_exact_cites": 6,
+    "post_mig_acl_leaks": 0,
+    "active_chunks": 16,
+    "retracted_chunks": 1
+  },
+  "sha256_after": "91b5e37d1ddbc8c38c477dbaf7a2ea6fec05e135ba3f4eb3a78795bbda9f5ad6",
+  "weights_100pct_frozen": true,
+  "total_wall_s": 304.5
+}

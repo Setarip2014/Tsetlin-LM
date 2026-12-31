@@ -1,0 +1,213 @@
+{
+  "model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cpu",
+  "dtype": "torch.float32",
+  "sha256_before": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
+  "suite_p1_squad_v2": {
+    "n_articles": 20,
+    "n_paragraphs": 100,
+    "n_ans_queries": 30,
+    "base_match": 7,
+    "base_f1": 0.1602,
+    "rag_match": 20,
+    "rag_f1": 0.456,
+    "rag_r1": 20,
+    "rag_r2": 26,
+    "rag_cite": 20,
+    "rag_query_us": 1023.9,
+    "rag_ttft_ms": 2334.79,
+    "v5_match": 16,
+    "v5_f1": 0.3854,
+    "v5_r1": 17,
+    "v5_r2": 19,
+    "v5_cite": 17,
+    "v5_open": 22,
+    "v5_query_us": 60.7,
+    "v5_ttft_ms": 271.56,
+    "ttft_speedup": 8.6,
+    "query_speedup": 16.9,
+    "ool": {
+      "n_ool": 15,
+      "rag_false_inject": 15,
+      "rag_dnll": 0.5348,
+      "rag_ttft_ms": 2111.5,
+      "v5_false_open": 3,
+      "v5_dnll": 0.1394,
+      "v5_ttft_ms": 330.21,
+      "ttft_speedup": 6.39,
+      "false_open_details": [
+        {
+          "ool_art": "Private_school",
+          "q": "Along with non-governmental and nonstate schools, what is another name for private schools?",
+          "pop1": 20,
+          "pk": 7,
+          "got": [
+            "Intergovernmental_Panel_on_Climate_Change"
+          ]
+        },
+        {
+          "ool_art": "Southern_California",
+          "q": "What is Southern California often abbreviated as?",
+          "pop1": 19,
+          "pk": 7,
+          "got": [
+            "Fresno,_California"
+          ]
+        },
+        {
+          "ool_art": "Warsaw",
+          "q": "What is the largest city of Poland?",
+          "pop1": 23,
+          "pk": 10,
+          "got": [
+            "Jacksonville,_Florida"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      {
+        "q": "When did the 1973 oil crisis begin?",
+        "gold": "October 1973",
+        "v5": "The 1973 oil crisis began in October 1973.",
+        "rag": "The 1973 oil crisis began in October 1973.",
+        "cite": "[1973_oil_crisis, p.1 \u00a7p1]",
+        "pop1": 20
+      },
+      {
+        "q": "Which name is also used to describe the Amazon rainforest in English?",
+        "gold": "also known in English as Amazonia or the Amazon Jungle,",
+        "v5": "The name used to describe the Amazon rainforest in English is \"Amazonia\".",
+        "rag": "The name used to describe the Amazon rainforest in English is \"Amazonia\".",
+        "cite": "[Amazon_rainforest, p.1 \u00a7p1]",
+        "pop1": 23
+      },
+      {
+        "q": "Where did the black death originate?",
+        "gold": "the arid plains of Central Asia",
+        "v5": "The Black Death originated in the arid plains of Central Asia.",
+        "rag": "The Black Death originated in the arid plains of Central Asia.",
+        "cite": "[Black_Death, p.3 \u00a7p3]",
+        "pop1": 23
+      },
+      {
+        "q": "What is it called when people in society rebel against laws they think are unfair?",
+        "gold": "Civil disobedience",
+        "v5": "Civil disobedience",
+        "rag": "Civil disobedience",
+        "cite": "[Civil_disobedience, p.1 \u00a7p1]",
+        "pop1": 20
+      }
+    ],
+    "misses": [
+      {
+        "idx": 5,
+        "gold_doc": "Construction:p1",
+        "got_docs": [
+          "Construction:p1"
+        ],
+        "open": true,
+        "pop1": 33,
+        "pk": 21,
+        "q": "What is the process of constructing a building or infrastructure?",
+        "gold": "Construction",
+        "v5": "The process of constructing a building or infrastructure involves several key steps:",
+        "rag_hit": 0
+      },
+      {
+        "idx": 6,
+        "gold_doc": "Ctenophora:p1",
+        "got_docs": [],
+        "open": false,
+        "pop1": 16,
+        "pk": 6,
+        "q": "What is a ctenophora?",
+        "gold": "phylum of animals that live in marine waters",
+        "v5": "A ctenophora is a phylum of marine animals that includes jellyfish, sea anemones, and sea cucumbers.",
+        "rag_hit": 1
+      },
+      {
+        "idx": 7,
+        "gold_doc": "Economic_inequality:p1",
+        "got_docs": [
+          "Economic_inequality:p1"
+        ],
+        "open": true,
+        "pop1": 25,
+        "pk": 14,
+        "q": "What percentage of global assets does the richest 1% of people have?",
+        "gold": "40%",
+        "v5": "The richest 1% of people own 46% of global assets.",
+        "rag_hit": 0
+      },
+      {
+        "idx": 8,
+        "gold_doc": "European_Union_law:p1",
+        "got_docs": [
+          "European_Union_law:p2",
+          "European_Union_law:p1"
+        ],
+        "open": true,
+        "pop1": 28,
+        "pk": 16,
+        "q": "What is European Union Law?",
+        "gold": "a body of treaties and legislation",
+        "v5": "European Union law is a set of laws that govern the actions of member states within the European Union, including treaties, regulations, and directives.",
+        "rag_hit": 1
+      },
+      {
+        "idx": 10,
+        "gold_doc": "French_and_Indian_War:p1",
+        "got_docs": [
+          "French_and_Indian_War:p1"
+        ],
+        "open": true,
+        "pop1": 24,
+        "pk": 12,
+        "q": "When was the French and Indian War?",
+        "gold": "1754\u20131763",
+        "v5": "The French and Indian War, also known as the Seven Years' War, was fought from 1754 to 176",
+        "rag_hit": 0
+      },
+      {
+        "idx": 13,
+        "gold_doc": "Harvard_University:p1",
+        "got_docs": [],
+        "open": false,
+        "pop1": 14,
+        "pk": 3,
+        "q": "What individual is the school named after?",
+        "gold": "John Harvard",
+        "v5": "The school named after the individual is Harvard University.",
+        "rag_hit": 1
+      },
+      {
+        "idx": 14,
+        "gold_doc": "Huguenot:p1",
+        "got_docs": [],
+        "open": false,
+        "pop1": 19,
+        "pk": 6,
+        "q": "Where was France's Huguenot population largely centered?",
+        "gold": "the southern and central parts of France",
+        "v5": "Paris",
+        "rag_hit": 0
+      },
+      {
+        "idx": 16,
+        "gold_doc": "Imperialism:p1",
+        "got_docs": [],
+        "open": false,
+        "pop1": 16,
+        "pk": 2,
+        "q": "The word imperialism has it's origins in which ancient language? ",
+        "gold": "Latin",
+        "v5": "Spanish",
+        "rag_hit": 1
+      }
+    ]
+  },
+  "sha256_after": "649fbe1e54e0d368b2bd3a3a42315709e282e01e774e3263055a637a72121b3a",
+  "weights_100pct_frozen": true,
+  "total_wall_s": 432.7
+}

@@ -96,6 +96,45 @@ def split_sentences(text: str) -> list[str]:
     return parts if parts else [text.strip()]
 
 
+def split_clause_spans(text: str, min_chars: int = 16, long_sent_chars: int = 120) -> list[tuple[int, int, str]]:
+    """
+    Split a chunk into sentence spans `(char_start, char_end, seg)` AND split long compound
+    sentences (`>120` chars & `>=16` words) into two compact overlapping halves so every
+    rare technical/personal term gets full Band-1 Bloom resolution at ZERO extra LLM passes!
+    """
+    raw_sents: list[tuple[int, int, str]] = []
+    cur = 0
+    for m_sp in re.finditer(r"(?<=[.!?])\s+|\n+", text):
+        seg = text[cur : m_sp.start()].strip()
+        if seg:
+            s_lo = text.find(seg, cur, m_sp.start())
+            raw_sents.append((s_lo, s_lo + len(seg), seg))
+        cur = m_sp.end()
+    tail = text[cur:].strip()
+    if tail:
+        s_lo = text.find(tail, cur)
+        raw_sents.append((s_lo, s_lo + len(tail), tail))
+
+    spans: list[tuple[int, int, str]] = []
+    for s_lo, s_hi, seg in raw_sents:
+        if len(seg) < min_chars:
+            continue
+        spans.append((s_lo, s_hi, seg))
+        if len(seg) > long_sent_chars:
+            word_spans = [(m.start(), m.end()) for m in re.finditer(r"\S+", seg)]
+            if len(word_spans) >= 16:
+                mid = len(word_spans) // 2
+                e1 = word_spans[min(len(word_spans) - 1, mid + 1)][1]
+                b2 = word_spans[max(0, mid - 2)][0]
+                h1 = seg[:e1].strip()
+                h2 = seg[b2:].strip()
+                if len(h1) >= min_chars:
+                    spans.append((s_lo, s_lo + e1, h1))
+                if len(h2) >= min_chars:
+                    spans.append((s_lo + b2, s_hi, h2))
+    return spans
+
+
 class AdaptorDocLibrary:
     """
     Production Two-Tier Adaptor-TM v5 Memory & Document Engine:
@@ -155,6 +194,7 @@ class AdaptorDocLibrary:
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self._init_schema()
+        self._load_df_into_addressor()
         self._next_doc_id = self._query_max_id("docs", "doc_id") + 1
         self._cur_session_id = 1
 
@@ -191,6 +231,10 @@ class AdaptorDocLibrary:
                 text          TEXT NOT NULL,
                 text_sha256   TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS term_df (
+                stem TEXT PRIMARY KEY,
+                df   INTEGER NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_chunks_ep ON chunks(episode_id);
             CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
             CREATE INDEX IF NOT EXISTS idx_chunks_status ON chunks(status);
@@ -198,7 +242,21 @@ class AdaptorDocLibrary:
         )
         cur.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('model_sha256', ?)", (self.model_sha256,))
         cur.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('model_id', ?)", (self.session.model_id,))
+        cur.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('df_n_docs', '0')")
         self.conn.commit()
+
+    def _load_df_into_addressor(self) -> None:
+        """Load persisted pure-integer Online-IDF corpus counts into DualBandHybridAddressor."""
+        row = self.conn.execute("SELECT v FROM meta WHERE k = 'df_n_docs'").fetchone()
+        n_docs = int(row["v"]) if row else 0
+        if n_docs <= 0:
+            self.session.hybrid_addressor.reset_df()
+            return
+        df_map = {
+            str(r["stem"]): int(r["df"])
+            for r in self.conn.execute("SELECT stem, df FROM term_df").fetchall()
+        }
+        self.session.hybrid_addressor.load_df(df_map, n_docs)
 
     def _query_max_id(self, table: str, col: str) -> int:
         row = self.conn.execute(f"SELECT COALESCE(MAX({col}), 0) FROM {table}").fetchone()
@@ -512,8 +570,16 @@ class AdaptorDocLibrary:
         eff_acl = int(doc_row["acl_mask"]) if acl_mask is None else int(acl_mask)
 
         pfx = self._build_kv_prefix(title, int(page_num))
+        sent_spans: list[tuple[int, int, str]] | None = None
+        if index_sentences:
+            spans = split_clause_spans(text)
+            if len(spans) > 1:
+                sent_spans = spans
+
+        obs_stems = self.session.hybrid_addressor.observe_doc(text)
         enc = self.session.encode_text_semantic(
-            text, compute_kv=eager_kv, kv_prefix_text=pfx, kv_suffix_text="\n\n", compute_key=True,
+            text, compute_kv=eager_kv, kv_prefix_text=pfx, kv_suffix_text="\n\n",
+            compute_key=True, sentence_spans=sent_spans,
         )
         b_main = enc["b_hybrid"]
 
@@ -528,18 +594,12 @@ class AdaptorDocLibrary:
         self.session.core.write(b_main, empty_kv)
         slots_written = 1
 
-        # Also index individual sentences for multi-sentence document chunks so specific
-        # sub-facts inside a dense page retrieve cleanly without dilution
-        if index_sentences:
-            sents = split_sentences(text)
-            if len(sents) > 1:
-                for s in sents:
-                    if len(s) >= 18:
-                        s_enc = self.session.encode_text_semantic(s, compute_kv=False)
-                        self.session.core.write(s_enc["b_hybrid"], empty_kv)
-                        slots_written += 1
+        # Write zero-cost contextualized sentence keys under the exact same episode_id!
+        for sk in enc.get("sent_keys", []):
+            self.session.core.write(sk, empty_kv)
+            slots_written += 1
 
-        # Store in portable SQLite archive
+        # Store in portable SQLite archive + persist pure-integer Online-IDF counts
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         c_end = char_end if char_end > char_start else char_start + len(text)
         self.conn.execute(
@@ -553,6 +613,15 @@ class AdaptorDocLibrary:
                 int(ep_id), int(doc_id), int(page_num), str(section), int(char_start), int(c_end),
                 eff_tenant, eff_acl, int(self._cur_session_id), text, sha,
             ),
+        )
+        if obs_stems:
+            self.conn.executemany(
+                "INSERT INTO term_df(stem, df) VALUES(?, 1) ON CONFLICT(stem) DO UPDATE SET df = df + 1",
+                [(s,) for s in obs_stems],
+            )
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES('df_n_docs', ?)",
+            (str(self.session.hybrid_addressor.n_docs),),
         )
         self.conn.commit()
 
@@ -572,6 +641,7 @@ class AdaptorDocLibrary:
             "slots_written": slots_written,
             "retracted_episodes": retracted_eps,
             "hot_kv_mib": round(self.hot_kv_bytes / (1024.0 * 1024.0), 2),
+            "h_sem": enc["h_sem"],
         }
 
     # ---------- ACL-Enforced Retrieval + Multi-Episode VPrefix-Replay ----------
@@ -704,6 +774,82 @@ class AdaptorDocLibrary:
             cache_misses=ret["cache_misses"],
         )
 
+    @torch.no_grad()
+    def _get_system_kv(self, system_header: str) -> dict[int, tuple[torch.Tensor, torch.Tensor]]:
+        """Cache pre-computed all-layer Pre-RoPE KV for an Instruct system header (zero repeated prefill!)."""
+        cache = getattr(self, "_sys_kv_cache", None)
+        if cache is None:
+            cache = {}
+            self._sys_kv_cache = cache
+        if system_header not in cache:
+            enc = self.session.encode_text_semantic(system_header, compute_kv=True, compute_key=False)
+            cache[system_header] = {
+                l: (enc["cap_k"][l].unsqueeze(0), enc["cap_v"][l].unsqueeze(0))
+                for l in self.session.tapped_layers
+            }
+        return cache[system_header]
+
+    @torch.no_grad()
+    def query_chat_instruct(
+        self,
+        question: str,
+        system_prompt: str = "You are a concise, accurate assistant. Answer briefly using the reference notes when provided.",
+        tenant_id: int = 0,
+        user_role_mask: int = ROLE_ADMIN,
+        enforce_acl: bool = True,
+        max_episodes: int = 2,
+        max_new_tokens: int = 32,
+        stop_strings: tuple[str, ...] = ("\n",),
+        respect_gate: bool = True,
+    ) -> LibraryAnswer:
+        """
+        Mode-C Split-System-Prefix ChatML VPrefix-Replay for `-Instruct` models (Qwen2.5-Instruct, etc.):
+          - When GateTM opens: mounts `[sys_kv ; ep_kv_1 ; ... ; ep_kv_k]` as valid ChatML inside the
+            `system` message and prefills ONLY `<|im_end|>\\n<|im_start|>user\\n{question}<|im_end|>\\n<|im_start|>assistant\\n`
+            (zero chunk text re-prefill, zero system prompt re-prefill!).
+          - When GateTM stays closed: runs clean zero-memory ChatML with `+0.0000` behavioral drift.
+        """
+        ret = self.retrieve(
+            question,
+            tenant_id=tenant_id,
+            user_role_mask=user_role_mask,
+            enforce_acl=enforce_acl,
+            max_episodes=max_episodes,
+            respect_gate=respect_gate,
+        )
+        if ret["gate_open"]:
+            sys_head = f"<|im_start|>system\n{system_prompt}\n\nReference notes:\n"
+            sys_kv = self._get_system_kv(sys_head)
+            user_tail = f"<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n"
+            kvs = [sys_kv] + list(ret["ep_kvs"])
+            ans, ttft_ms = self.session.generate_over_episodes(
+                user_tail, ep_kvs_list=kvs, max_new_tokens=max_new_tokens, stop_strings=stop_strings,
+            )
+            m_toks = sum(int(next(iter(kv.values()))[0].shape[2]) for kv in ret["ep_kvs"])
+        else:
+            clean_prompt = (
+                f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+                f"<|im_start|>user\n{question}<|im_end|>\n"
+                f"<|im_start|>assistant\n"
+            )
+            ans, ttft_ms = self.session.generate_over_episodes(
+                clean_prompt, ep_kvs_list=None, max_new_tokens=max_new_tokens, stop_strings=stop_strings,
+            )
+            m_toks = 0
+        return LibraryAnswer(
+            question=question,
+            answer=ans.strip(),
+            gate_open=ret["gate_open"],
+            top1_pop=ret["top1_pop"],
+            peak=ret["peak"],
+            c99_query_us=ret["c99_query_us"],
+            ttft_ms=ttft_ms,
+            citations=ret["citations"],
+            mounted_kv_toks=m_toks,
+            cache_hits=ret["cache_hits"],
+            cache_misses=ret["cache_misses"],
+        )
+
     # ---------- Model-Portable Persistence & Zero-Loss Cross-Model Migration ----------
 
     def save_index_and_cache(self, base_path: str | Path) -> dict[str, Any]:
@@ -805,6 +951,19 @@ class AdaptorDocLibrary:
             ORDER BY c.episode_id ASC
             """
         ).fetchall()
+        # Ensure Online-IDF is populated before re-encoding active chunks (even for pre-v5.2 archives)
+        if lib.session.hybrid_addressor.n_docs <= 0 and rows:
+            for r in rows:
+                lib.session.hybrid_addressor.observe_doc(str(r["text"]))
+            lib.conn.executemany(
+                "INSERT OR REPLACE INTO term_df(stem, df) VALUES(?, ?)",
+                list(lib.session.hybrid_addressor.doc_freq.items()),
+            )
+            lib.conn.execute(
+                "INSERT OR REPLACE INTO meta(k, v) VALUES('df_n_docs', ?)",
+                (str(lib.session.hybrid_addressor.n_docs),),
+            )
+
         empty_kv = np.zeros(0, dtype=np.uint8)
         n_reidx = 0
         for r in rows:
@@ -816,14 +975,18 @@ class AdaptorDocLibrary:
             txt = str(r["text"])
             title = str(r["title"])
             pfx = lib._build_kv_prefix(title, page_num)
+            spans = split_clause_spans(txt)
             enc = lib.session.encode_text_semantic(
-                txt, compute_kv=eager_kv_on_migrate, kv_prefix_text=pfx, kv_suffix_text="\n\n", compute_key=True,
+                txt, compute_kv=eager_kv_on_migrate, kv_prefix_text=pfx, kv_suffix_text="\n\n",
+                compute_key=True, sentence_spans=(spans if len(spans) > 1 else None),
             )
             lib._ep_keys[ep_id] = enc["b_hybrid"].copy()
             lib.session.core.set_session(int(r["session_id"]))
             lib.session.core.set_episode(ep_id)
             lib.session.core.set_write_provenance(tid, acl, doc_id, page_num)
             lib.session.core.write(enc["b_hybrid"], empty_kv)
+            for sk in enc.get("sent_keys", []):
+                lib.session.core.write(sk, empty_kv)
             if eager_kv_on_migrate:
                 ent = lib._pack_entry(ep_id, enc["tok_ids"], enc["cap_k"], enc["cap_v"])
                 lib._put_hot_kv(ent)
