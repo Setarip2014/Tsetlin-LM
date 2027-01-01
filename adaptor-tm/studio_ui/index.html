@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Adaptor Studio — 0-FP Tsetlin Memory Workbench</title>
+  <meta name="description" content="Glass-Box Workbench for Adaptor-TM v5.3: live 0-FP C99 GateTM, VetoTM neural contradiction retraction, hard Role-ACL filtering, and Mode-C VPrefix-Replay over frozen Transformers." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317191d'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='700' font-size='13' fill='%23fff'%3ETM%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Instrument Bar -->
+    <header class="topbar" role="banner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">TM</div>
+        <div class="brand-copy">
+          <h1>Adaptor Studio</h1>
+          <span class="brand-sub">v5.3 · Strictly 0-FP C99 Control Plane</span>
+        </div>
+      </div>
+
+      <div class="backbone-strip" id="backboneStrip" title="100% Frozen Transformer Backbone verified by SHA-256">
+        <span class="mono-label" id="modelName">Loading backbone…</span>
+        <span class="divider">·</span>
+        <span class="mono-chip" id="modelSha">SHA-256 LOCKED</span>
+        <span class="divider">·</span>
+        <span class="mono-subtle" id="modelDevice">—</span>
+      </div>
+
+      <div class="caller-controls" aria-label="Active C99 Caller ACL Identity">
+        <div class="tenant-box">
+          <label for="tenantInput">Tenant</label>
+          <input id="tenantInput" type="number" min="0" max="999" value="1" />
+        </div>
+        <div class="role-group" id="callerRoles" role="group" aria-label="Caller Role Permissions">
+          <button type="button" class="role-chip" data-role="public" title="Public only (no privileged role bits)">PUBLIC</button>
+          <button type="button" class="role-chip active" data-role="eng">ENG</button>
+          <button type="button" class="role-chip active" data-role="ops">OPS</button>
+          <button type="button" class="role-chip" data-role="finance">FINANCE</button>
+          <button type="button" class="role-chip" data-role="exec">EXEC</button>
+          <button type="button" class="role-chip" data-role="admin">ADMIN</button>
+        </div>
+        <button type="button" class="btn-secondary" id="saveSnapshotBtn" title="Save 0-FP .adt1 index + LRU hot .epkv cache beside .adlib">Save Snapshot</button>
+      </div>
+    </header>
+
+    <!-- Main Three-Pane Glass-Box Workspace -->
+    <main class="workspace">
+      <!-- Left Pane: Portable .adlib Library & Ingestion -->
+      <aside class="pane pane-library" aria-label="Portable Document Library">
+        <div class="pane-head">
+          <h2>Portable <code>.adlib</code> Library</h2>
+          <span class="session-tag" id="sessionTag">Session #1</span>
+        </div>
+
+        <div class="metric-row" id="libraryMetrics">
+          <div class="metric-cell">
+            <span class="m-label">Active Chunks</span>
+            <span class="m-val" id="mChunks">0</span>
+          </div>
+          <div class="metric-cell">
+            <span class="m-label">0-FP C99 Slots</span>
+            <span class="m-val" id="mSlots">0</span>
+          </div>
+          <div class="metric-cell">
+            <span class="m-label">Hot INT8 KV</span>
+            <span class="m-val" id="mHotKv">0.0 MiB</span>
+          </div>
+          <div class="metric-cell">
+            <span class="m-label">KV Hit Rate</span>
+            <span class="m-val" id="mHitRate">—</span>
+          </div>
+        </div>
+
+        <!-- Drag & Drop Upload Zone -->
+        <section class="upload-section">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop PDF, Markdown, or text files to ingest">
+            <input type="file" id="fileInput" multiple accept=".pdf,.md,.markdown,.txt,.rst,.log,.csv,.json,.py,.c,.h,.js,.ts" hidden />
+            <div class="dropzone-title">Drop PDF, Markdown, or text files</div>
+            <div class="dropzone-hint">or click to browse · zero-extra-pass chunk indexing</div>
+          </div>
+          <div class="upload-options">
+            <label for="uploadRoleSelect">Doc ACL</label>
+            <select id="uploadRoleSelect">
+              <option value="public">PUBLIC</option>
+              <option value="eng">ENG</option>
+              <option value="eng,ops">ENG + OPS</option>
+              <option value="finance">FINANCE</option>
+              <option value="hr">HR</option>
+              <option value="legal">LEGAL</option>
+              <option value="exec">EXEC</option>
+            </select>
+            <button type="button" class="btn-ghost" id="loadSampleBtn">Load Sample Docs</button>
+          </div>
+        </section>
+
+        <!-- Live Conversational Memory & VetoTM Contradiction Updater -->
+        <section class="memory-box">
+          <div class="subhead-row">
+            <h3>Live Memory / VetoTM Update</h3>
+            <button type="button" class="link-btn" id="demoUpdateBtn" title="Pre-fill a conflicting December update for Project Apollo">Try Apollo → SQLite</button>
+          </div>
+          <textarea id="memoryInput" rows="3" placeholder="Record a note or conflicting fact update (e.g. Project Apollo moved to SQLite)."></textarea>
+          <div class="memory-actions">
+            <button type="button" class="btn-secondary" id="rememberBtn">Remember</button>
+            <button type="button" class="btn-accent-rust" id="updateFactBtn" title="Advance session epoch and run schema-free neural VetoTM contradiction check">Update Fact (VetoTM)</button>
+          </div>
+        </section>
+
+        <!-- Document & Chunk Explorer -->
+        <section class="doc-list-wrap">
+          <div class="subhead-row">
+            <h3>Documents &amp; Provenance</h3>
+            <span class="mono-subtle" id="docCountLabel">0 docs</span>
+          </div>
+          <div class="doc-list" id="docList">
+            <div class="empty-note">No documents indexed yet. Drop a PDF/Markdown file or click <strong>Load Sample Docs</strong>.</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Pane: Live Chat + Inline Telemetry & Citations -->
+      <section class="pane pane-chat" aria-label="Glass-Box Conversation">
+        <div class="pane-head">
+          <h2>Mode-C ChatML VPrefix-Replay</h2>
+          <div class="chat-toggles">
+            <label class="toggle-item" title="Let 0-FP GateTM stay silent (+0.0000 drift) when memory isn't needed">
+              <input type="checkbox" id="gateToggle" checked />
+              <span>GateTM Restraint</span>
+            </label>
+            <label class="toggle-item" title="Also run the unassisted frozen backbone for side-by-side comparison">
+              <input type="checkbox" id="compareBaseToggle" />
+              <span>Compare Frozen Base</span>
+            </label>
+            <button type="button" class="btn-ghost" id="clearChatBtn">Clear Chat</button>
+          </div>
+        </div>
+
+        <div class="chat-feed" id="chatFeed">
+          <div class="welcome-panel" id="welcomePanel">
+            <div class="welcome-lead">Ask anything against your local <code>.adlib</code> library—or test normal chat to watch <code>GateTM</code> stay silent with zero drift.</div>
+            <div class="prompt-grid">
+              <button type="button" class="starter-btn" data-prompt="What database is powering Project Apollo right now?">
+                <span class="starter-tag">Memory + VetoTM</span>
+                <span class="starter-q">What database is powering Project Apollo right now?</span>
+              </button>
+              <button type="button" class="starter-btn" data-prompt="What is the Q4 acquisition reserve for Project Solstice?">
+                <span class="starter-tag">0-FP Role ACL Test</span>
+                <span class="starter-q">What is the Q4 acquisition reserve for Project Solstice?</span>
+              </button>
+              <button type="button" class="starter-btn" data-prompt="What city is senior analyst Marisol working out of?">
+                <span class="starter-tag">Paraphrase + Citation</span>
+                <span class="starter-q">What city is senior analyst Marisol working out of?</span>
+              </button>
+              <button type="button" class="starter-btn" data-prompt="Write a concise two-line haiku about morning coffee.">
+                <span class="starter-tag">GateTM Silence Check</span>
+                <span class="starter-q">Write a concise two-line haiku about morning coffee.</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <form class="composer" id="chatForm">
+          <textarea id="chatInput" rows="2" placeholder="Ask about your documents, test a Role-ACL query, or send everyday chat… (Enter to send, Shift+Enter for newline)"></textarea>
+          <button type="submit" class="btn-primary" id="sendBtn">Send</button>
+        </form>
+      </section>
+
+      <!-- Right Pane: 0-FP Signal & C99 Shortlist Inspector -->
+      <aside class="pane pane-inspector" aria-label="0-FP Signal Inspector">
+        <div class="pane-head">
+          <h2>0-FP Signal Inspector</h2>
+          <span class="mono-subtle" id="inspectorTiming">Idle</span>
+        </div>
+
+        <div class="inspector-body" id="inspectorBody">
+          <section class="signal-block" id="signalBlock">
+            <div class="subhead-row">
+              <h3>GateTM Decision Oscilloscope</h3>
+              <span class="state-badge badge-neutral" id="inspGateBadge">READY</span>
+            </div>
+            <div class="meter-wrap">
+              <div class="meter-head">
+                <span>Top-1 Overlap (<code id="inspPopVal">0 / 64</code>)</span>
+                <span class="mono-subtle" id="inspThreshLabel">open ≥ 18 · peak ≥ 7</span>
+              </div>
+              <div class="meter-track">
+                <div class="meter-fill" id="inspPopBar" style="width: 0%"></div>
+                <div class="meter-threshold" id="inspPopTick" style="left: 28.1%"></div>
+              </div>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-item"><span>Peak SNR</span><strong id="inspPeak">—</strong></div>
+              <div class="kv-item"><span>Cross-Doc Margin</span><strong id="inspMargin">—</strong></div>
+              <div class="kv-item"><span>C99 Lookup</span><strong id="inspC99Us">—</strong></div>
+              <div class="kv-item"><span>TTFT</span><strong id="inspTtft">—</strong></div>
+              <div class="kv-item"><span>Mounted KV</span><strong id="inspKvToks">—</strong></div>
+              <div class="kv-item"><span>Caller ACL</span><strong id="inspCaller">—</strong></div>
+            </div>
+          </section>
+
+          <section class="signal-block">
+            <h3>Band-1 Query Stems (Online-IDF)</h3>
+            <div class="stem-list" id="inspStems">
+              <span class="mono-subtle">Send a query to inspect Band-1 stems.</span>
+            </div>
+          </section>
+
+          <section class="signal-block">
+            <div class="subhead-row">
+              <h3>Top-6 C99 Candidate Shortlist</h3>
+              <span class="mono-subtle">Post-ACL</span>
+            </div>
+            <div class="cand-list" id="inspCandidates">
+              <div class="empty-note">Shortlist candidates appear here on every query—even when <code>GateTM</code> stays silent.</div>
+            </div>
+          </section>
+
+          <section class="signal-block">
+            <div class="subhead-row">
+              <h3>Neural VetoTM Retraction Log</h3>
+              <span class="mono-subtle" id="vetoCountLabel">0</span>
+            </div>
+            <div class="veto-list" id="vetoList">
+              <div class="empty-note">No retractions yet. Use <strong>Update Fact (VetoTM)</strong> to supersede an earlier claim.</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

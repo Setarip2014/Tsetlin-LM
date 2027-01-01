@@ -51,6 +51,50 @@ ROLE_LEGAL    = 1 << 4
 ROLE_EXEC     = 1 << 5
 ROLE_ADMIN    = 0xFFFFFFFFFFFFFFFF
 
+ROLE_NAME_MAP: dict[str, int] = {
+    "public": ROLE_PUBLIC,
+    "eng": ROLE_ENG,
+    "ops": ROLE_OPS,
+    "finance": ROLE_FINANCE,
+    "hr": ROLE_HR,
+    "legal": ROLE_LEGAL,
+    "exec": ROLE_EXEC,
+    "admin": ROLE_ADMIN,
+}
+
+
+def parse_role_mask(spec: str | int) -> int:
+    """Parse role specification like `'eng,ops'`, `'finance'`, `'admin'`, `'public'`, or int bitmask."""
+    if isinstance(spec, int):
+        return int(spec)
+    s = str(spec).strip().lower()
+    if not s or s == "public":
+        return ROLE_PUBLIC
+    if s.startswith("0x"):
+        return int(s, 16)
+    if s.isdigit():
+        return int(s)
+    mask = 0
+    for part in re.split(r"[,+|\s]+", s):
+        part = part.strip()
+        if not part:
+            continue
+        if part not in ROLE_NAME_MAP:
+            raise ValueError(f"Unknown role {part!r}; expected one of {sorted(ROLE_NAME_MAP.keys())}")
+        mask |= ROLE_NAME_MAP[part]
+    return mask
+
+
+def format_role_mask(mask: int) -> str:
+    """Format a 64-bit ACL bitmask into human-readable role tags."""
+    m = int(mask) & 0xFFFFFFFFFFFFFFFF
+    if m == ROLE_PUBLIC:
+        return "PUBLIC"
+    if m == ROLE_ADMIN:
+        return "ADMIN"
+    names = [k.upper() for k, bit in ROLE_NAME_MAP.items() if bit not in (ROLE_PUBLIC, ROLE_ADMIN) and (m & bit)]
+    return "+".join(names) if names else f"0x{m:X}"
+
 
 @dataclass
 class Citation:
@@ -86,6 +130,9 @@ class LibraryAnswer:
     mounted_kv_toks: int
     cache_hits: int
     cache_misses: int
+    margin: int = 0
+    candidates: list[dict[str, Any]] | None = None
+    query_stems: list[str] | None = None
 
 
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
@@ -190,8 +237,8 @@ class AdaptorDocLibrary:
         self.cold_kv_misses: int = 0
         self.lru_evictions: int = 0
 
-        # Portable SQLite archive
-        self.conn = sqlite3.connect(self.db_path)
+        # Portable SQLite archive (check_same_thread=False; callers serialize via lock in server mode)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._init_schema()
         self._load_df_into_addressor()
@@ -675,36 +722,52 @@ class AdaptorDocLibrary:
         hits_before = self.hot_kv_hits
         misses_before = self.cold_kv_misses
 
+        raw_top_eps = self.session.core.last_top_episodes(max_eps=max(max_episodes * 3, 6))
+        mounted_ep_ids: set[int] = set()
+        ep_row_cache: dict[int, sqlite3.Row] = {}
+
+        for item in raw_top_eps:
+            ep_id = int(item["episode_id"])
+            row = self.conn.execute(
+                """
+                SELECT c.episode_id, c.doc_id, c.page_num, c.section, c.char_start, c.char_end,
+                       c.status, c.text, c.tenant_id, c.acl_mask, d.source_uri, d.title
+                FROM chunks c JOIN docs d ON c.doc_id = d.doc_id
+                WHERE c.episode_id = ? AND c.status = 'ACTIVE'
+                """,
+                (ep_id,),
+            ).fetchone()
+            if row is not None:
+                ep_row_cache[ep_id] = row
+
         if gate_open:
-            top_eps = self.session.core.last_top_episodes(max_eps=max(max_episodes * 3, 6))
             top1_doc_id: int | None = None
             top1_page: int = 0
-            for idx_e, item in enumerate(top_eps):
+            top1_section: str = ""
+            for item in raw_top_eps:
                 if len(ep_kvs) >= max_episodes:
                     break
                 ep_id = int(item["episode_id"])
                 ep_pop = int(item["pop"])
-                row = self.conn.execute(
-                    """
-                    SELECT c.episode_id, c.doc_id, c.page_num, c.section, c.char_start, c.char_end,
-                           c.status, c.text, d.source_uri, d.title
-                    FROM chunks c JOIN docs d ON c.doc_id = d.doc_id
-                    WHERE c.episode_id = ? AND c.status = 'ACTIVE'
-                    """,
-                    (ep_id,),
-                ).fetchone()
+                row = ep_row_cache.get(ep_id)
                 if row is None:
                     continue
                 cur_doc_id = int(row["doc_id"])
                 cur_page = int(row["page_num"])
+                cur_section = str(row["section"])
                 if top1_doc_id is None:
                     top1_doc_id = cur_doc_id
                     top1_page = cur_page
+                    top1_section = cur_section
                 else:
                     # Immediately adjacent sibling turn/paragraph in the SAME winning document
-                    # (`page_num +/- 1`) may mount at >= max(14, open_pop - 4) without a top1-6 cliff
-                    # to resolve cross-turn coreference; any other chunk must clear open_pop & top1-6.
-                    is_adj_sibling = (cur_doc_id == top1_doc_id) and (abs(cur_page - top1_page) <= 1)
+                    # (`page_num +/- 1`, or same page AND same heading section) may mount at
+                    # >= max(14, open_pop - 4) to resolve cross-turn coreference without letting
+                    # unrelated Markdown sections on page 1 bleed into a sharp Top-1 hit.
+                    is_adj_sibling = (cur_doc_id == top1_doc_id) and (
+                        (abs(cur_page - top1_page) == 1)
+                        or (cur_page == top1_page and cur_section == top1_section)
+                    )
                     if is_adj_sibling:
                         if ep_pop < max(14, self.open_pop - 4):
                             continue
@@ -715,9 +778,10 @@ class AdaptorDocLibrary:
                 if kv is None:
                     continue
                 ep_kvs.append(kv)
+                mounted_ep_ids.add(ep_id)
                 quote = str(row["text"])
-                if len(quote) > 160:
-                    quote = quote[:157] + "..."
+                if len(quote) > 220:
+                    quote = quote[:217] + "..."
                 citations.append(
                     Citation(
                         doc_id=int(row["doc_id"]),
@@ -736,13 +800,44 @@ class AdaptorDocLibrary:
                     )
                 )
 
+        candidates: list[dict[str, Any]] = []
+        for item in raw_top_eps[:6]:
+            ep_id = int(item["episode_id"])
+            row = ep_row_cache.get(ep_id)
+            if row is None:
+                continue
+            q_snip = str(row["text"])
+            if len(q_snip) > 160:
+                q_snip = q_snip[:157] + "..."
+            candidates.append(
+                {
+                    "episode_id": ep_id,
+                    "doc_id": int(row["doc_id"]),
+                    "title": str(row["title"]),
+                    "page_num": int(row["page_num"]),
+                    "section": str(row["section"]),
+                    "pop": int(item["pop"]),
+                    "score": int(item["score"]),
+                    "mounted": ep_id in mounted_ep_ids,
+                    "cache_state": "HOT_KV" if ep_id in self._hot_kv else "COLD",
+                    "acl_label": format_role_mask(int(row["acl_mask"])),
+                    "tenant_id": int(row["tenant_id"]),
+                    "quote": q_snip,
+                }
+            )
+
+        q_stems = sorted(self.session.hybrid_addressor.extract_stems(question))
+
         return {
             "gate_open": gate_open and len(ep_kvs) > 0,
             "raw_gate_open": gate_open,
             "top1_pop": int(top1_pop),
             "peak": int(diag["peak"]),
+            "margin": int(diag["margin"]),
             "c99_query_us": q_us,
             "citations": citations,
+            "candidates": candidates,
+            "query_stems": q_stems,
             "ep_kvs": ep_kvs,
             "cache_hits": self.hot_kv_hits - hits_before,
             "cache_misses": self.cold_kv_misses - misses_before,
@@ -789,6 +884,9 @@ class AdaptorDocLibrary:
             mounted_kv_toks=m_toks,
             cache_hits=ret["cache_hits"],
             cache_misses=ret["cache_misses"],
+            margin=ret["margin"],
+            candidates=ret["candidates"],
+            query_stems=ret["query_stems"],
         )
 
     @torch.no_grad()
@@ -818,6 +916,7 @@ class AdaptorDocLibrary:
         max_new_tokens: int = 32,
         stop_strings: tuple[str, ...] = ("\n",),
         respect_gate: bool = True,
+        history_turns: list[tuple[str, str]] | None = None,
     ) -> LibraryAnswer:
         """
         Mode-C Split-System-Prefix ChatML VPrefix-Replay for `-Instruct` models (Qwen2.5-Instruct, etc.):
@@ -825,6 +924,7 @@ class AdaptorDocLibrary:
             `system` message and prefills ONLY `<|im_end|>\\n<|im_start|>user\\n{question}<|im_end|>\\n<|im_start|>assistant\\n`
             (zero chunk text re-prefill, zero system prompt re-prefill!).
           - When GateTM stays closed: runs clean zero-memory ChatML with `+0.0000` behavioral drift.
+          - Optional `history_turns` appends the last few `(user, assistant)` chat turns cleanly.
         """
         ret = self.retrieve(
             question,
@@ -834,10 +934,17 @@ class AdaptorDocLibrary:
             max_episodes=max_episodes,
             respect_gate=respect_gate,
         )
+        hist_str = ""
+        if history_turns:
+            parts = []
+            for hu, ha in history_turns[-3:]:
+                parts.append(f"<|im_start|>user\n{hu}<|im_end|>\n<|im_start|>assistant\n{ha}<|im_end|>\n")
+            hist_str = "".join(parts)
+
         if ret["gate_open"]:
             sys_head = f"<|im_start|>system\n{system_prompt}\n\nReference notes:\n"
             sys_kv = self._get_system_kv(sys_head)
-            user_tail = f"<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n"
+            user_tail = f"<|im_end|>\n{hist_str}<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n"
             kvs = [sys_kv] + list(ret["ep_kvs"])
             ans, ttft_ms = self.session.generate_over_episodes(
                 user_tail, ep_kvs_list=kvs, max_new_tokens=max_new_tokens, stop_strings=stop_strings,
@@ -846,6 +953,7 @@ class AdaptorDocLibrary:
         else:
             clean_prompt = (
                 f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+                f"{hist_str}"
                 f"<|im_start|>user\n{question}<|im_end|>\n"
                 f"<|im_start|>assistant\n"
             )
@@ -865,7 +973,176 @@ class AdaptorDocLibrary:
             mounted_kv_toks=m_toks,
             cache_hits=ret["cache_hits"],
             cache_misses=ret["cache_misses"],
+            margin=ret["margin"],
+            candidates=ret["candidates"],
+            query_stems=ret["query_stems"],
         )
+
+    # ---------- High-Level Real-File Ingestion & Glass-Box Library Inspection ----------
+
+    @torch.no_grad()
+    def ingest_file(
+        self,
+        file_path: str | Path | None = None,
+        filename: str | None = None,
+        raw_bytes: bytes | None = None,
+        tenant_id: int = 1,
+        acl_mask: int = ROLE_PUBLIC,
+        replace_existing: bool = True,
+        eager_kv: bool = False,
+        auto_retract: bool = False,
+        max_words: int = 190,
+    ) -> dict[str, Any]:
+        """Ingest a real PDF, Markdown, plain text, or source code file into `.adlib` + 0-FP C99 index."""
+        from doc_ingest import load_file_chunks
+
+        t0 = time.perf_counter()
+        title, chunks, parser = load_file_chunks(
+            file_path=file_path, filename=filename, raw_bytes=raw_bytes, max_words=max_words,
+        )
+        if not chunks:
+            return {"ok": False, "error": f"No extractable text found in {title!r} (parser={parser})."}
+
+        uri = str(file_path) if file_path is not None else f"upload/{title}"
+        doc_id = self.register_document(
+            source_uri=uri,
+            title=title,
+            tenant_id=int(tenant_id),
+            acl_mask=int(acl_mask),
+            replace_existing=replace_existing,
+        )
+        total_slots = 0
+        retracted_all: list[int] = []
+        ep_ids: list[int] = []
+        for ch in chunks:
+            info = self.ingest_chunk(
+                ch.text,
+                doc_id=doc_id,
+                page_num=ch.page_num,
+                section=ch.section,
+                char_start=ch.char_start,
+                char_end=ch.char_end,
+                tenant_id=int(tenant_id),
+                acl_mask=int(acl_mask),
+                eager_kv=eager_kv,
+                auto_retract=auto_retract,
+                index_sentences=True,
+            )
+            total_slots += int(info["slots_written"])
+            ep_ids.append(int(info["episode_id"]))
+            retracted_all.extend(info["retracted_episodes"])
+
+        return {
+            "ok": True,
+            "doc_id": doc_id,
+            "title": title,
+            "source_uri": uri,
+            "parser": parser,
+            "chunks_ingested": len(chunks),
+            "slots_written": total_slots,
+            "episode_ids": ep_ids,
+            "retracted_episodes": retracted_all,
+            "tenant_id": int(tenant_id),
+            "acl_label": format_role_mask(int(acl_mask)),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
+    def list_documents_with_chunks(self) -> list[dict[str, Any]]:
+        """Return all registered documents and their chunks (active & retracted) for Glass-Box UI."""
+        docs = self.conn.execute(
+            "SELECT doc_id, source_uri, title, tenant_id, acl_mask, version, status FROM docs ORDER BY doc_id DESC"
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for d in docs:
+            did = int(d["doc_id"])
+            c_rows = self.conn.execute(
+                """
+                SELECT episode_id, page_num, section, char_start, char_end, session_id,
+                       status, superseded_by, text
+                FROM chunks WHERE doc_id = ? ORDER BY chunk_id ASC
+                """,
+                (did,),
+            ).fetchall()
+            chunks_list = []
+            n_active = 0
+            n_hot = 0
+            for cr in c_rows:
+                ep_id = int(cr["episode_id"])
+                is_act = str(cr["status"]) == "ACTIVE"
+                is_hot = ep_id in self._hot_kv
+                if is_act:
+                    n_active += 1
+                if is_hot:
+                    n_hot += 1
+                txt = str(cr["text"])
+                chunks_list.append(
+                    {
+                        "episode_id": ep_id,
+                        "page_num": int(cr["page_num"]),
+                        "section": str(cr["section"]),
+                        "char_start": int(cr["char_start"]),
+                        "char_end": int(cr["char_end"]),
+                        "session_id": int(cr["session_id"]),
+                        "status": str(cr["status"]),
+                        "superseded_by": int(cr["superseded_by"]),
+                        "in_hot_kv": is_hot,
+                        "preview": (txt[:220] + "...") if len(txt) > 220 else txt,
+                        "text": txt,
+                    }
+                )
+            out.append(
+                {
+                    "doc_id": did,
+                    "source_uri": str(d["source_uri"]),
+                    "title": str(d["title"]),
+                    "tenant_id": int(d["tenant_id"]),
+                    "acl_mask": int(d["acl_mask"]),
+                    "acl_label": format_role_mask(int(d["acl_mask"])),
+                    "status": str(d["status"]),
+                    "n_chunks": len(chunks_list),
+                    "n_active": n_active,
+                    "n_retracted": len(chunks_list) - n_active,
+                    "n_hot_kv": n_hot,
+                    "chunks": chunks_list,
+                }
+            )
+        return out
+
+    def library_stats(self) -> dict[str, Any]:
+        """Unified 0-FP C99 + LRU Hot INT8 KV + Portable SQLite telemetry snapshot."""
+        st = self.session.core.stats()
+        c_act = int(self.conn.execute("SELECT COUNT(*) FROM chunks WHERE status = 'ACTIVE'").fetchone()[0])
+        c_ret = int(self.conn.execute("SELECT COUNT(*) FROM chunks WHERE status = 'RETRACTED'").fetchone()[0])
+        d_act = int(self.conn.execute("SELECT COUNT(*) FROM docs WHERE status = 'ACTIVE'").fetchone()[0])
+        total_lookups = self.hot_kv_hits + self.cold_kv_misses
+        return {
+            "model_id": self.session.model_id,
+            "model_sha256": self.model_sha256,
+            "device": str(self.session.device),
+            "dtype": str(self.session.dtype).replace("torch.", ""),
+            "db_path": self.db_path,
+            "session_id": self._cur_session_id,
+            "open_pop": self.open_pop,
+            "peak_floor": self.peak_floor,
+            "docs_active": d_act,
+            "chunks_active": c_act,
+            "chunks_retracted": c_ret,
+            "c99_slots": int(st["n_slots"]),
+            "c99_active_slots": int(st["n_active"]),
+            "c99_retracted_slots": int(st["n_retracted"]),
+            "c99_lsh_active": bool(st["lsh_active"]),
+            "c99_key_index_kib": round(float(st["key_index_bytes"]) / 1024.0, 1),
+            "c99_avg_query_us": round(float(st["avg_query_us"]), 1),
+            "hot_kv_mib": round(self.hot_kv_bytes / (1024.0 * 1024.0), 2),
+            "max_kv_mib": round(self.max_kv_bytes / (1024.0 * 1024.0), 1),
+            "hot_kv_episodes": len(self._hot_kv),
+            "hot_kv_hits": self.hot_kv_hits,
+            "cold_kv_misses": self.cold_kv_misses,
+            "lru_evictions": self.lru_evictions,
+            "cache_hit_pct": round(100.0 * self.hot_kv_hits / total_lookups, 1) if total_lookups > 0 else 0.0,
+            "df_vocab": len(self.session.hybrid_addressor.doc_freq),
+            "df_n_docs": int(self.session.hybrid_addressor.n_docs),
+        }
 
     # ---------- Model-Portable Persistence & Zero-Loss Cross-Model Migration ----------
 
@@ -946,6 +1223,10 @@ class AdaptorDocLibrary:
                         nbytes=int(d["nbytes"]),
                     )
                     lib._put_hot_kv(ent)
+                max_ep = lib._query_max_id("chunks", "episode_id")
+                if max_ep > 0:
+                    lib.session.core.set_episode(max_ep)
+                lib.set_session(max(1, lib._query_max_id("chunks", "session_id")))
                 return lib, {
                     "mode": "HOT_RELOAD",
                     "model_sha256": cur_sha,
@@ -1009,10 +1290,14 @@ class AdaptorDocLibrary:
                 lib._put_hot_kv(ent)
             n_reidx += 1
 
+        max_ep = lib._query_max_id("chunks", "episode_id")
+        if max_ep > 0:
+            lib.session.core.set_episode(max_ep)
+        lib.set_session(max(1, lib._query_max_id("chunks", "session_id")))
         lib.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('model_sha256', ?)", (cur_sha,))
         lib.conn.commit()
         return lib, {
-            "mode": "MODEL_MIGRATED",
+            "mode": "MODEL_MIGRATED" if n_reidx > 0 else "NEW_LIBRARY",
             "old_sha256": disk_sha,
             "new_sha256": cur_sha,
             "reindexed_chunks": n_reidx,
